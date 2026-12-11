@@ -316,6 +316,17 @@ async function lookupTickerName() {
       applyResult(res.ticker, res.name, res.price, res.currency);
       return;
     }
+    if (res && res.price && res.price > 0) {
+      tickerEl.value = res.ticker;
+      const accInfo = getSelectedInvestAccount();
+      const isForeign = !!(accInfo && accInfo.isForeign);
+      if (!parseNum(priceEl.value)) setCommaVal(priceEl, res.price, isForeign);
+      autoCalcSecFeeAndTax();
+      updateSecPreview();
+      nameEl.focus();
+      showToast(`티커(${res.ticker}) · 현재가 ${fmtNum(res.price)}원 확인됨 · 종목명을 입력하세요.`);
+      return;
+    }
     // Partial match fallback from built-in dictionary if network fails
     if (/[가-힣]/.test(rawOrig)) {
       const cleanQ = rawOrig.replace(/\s+/g, '').toLowerCase();
