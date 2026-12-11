@@ -230,16 +230,34 @@ document.getElementById('openDataSettingsBtn').addEventListener('click', () => {
   openSettingsModal('dataSettingsModal');
 });
 
+function populateGeminiModelSelect(modelsList, selectedModel) {
+  const modSel = document.getElementById('geminiApiModelSelect');
+  if (!modSel) return;
+  const baseList = Array.isArray(modelsList) && modelsList.length ? modelsList : FALLBACK_GEMINI_MODELS;
+  const uniq = [...new Set(baseList)];
+  if (selectedModel && selectedModel !== 'auto' && !uniq.includes(selectedModel)) {
+    uniq.unshift(selectedModel);
+  }
+  modSel.innerHTML = `<option value="auto">자동 선택 (권장 · 사용 가능 최신 모델 자동 매칭)</option>`
+    + uniq.map(m => `<option value="${m}">${m}</option>`).join('');
+  modSel.value = selectedModel || 'auto';
+}
+
 function openApiSettingsModal() {
   const cfg = loadGeminiApiConfig();
   const keyInp = document.getElementById('geminiApiKeyInput');
-  const modSel = document.getElementById('geminiApiModelSelect');
   const msgEl = document.getElementById('apiCfgTestMsg');
-  if (keyInp) { keyInp.value = cfg.apiKey; keyInp.type = 'password'; }
+  if (keyInp) {
+    keyInp.value = cfg.apiKey;
+    keyInp.classList.add('api-key-masked');
+  }
   const visBtn = document.getElementById('toggleApiKeyVisBtn');
   if (visBtn) visBtn.textContent = '보기';
-  if (modSel) modSel.value = cfg.model || 'gemini-2.5-flash';
-  if (msgEl) msgEl.textContent = cfg.apiKey ? '저장된 API 키가 있습니다.' : 'API 키를 입력하고 저장하세요.';
+  populateGeminiModelSelect(FALLBACK_GEMINI_MODELS, cfg.model || 'auto');
+  if (msgEl) {
+    const resolvedInfo = (cfg.model === 'auto' && cfg.resolvedModel) ? ` (자동 매칭: ${cfg.resolvedModel})` : '';
+    msgEl.textContent = cfg.apiKey ? `저장된 API 키가 있습니다.${resolvedInfo}` : 'API 키를 입력하고 저장하세요.';
+  }
   openSettingsModal('apiSettingsModal');
 }
 
@@ -248,22 +266,44 @@ document.getElementById('openApiSettingsBtn').addEventListener('click', openApiS
 document.getElementById('toggleApiKeyVisBtn').addEventListener('click', () => {
   const inp = document.getElementById('geminiApiKeyInput');
   const btn = document.getElementById('toggleApiKeyVisBtn');
-  if (inp.type === 'password') { inp.type = 'text'; btn.textContent = '숨김'; }
-  else { inp.type = 'password'; btn.textContent = '보기'; }
+  const isMasked = inp.classList.toggle('api-key-masked');
+  btn.textContent = isMasked ? '보기' : '숨김';
 });
+
+const refreshApiModelsBtnEl = document.getElementById('refreshApiModelsBtn');
+if (refreshApiModelsBtnEl) {
+  refreshApiModelsBtnEl.addEventListener('click', async () => {
+    const k = document.getElementById('geminiApiKeyInput').value.trim();
+    const msgEl = document.getElementById('apiCfgTestMsg');
+    if (!k) { msgEl.innerHTML = `<span style="color:var(--col-expense);">먼저 API 키를 입력하세요.</span>`; return; }
+    refreshApiModelsBtnEl.disabled = true;
+    msgEl.innerHTML = `<span style="color:var(--col-asset);">내 API 키로 사용 가능한 모델 목록을 불러오는 중...</span>`;
+    try {
+      const models = await fetchAvailableGeminiModels(k);
+      if (!models.length) throw new Error('사용 가능한 Gemini 모델이 없습니다.');
+      const curSel = document.getElementById('geminiApiModelSelect').value || 'auto';
+      populateGeminiModelSelect(models, curSel);
+      msgEl.innerHTML = `<span style="color:var(--col-income);">✓ 사용 가능 모델 ${models.length}개를 불러왔습니다. (최신 권장: ${models[0]})</span>`;
+    } catch (err) {
+      msgEl.innerHTML = `<span style="color:var(--col-expense);">${err.message}</span>`;
+    } finally {
+      refreshApiModelsBtnEl.disabled = false;
+    }
+  });
+}
 
 document.getElementById('saveApiCfgBtn').addEventListener('click', () => {
   const k = document.getElementById('geminiApiKeyInput').value.trim();
-  const m = document.getElementById('geminiApiModelSelect').value || 'gemini-2.5-flash';
-  saveGeminiApiConfig(k, m);
+  const m = document.getElementById('geminiApiModelSelect').value || 'auto';
+  saveGeminiApiConfig(k, m, m === 'auto' ? '' : m);
   document.getElementById('apiCfgTestMsg').innerHTML = k
-    ? `<span style="color:var(--col-income);">✓ 브라우저 로컬에 저장되었습니다. (${m})</span>`
+    ? `<span style="color:var(--col-income);">✓ 브라우저 로컬에 저장되었습니다. (${m === 'auto' ? '자동 선택' : m})</span>`
     : `<span style="color:var(--text-muted);">API 키가 비워졌습니다.</span>`;
   showToast(k ? 'Gemini API 설정이 저장되었습니다.' : 'API 키가 해제되었습니다.');
 });
 
 document.getElementById('clearApiCfgBtn').addEventListener('click', () => {
-  saveGeminiApiConfig('', 'gemini-2.5-flash');
+  saveGeminiApiConfig('', 'auto', '');
   document.getElementById('geminiApiKeyInput').value = '';
   document.getElementById('apiCfgTestMsg').textContent = '저장된 API 키가 삭제되었습니다.';
   showToast('API 키가 삭제되었습니다.');
@@ -271,18 +311,42 @@ document.getElementById('clearApiCfgBtn').addEventListener('click', () => {
 
 document.getElementById('testApiCfgBtn').addEventListener('click', async () => {
   const k = document.getElementById('geminiApiKeyInput').value.trim();
-  const m = document.getElementById('geminiApiModelSelect').value || 'gemini-2.5-flash';
+  const selectedM = document.getElementById('geminiApiModelSelect').value || 'auto';
   const msgEl = document.getElementById('apiCfgTestMsg');
   if (!k) { msgEl.innerHTML = `<span style="color:var(--col-expense);">먼저 API 키를 입력하세요.</span>`; return; }
-  msgEl.innerHTML = `<span style="color:var(--col-asset);">연결 테스트 중...</span>`;
+
+  msgEl.innerHTML = `<span style="color:var(--col-asset);">실제 응답 가능한 모델을 확인하는 중...</span>`;
   try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}?key=${encodeURIComponent(k)}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    saveGeminiApiConfig(k, m);
-    msgEl.innerHTML = `<span style="color:var(--col-income);">✓ 정상 연결되었습니다! (${m} 사용 가능)</span>`;
-    showToast('Gemini API 연결 테스트 성공!');
+    // Also populate dropdown with live models in background
+    fetchAvailableGeminiModels(k).then(ms => {
+      if (ms.length) populateGeminiModelSelect(ms, document.getElementById('geminiApiModelSelect').value || selectedM);
+    }).catch(() => {});
+
+    const pingPayload = {
+      contents: [{ parts: [{ text: 'OK' }] }],
+      generationConfig: { maxOutputTokens: 4 }
+    };
+    const { model: workingModel, switchedFrom } = await callGeminiGenerateWithFallback(
+      k,
+      selectedM,
+      pingPayload,
+      tryingM => { msgEl.innerHTML = `<span style="color:var(--col-asset);">연결 테스트 중... (${tryingM})</span>`; }
+    );
+
+    if (selectedM === 'auto') {
+      saveGeminiApiConfig(k, 'auto', workingModel);
+    } else {
+      saveGeminiApiConfig(k, workingModel, workingModel);
+      populateGeminiModelSelect([workingModel, ...FALLBACK_GEMINI_MODELS], workingModel);
+    }
+
+    const note = (switchedFrom && switchedFrom !== workingModel)
+      ? ` ('${switchedFrom}' 미지원 → '${workingModel}' 자동 적용)`
+      : ` (${workingModel} 정상 작동)`;
+    msgEl.innerHTML = `<span style="color:var(--col-income);">✓ 정상 연결되었습니다!${note}</span>`;
+    showToast(`Gemini API 연결 성공! (${workingModel})`);
   } catch (err) {
-    msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패 (${err.message}). API 키와 네트워크를 확인하세요.</span>`;
+    msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${err.message}</span>`;
   }
 });
 

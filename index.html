@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.4" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.4" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.4" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.4" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.4" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.4" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.5" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.5" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.5" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.5" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.5" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.5" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.4</span>
+      <span class="version-text">v36.5</span>
     </div>
   </header>
 
@@ -369,9 +369,11 @@
                 <span id="payApiStatusPill" class="cat-level-pill">API 키 미설정</span>
               </div>
               <div class="payroll-scan-actions">
+                <input type="file" id="payScanCameraInput" accept="image/*" capture="environment" style="display:none;" />
                 <input type="file" id="payScanFileInput" accept="image/*" style="display:none;" />
-                <button type="button" id="payScanTriggerBtn" class="btn-primary" style="padding:7px 12px; font-size:12px; background:var(--col-purple); border-color:var(--col-purple);">📷 명세서 이미지 스캔</button>
-                <button type="button" id="payCopyPrevBtn" class="btn-outline" style="padding:7px 11px; font-size:12px;">전월 급여 불러오기</button>
+                <button type="button" id="payScanCameraBtn" class="btn-primary" style="padding:7px 11px; font-size:12px; background:var(--col-purple); border-color:var(--col-purple);">📷 카메라 촬영</button>
+                <button type="button" id="payScanTriggerBtn" class="btn-outline" style="padding:7px 11px; font-size:12px; border-color:var(--col-purple); color:var(--col-purple);">🖼️ 앨범/파일</button>
+                <button type="button" id="payCopyPrevBtn" class="btn-outline" style="padding:7px 10px; font-size:12px;">전월 급여</button>
                 <button type="button" id="payOpenApiCfgBtn" class="btn-mini" style="margin-left:auto;">API 키 설정</button>
               </div>
               <div id="payScanStatusMsg" style="font-size:11px; font-weight:600; color:var(--text-muted);">
@@ -1667,17 +1669,23 @@
           <div class="field" style="margin-bottom:9px;">
             <label>Gemini API Key</label>
             <div style="display:flex; gap:6px;">
-              <input type="password" id="geminiApiKeyInput" placeholder="AIzaSy..." autocomplete="off" style="flex:1;" />
+              <input type="text" id="geminiApiKeyInput" class="api-key-masked" placeholder="AIzaSy..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" style="flex:1;" />
               <button type="button" class="btn-mini" id="toggleApiKeyVisBtn">보기</button>
             </div>
           </div>
 
           <div class="field" style="margin-bottom:10px;">
-            <label>사용 모델</label>
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+              <label style="margin-bottom:0;">사용 모델</label>
+              <button type="button" class="btn-mini" id="refreshApiModelsBtn">사용 가능 모델 조회</button>
+            </div>
             <select id="geminiApiModelSelect">
-              <option value="gemini-2.5-flash">gemini-2.5-flash (권장 · 빠르고 정확)</option>
-              <option value="gemini-2.5-pro">gemini-2.5-pro (고정밀 표 인식)</option>
-              <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+              <option value="auto">자동 선택 (권장 · 사용 가능 최신 모델 자동 매칭)</option>
+              <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+              <option value="gemini-3.1-flash-lite-preview">gemini-3.1-flash-lite-preview</option>
+              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro</option>
             </select>
           </div>
 
@@ -1694,17 +1702,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.4"></script>
-  <script src="js/02-ledger-utils.js?v=36.4"></script>
-  <script src="js/03-dashboard.js?v=36.4"></script>
-  <script src="js/04-analysis.js?v=36.4"></script>
-  <script src="js/05-invest.js?v=36.4"></script>
-  <script src="js/06-input-expense.js?v=36.4"></script>
-  <script src="js/07-input-income-payroll.js?v=36.4"></script>
-  <script src="js/08-input-asset-debt.js?v=36.4"></script>
-  <script src="js/09-input-securities.js?v=36.4"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.4"></script>
-  <script src="js/11-settings-user-data.js?v=36.4"></script>
-  <script src="js/12-app-init.js?v=36.4"></script>
+  <script src="js/01-state.js?v=36.5"></script>
+  <script src="js/02-ledger-utils.js?v=36.5"></script>
+  <script src="js/03-dashboard.js?v=36.5"></script>
+  <script src="js/04-analysis.js?v=36.5"></script>
+  <script src="js/05-invest.js?v=36.5"></script>
+  <script src="js/06-input-expense.js?v=36.5"></script>
+  <script src="js/07-input-income-payroll.js?v=36.5"></script>
+  <script src="js/08-input-asset-debt.js?v=36.5"></script>
+  <script src="js/09-input-securities.js?v=36.5"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.5"></script>
+  <script src="js/11-settings-user-data.js?v=36.5"></script>
+  <script src="js/12-app-init.js?v=36.5"></script>
 </body>
 </html>

@@ -409,35 +409,99 @@ let editingPayrollId = null;
 let payDraftEarnings = [];
 let payDraftOtherDeds = [];
 
+const FALLBACK_GEMINI_MODELS = [
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-3-pro-preview',
+  'gemini-2.0-flash'
+];
+
 function loadGeminiApiConfig() {
   try {
     const raw = localStorage.getItem(GEMINI_API_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return { apiKey: String(parsed.apiKey || '').trim(), model: parsed.model || 'gemini-2.5-flash' };
+      return {
+        apiKey: String(parsed.apiKey || '').trim(),
+        model: parsed.model || 'auto',
+        resolvedModel: String(parsed.resolvedModel || '').trim()
+      };
     }
   } catch (e) {}
-  return { apiKey: '', model: 'gemini-2.5-flash' };
+  return { apiKey: '', model: 'auto', resolvedModel: '' };
 }
 
-function saveGeminiApiConfig(apiKey, model) {
+function saveGeminiApiConfig(apiKey, model, resolvedModel = null) {
+  const prev = loadGeminiApiConfig();
+  const nextModel = model || 'auto';
+  const nextResolved = resolvedModel !== null
+    ? String(resolvedModel || '').trim()
+    : (nextModel === 'auto' ? prev.resolvedModel : nextModel);
   try {
     localStorage.setItem(GEMINI_API_STORAGE_KEY, JSON.stringify({
       apiKey: String(apiKey || '').trim(),
-      model: model || 'gemini-2.5-flash'
+      model: nextModel,
+      resolvedModel: nextResolved
     }));
   } catch (e) {}
   refreshApiStatusBadges();
 }
 
+function scoreGeminiModelForScan(name) {
+  const m = String(name || '').toLowerCase();
+  if (!m.startsWith('gemini-')) return -999;
+  if (/(embedding|imagen|veo|tts|audio|live|robotics|aqa|lyria|gemma|bisect|computer-use|deep-research|image-generation|image-preview|-image)/.test(m)) return -999;
+  let score = 0;
+  if (m.includes('gemini-3.5')) score += 600;
+  else if (m.includes('gemini-3.1')) score += 520;
+  else if (m.includes('gemini-3')) score += 500;
+  else if (m.includes('gemini-2.5')) score += 400;
+  else if (m.includes('gemini-2.0')) score += 250;
+  else score += 100;
+
+  if (m.includes('flash-lite')) score += 85;
+  else if (m.includes('flash')) score += 95;
+  else if (m.includes('pro')) score += 70;
+
+  if (m.includes('-latest')) score += 15;
+  if (m.includes('exp')) score -= 30;
+  if (m.includes('thinking')) score -= 25;
+  if (m.includes('001') || m.includes('002')) score -= 10;
+  return score;
+}
+
+async function fetchAvailableGeminiModels(apiKey) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`;
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) {
+    const errTxt = await res.text().catch(() => '');
+    throw new Error(`모델 목록 조회 실패 (${res.status}): ${errTxt.slice(0, 120)}`);
+  }
+  const data = await res.json();
+  const list = Array.isArray(data && data.models) ? data.models : [];
+  const filtered = list
+    .filter(item => Array.isArray(item.supportedGenerationMethods) && item.supportedGenerationMethods.includes('generateContent'))
+    .map(item => String(item.name || '').replace(/^models\//, ''))
+    .filter(nm => scoreGeminiModelForScan(nm) > 0);
+  const uniq = [...new Set(filtered)];
+  uniq.sort((a, b) => scoreGeminiModelForScan(b) - scoreGeminiModelForScan(a));
+  return uniq;
+}
+
 function refreshApiStatusBadges() {
   const cfg = loadGeminiApiConfig();
   const hasKey = !!cfg.apiKey;
+  const displayModel = cfg.model === 'auto'
+    ? (cfg.resolvedModel ? `자동(${cfg.resolvedModel.replace('gemini-', '')})` : '자동 선택')
+    : cfg.model;
   const tileBadge = document.getElementById('tileApiSummary');
-  if (tileBadge) tileBadge.textContent = hasKey ? `연결됨 (${cfg.model.replace('gemini-', '')})` : '미설정';
+  if (tileBadge) tileBadge.textContent = hasKey ? `연결됨 (${displayModel.replace('gemini-', '')})` : '미설정';
   const scanPill = document.getElementById('payApiStatusPill');
   if (scanPill) {
-    scanPill.textContent = hasKey ? `API 연결됨 · ${cfg.model}` : 'API 키 미설정';
+    scanPill.textContent = hasKey ? `API 연결됨 · ${displayModel}` : 'API 키 미설정';
     scanPill.style.color = hasKey ? 'var(--col-income)' : 'var(--col-expense)';
     scanPill.style.borderColor = hasKey ? 'var(--col-income)' : 'var(--col-expense)';
   }
@@ -732,16 +796,23 @@ document.getElementById('payOpenApiCfgBtn').addEventListener('click', () => {
   openApiSettingsModal();
 });
 
-// Gemini API Image Scanner for Payroll Slip
-document.getElementById('payScanTriggerBtn').addEventListener('click', () => {
+// Gemini API Image Scanner for Payroll Slip (Camera + Gallery + Auto Model Fallback)
+function triggerPayrollScanInput(inputId) {
   const cfg = loadGeminiApiConfig();
   if (!cfg.apiKey) {
     showToast('먼저 Gemini API 키를 설정해 주세요.');
     openApiSettingsModal();
     return;
   }
-  document.getElementById('payScanFileInput').click();
-});
+  const inp = document.getElementById(inputId);
+  if (inp) inp.click();
+}
+
+const payScanCameraBtnEl = document.getElementById('payScanCameraBtn');
+if (payScanCameraBtnEl) {
+  payScanCameraBtnEl.addEventListener('click', () => triggerPayrollScanInput('payScanCameraInput'));
+}
+document.getElementById('payScanTriggerBtn').addEventListener('click', () => triggerPayrollScanInput('payScanFileInput'));
 
 function readFileAsBase64(file) {
   return new Promise((resolve, reject) => {
@@ -756,11 +827,108 @@ function readFileAsBase64(file) {
   });
 }
 
-document.getElementById('payScanFileInput').addEventListener('change', async e => {
-  const file = e.target.files && e.target.files[0];
-  e.target.value = '';
-  if (!file) return;
+async function prepareImageForGeminiScan(file, maxDim = 1800, quality = 0.86) {
+  // Small images (< 1.2MB) can be sent directly unless non-standard format
+  if (file.size <= 1200000 && /^image\/(jpeg|png|webp)$/i.test(file.type || '')) {
+    return readFileAsBase64(file);
+  }
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ''));
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = reject;
+      im.src = dataUrl;
+    });
+    let w = img.naturalWidth || img.width;
+    let h = img.naturalHeight || img.height;
+    if (w > maxDim || h > maxDim) {
+      const ratio = Math.min(maxDim / w, maxDim / h);
+      w = Math.max(1, Math.round(w * ratio));
+      h = Math.max(1, Math.round(h * ratio));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+    const compressedUrl = canvas.toDataURL('image/jpeg', quality);
+    const idx = compressedUrl.indexOf(',');
+    return { mimeType: 'image/jpeg', base64: idx >= 0 ? compressedUrl.slice(idx + 1) : compressedUrl };
+  } catch (e) {
+    return readFileAsBase64(file);
+  }
+}
 
+async function callGeminiGenerateWithFallback(apiKey, preferredModel, payloadObj, onModelTrying = null) {
+  const tried = new Set();
+  const trySingleModel = async (modelName) => {
+    tried.add(modelName);
+    if (typeof onModelTrying === 'function') onModelTrying(modelName);
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payloadObj)
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return { ok: true, model: modelName, data };
+    }
+    const errTxt = await res.text().catch(() => '');
+    return { ok: false, model: modelName, status: res.status, errTxt };
+  };
+
+  let lastErr = null;
+  const cfg = loadGeminiApiConfig();
+
+  // 1) Try explicitly selected model (or last working model when 'auto') first
+  const initialCandidate = (preferredModel && preferredModel !== 'auto')
+    ? preferredModel
+    : (cfg.resolvedModel || '');
+
+  if (initialCandidate) {
+    const first = await trySingleModel(initialCandidate);
+    if (first.ok) return { model: first.model, data: first.data };
+    lastErr = first;
+    // If invalid API key (401 / API_KEY_INVALID), stop immediately instead of retrying other models
+    if (first.status === 401 || /API_KEY_INVALID|API key not valid/i.test(first.errTxt || '')) {
+      throw new Error(`API 키 오류 (${first.status}): 올바른 Gemini API 키인지 확인하세요.`);
+    }
+  }
+
+  // 2) Discover live models enabled for this API key and try top-ranked candidates
+  let liveModels = [];
+  try {
+    liveModels = await fetchAvailableGeminiModels(apiKey);
+  } catch (e) {}
+
+  const candidates = [...new Set([...liveModels, ...FALLBACK_GEMINI_MODELS])].filter(m => !tried.has(m));
+  for (const cand of candidates.slice(0, 6)) {
+    const attempt = await trySingleModel(cand);
+    if (attempt.ok) {
+      return { model: attempt.model, data: attempt.data, switchedFrom: initialCandidate || null };
+    }
+    lastErr = attempt;
+    if (attempt.status === 401 || /API_KEY_INVALID|API key not valid/i.test(attempt.errTxt || '')) {
+      throw new Error(`API 키 오류 (${attempt.status}): 올바른 Gemini API 키인지 확인하세요.`);
+    }
+    // 429 quota exceeded on this model? Try next lighter/different model family!
+  }
+
+  const msg = lastErr
+    ? `API 오류 (${lastErr.status}): ${(lastErr.errTxt || '').slice(0, 180)}`
+    : '사용 가능한 Gemini 모델을 찾지 못했습니다.';
+  throw new Error(msg);
+}
+
+async function handlePayrollScanFile(file) {
+  if (!file) return;
   const cfg = loadGeminiApiConfig();
   if (!cfg.apiKey) {
     showToast('Gemini API 키가 설정되지 않았습니다.');
@@ -769,13 +937,15 @@ document.getElementById('payScanFileInput').addEventListener('change', async e =
   }
 
   const statusEl = document.getElementById('payScanStatusMsg');
-  const scanBtn = document.getElementById('payScanTriggerBtn');
-  scanBtn.disabled = true;
-  scanBtn.textContent = '⏳ 명세서 스캔 중...';
-  statusEl.innerHTML = `<span style="color:var(--col-purple); font-weight:800;">Gemini (${cfg.model})로 급여명세서 이미지를 분석하는 중입니다...</span>`;
+  const camBtn = document.getElementById('payScanCameraBtn');
+  const fileBtn = document.getElementById('payScanTriggerBtn');
+  if (camBtn) { camBtn.disabled = true; camBtn.textContent = '⏳ 스캔 중...'; }
+  if (fileBtn) { fileBtn.disabled = true; fileBtn.textContent = '⏳ 분석 중...'; }
+
+  statusEl.innerHTML = `<span style="color:var(--col-purple); font-weight:800;">급여명세서 이미지를 최적화하고 Gemini로 분석하는 중입니다...</span>`;
 
   try {
-    const { mimeType, base64 } = await readFileAsBase64(file);
+    const { mimeType, base64 } = await prepareImageForGeminiScan(file);
     const promptText = `한국어 월급명세서(급여명세서) 이미지를 분석하여 아래 JSON 스키마로만 정확히 응답해 주세요. 마크다운 코드블록이나 설명 문구는 절대 넣지 마세요.
 금액은 모두 쉼표 없는 원 단위 정수(number)로 변환하세요. 인식되지 않은 항목은 0 또는 빈 배열로 두세요.
 식대(보통 월 20만원 이하), 자가운전보조금/차량유지비, 육아수당, 연구활동비 등 비과세 성격 항목은 taxable: false로, 기본급/직무수당/상여금/연장수당 등 과세 항목은 taxable: true로 설정하세요.
@@ -794,29 +964,35 @@ document.getElementById('payScanFileInput').addEventListener('change', async e =
 "otherDeductions": [{ "name": "기타공제항목명", "amount": 0 }]
 }`;
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{
-          parts: [
-            { text: promptText },
-            { inline_data: { mime_type: mimeType, data: base64 } }
-          ]
-        }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json'
-        }
-      })
-    });
+    const payloadObj = {
+      contents: [{
+        parts: [
+          { text: promptText },
+          { inline_data: { mime_type: mimeType, data: base64 } }
+        ]
+      }],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json'
+      }
+    };
 
-    if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`API 오류 (${res.status}): ${errTxt.slice(0, 140)}`);
+    const { model: usedModel, data, switchedFrom } = await callGeminiGenerateWithFallback(
+      cfg.apiKey,
+      cfg.model,
+      payloadObj,
+      tryingModel => {
+        statusEl.innerHTML = `<span style="color:var(--col-purple); font-weight:800;">Gemini (${tryingModel})로 급여명세서를 분석하는 중입니다...</span>`;
+      }
+    );
+
+    // Remember working model so next scan is instant without 404 retry
+    if (cfg.model === 'auto') {
+      saveGeminiApiConfig(cfg.apiKey, 'auto', usedModel);
+    } else if (usedModel !== cfg.model) {
+      saveGeminiApiConfig(cfg.apiKey, usedModel, usedModel);
     }
-    const data = await res.json();
+
     const rawText = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts)
       ? data.candidates[0].content.parts.map(p => p.text || '').join('')
       : '';
@@ -849,15 +1025,30 @@ document.getElementById('payScanFileInput').addEventListener('change', async e =
 
     renderPayEarningsEditor();
     renderPayOtherDedsEditor();
-    statusEl.innerHTML = `<span style="color:var(--col-income); font-weight:800;">✓ 스캔 완료! 인식된 지급·공제 항목을 확인한 뒤 하단 저장 버튼을 눌러주세요.</span>`;
-    showToast('급여명세서 스캔이 완료되었습니다. 숫자를 검수 후 저장하세요.');
+    const switchNote = (switchedFrom && switchedFrom !== usedModel) ? ` · 모델 자동전환(${usedModel})` : ` · ${usedModel}`;
+    statusEl.innerHTML = `<span style="color:var(--col-income); font-weight:800;">✓ 스캔 완료! (${switchNote.replace(/^ · /, '')}) 인식된 지급·공제 항목을 확인 후 저장하세요.</span>`;
+    showToast(`급여명세서 스캔 완료 (${usedModel})`);
   } catch (err) {
     statusEl.innerHTML = `<span style="color:var(--col-expense); font-weight:700;">스캔 실패: ${err.message || 'API 키 또는 네트워크 상태를 확인하세요.'}</span>`;
     showToast('명세서 스캔에 실패했습니다.');
   } finally {
-    scanBtn.disabled = false;
-    scanBtn.textContent = '📷 명세서 이미지 스캔';
+    if (camBtn) { camBtn.disabled = false; camBtn.textContent = '📷 카메라 촬영'; }
+    if (fileBtn) { fileBtn.disabled = false; fileBtn.textContent = '🖼️ 앨범/파일'; }
   }
+}
+
+const payScanCameraInputEl = document.getElementById('payScanCameraInput');
+if (payScanCameraInputEl) {
+  payScanCameraInputEl.addEventListener('change', e => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    handlePayrollScanFile(file);
+  });
+}
+document.getElementById('payScanFileInput').addEventListener('change', e => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  handlePayrollScanFile(file);
 });
 
 document.getElementById('payrollEntryForm').addEventListener('submit', e => {
