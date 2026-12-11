@@ -1215,6 +1215,7 @@ function syncAccountRegistryToApp(targetState = state) {
           name: cp.name,
           cardType: cType,
           benefitType: cp.benefitType === 'point' ? 'point' : 'discount',
+          perfBasis: cp.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf',
           noPerfTotalLimit: Number(cp.noPerfTotalLimit) || 0,
           perfTiers: Array.isArray(cp.perfTiers) ? JSON.parse(JSON.stringify(cp.perfTiers)) : [],
           perfExcludedCats: Array.isArray(cp.perfExcludedCats) ? cp.perfExcludedCats.slice() : [],

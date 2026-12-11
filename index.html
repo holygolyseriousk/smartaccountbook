@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css" />
-  <link rel="stylesheet" href="css/03-input-modals.css" />
-  <link rel="stylesheet" href="css/04-modern-theme.css" />
-  <link rel="stylesheet" href="css/05-settings-modals.css" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.2" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.2" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.2" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.2" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.2" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.2" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -1324,7 +1324,15 @@
                 <input type="hidden" id="acctCardBenefitTypeVal" value="discount" />
               </div>
               <div class="field" style="grid-column: 1 / -1;">
-                <label>전월실적 구간 (만원, 쉼표구분 · <strong>0 또는 비움 = 무실적 카드</strong>)</label>
+                <label>금월 혜택 실적 기준</label>
+                <div class="svc-seg" id="acctCardPerfBasisSeg">
+                  <button type="button" class="svc-seg-btn active" data-card-pbasis="prev_perf">전월실적 기준</button>
+                  <button type="button" class="svc-seg-btn" data-card-pbasis="cur_bill">금월 회수금액 기준</button>
+                </div>
+                <input type="hidden" id="acctCardPerfBasisVal" value="prev_perf" />
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
+                <label id="acctCardPerfLabel">전월실적 구간 (만원, 쉼표구분 · <strong>0 또는 비움 = 무실적 카드</strong>)</label>
                 <input type="text" id="acctCardPerfInput" placeholder="예: 30, 50, 100 (무실적 카드는 0 또는 비움)" />
                 <div id="acctCardTierLimitsBox" class="tier-editor-box" style="display:none;"></div>
               </div>
@@ -1686,17 +1694,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js"></script>
-  <script src="js/02-ledger-utils.js"></script>
-  <script src="js/03-dashboard.js"></script>
-  <script src="js/04-analysis.js"></script>
-  <script src="js/05-invest.js"></script>
-  <script src="js/06-input-expense.js"></script>
-  <script src="js/07-input-income-payroll.js"></script>
-  <script src="js/08-input-asset-debt.js"></script>
-  <script src="js/09-input-securities.js"></script>
-  <script src="js/10-settings-cat-acct.js"></script>
-  <script src="js/11-settings-user-data.js"></script>
-  <script src="js/12-app-init.js"></script>
+  <script src="js/01-state.js?v=36.2"></script>
+  <script src="js/02-ledger-utils.js?v=36.2"></script>
+  <script src="js/03-dashboard.js?v=36.2"></script>
+  <script src="js/04-analysis.js?v=36.2"></script>
+  <script src="js/05-invest.js?v=36.2"></script>
+  <script src="js/06-input-expense.js?v=36.2"></script>
+  <script src="js/07-input-income-payroll.js?v=36.2"></script>
+  <script src="js/08-input-asset-debt.js?v=36.2"></script>
+  <script src="js/09-input-securities.js?v=36.2"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.2"></script>
+  <script src="js/11-settings-user-data.js?v=36.2"></script>
+  <script src="js/12-app-init.js?v=36.2"></script>
 </body>
 </html>

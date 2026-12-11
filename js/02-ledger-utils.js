@@ -474,14 +474,19 @@ function evalPerfTiers(amount, tiers) {
   return { hasTiers: true, isNoPerf: false, passedStep, totalSteps, activeTier, minTierAmount, pct, tagCls: 'ok', shortTag: `${stepStr} (${pct.toFixed(0)}%)` };
 }
 
-function resolveCardTierStatus(prod, targetYear, targetMonth, overridePrevPerf = null) {
+function resolveCardTierStatus(prod, targetYear, targetMonth, overridePerfAmt = null) {
   if (!prod) {
-    return { isNoPerf: true, missed: false, passedStep: 0, totalSteps: 0, prevPerfAmt: 0, minTierAmount: 0, activeTier: null, cardTotalLimit: 0, label: '실적무관' };
+    return { isNoPerf: true, missed: false, passedStep: 0, totalSteps: 0, perfBasis: 'prev_perf', basisLabel: '전월실적', evalPerfAmt: 0, prevPerfAmt: 0, minTierAmount: 0, activeTier: null, cardTotalLimit: 0, label: '실적무관' };
   }
+  const perfBasis = prod.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf';
+  const isCurBill = perfBasis === 'cur_bill';
+  const basisLabel = isCurBill ? '금월 회수금액' : '전월실적';
   const prevYM = getPrevYM(targetYear, targetMonth, 1);
-  const prevPerfAmt = overridePrevPerf !== null ? Number(overridePrevPerf) : getPerfValue(prod, prevYM.y, prevYM.m);
+  const evalPerfAmt = overridePerfAmt !== null
+    ? Number(overridePerfAmt)
+    : (isCurBill ? getPerfValue(prod, targetYear, targetMonth) : getPerfValue(prod, prevYM.y, prevYM.m));
   const tiers = Array.isArray(prod.perfTiers) ? prod.perfTiers : [];
-  const ev = evalPerfTiers(prevPerfAmt, tiers);
+  const ev = evalPerfTiers(evalPerfAmt, tiers);
 
   if (!ev.hasTiers) {
     return {
@@ -489,7 +494,10 @@ function resolveCardTierStatus(prod, targetYear, targetMonth, overridePrevPerf =
       missed: false,
       passedStep: 0,
       totalSteps: 0,
-      prevPerfAmt,
+      perfBasis,
+      basisLabel,
+      evalPerfAmt,
+      prevPerfAmt: evalPerfAmt,
       minTierAmount: 0,
       activeTier: null,
       cardTotalLimit: Number(prod.noPerfTotalLimit) || 0,
@@ -503,11 +511,14 @@ function resolveCardTierStatus(prod, targetYear, targetMonth, overridePrevPerf =
       missed: true,
       passedStep: 0,
       totalSteps: ev.totalSteps,
-      prevPerfAmt,
+      perfBasis,
+      basisLabel,
+      evalPerfAmt,
+      prevPerfAmt: evalPerfAmt,
       minTierAmount: ev.minTierAmount,
       activeTier: null,
       cardTotalLimit: 0,
-      label: `전월실적 미달 (${fmtCompact(prevPerfAmt)} / ${fmtCompact(ev.minTierAmount)})`
+      label: `${basisLabel} 미달 (${fmtCompact(evalPerfAmt)} / ${fmtCompact(ev.minTierAmount)})`
     };
   }
 
@@ -518,11 +529,14 @@ function resolveCardTierStatus(prod, targetYear, targetMonth, overridePrevPerf =
     missed: false,
     passedStep: ev.passedStep,
     totalSteps: ev.totalSteps,
-    prevPerfAmt,
+    perfBasis,
+    basisLabel,
+    evalPerfAmt,
+    prevPerfAmt: evalPerfAmt,
     minTierAmount: ev.minTierAmount,
     activeTier,
     cardTotalLimit: Number(activeTier.totalLimit) || 0,
-    label: `${ev.passedStep}단계 (${tierAmtLabel})`
+    label: `${isCurBill ? '금월회수 ' : ''}${ev.passedStep}단계 (${tierAmtLabel})`
   };
 }
 

@@ -620,9 +620,10 @@ function renderExpenseSubAnalysis() {
 
         mPrev += pPrev; mCur += pCur; mNext += pNext;
 
+        const isCurBill = prod.perfBasis === 'cur_bill';
         const prevEval = evalPerfTiers(prevPerfAmt, prod.perfTiers);
         const curEval  = evalPerfTiers(curPerfAmt, prod.perfTiers);
-        const tierStatus = resolveCardTierStatus(prod, y, m, prevPerfAmt);
+        const tierStatus = resolveCardTierStatus(prod, y, m, isCurBill ? curPerfAmt : prevPerfAmt);
 
         let rawTotalBenefit = 0;
         const serviceCatsHtml = (prod.benefitCategories || []).map((cat, catIdx) => {
@@ -681,7 +682,7 @@ function renderExpenseSubAnalysis() {
         const prodTierPillHtml = tierStatus.isNoPerf
           ? `<span class="prod-tier-pill noperf">무실적${cardTotalLimit > 0 ? ` · 통합 ${fmtCompact(cardTotalLimit)}` : ''}</span>`
           : (tierStatus.missed
-            ? `<span class="prod-tier-pill missed">전월실적 미달 · 혜택 0원</span>`
+            ? `<span class="prod-tier-pill missed">${isCurBill ? '금월 회수금액 미달' : '전월실적 미달'} · 혜택 0원</span>`
             : `<span class="prod-tier-pill active-tier">${tierStatus.label}${cardTotalLimit > 0 ? ` · 통합 ${fmtCompact(cardTotalLimit)}` : ''}</span>`);
 
         const benMetricValHtml = tierStatus.missed
@@ -699,8 +700,8 @@ function renderExpenseSubAnalysis() {
               <div class="num-cell next">${fmtNum(pNext)}원</div>
             </div>
             <div class="product-inline-metrics">
-              <div class="inline-metric-cell"><span class="im-label">전월실적</span><span class="im-val-group"><span class="im-num">${fmtNum(prevPerfAmt)}원</span><span class="im-tag ${prevEval.tagCls}">${prevEval.shortTag}</span></span></div>
-              <div class="inline-metric-cell"><span class="im-label">금월실적</span><span class="im-val-group"><span class="im-num">${fmtNum(curPerfAmt)}원</span><span class="im-tag ${curEval.tagCls}">${curEval.shortTag}</span></span></div>
+              <div class="inline-metric-cell"><span class="im-label">전월실적${(!isCurBill && !tierStatus.isNoPerf) ? ' <strong style="color:var(--col-asset);">[기준]</strong>' : ''}</span><span class="im-val-group"><span class="im-num">${fmtNum(prevPerfAmt)}원</span><span class="im-tag ${prevEval.tagCls}">${prevEval.shortTag}</span></span></div>
+              <div class="inline-metric-cell"><span class="im-label">${isCurBill ? '금월회수' : '금월실적'}${(isCurBill && !tierStatus.isNoPerf) ? ' <strong style="color:var(--col-teal);">[기준]</strong>' : ''}</span><span class="im-val-group"><span class="im-num">${fmtNum(curPerfAmt)}원</span><span class="im-tag ${curEval.tagCls}">${curEval.shortTag}</span></span></div>
               <div class="inline-metric-cell"><span class="im-label">혜택</span><span class="im-val-group">${benMetricValHtml}</span></div>
             </div>
             ${(Array.isArray(prod.perfExcludedCats) && prod.perfExcludedCats.length) ? `<div class="prod-perf-excl-note" title="실적제외 전체: ${prod.perfExcludedCats.join(', ')}"><span class="prod-perf-excl-tag">실적제외</span><span>${prod.perfExcludedCats.slice(0, 6).join(' · ')}${prod.perfExcludedCats.length > 6 ? ` 외 ${prod.perfExcludedCats.length - 6}건` : ''}</span></div>` : ''}

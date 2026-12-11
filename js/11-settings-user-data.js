@@ -531,6 +531,7 @@ function buildSettingsBackupPayload() {
           name: p.name,
           cardType: p.cardType || '신용카드',
           benefitType: p.benefitType === 'point' ? 'point' : 'discount',
+          perfBasis: p.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf',
           noPerfTotalLimit: Number(p.noPerfTotalLimit) || 0,
           perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
           perfExcludedCats: Array.isArray(p.perfExcludedCats) ? p.perfExcludedCats.slice() : [],
@@ -586,6 +587,7 @@ function buildSettingsBackupPayload() {
       products: (m.products || []).map(p => ({
         id: p.id,
         name: p.name,
+        perfBasis: p.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf',
         perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
         benefitCategories: (p.benefitCategories || []).map(bc => ({
           name: bc.name,
@@ -675,6 +677,7 @@ function applySettingsBackupPayload(parsed) {
             name: p.name,
             cardType: p.cardType || '신용카드',
             benefitType: p.benefitType === 'point' ? 'point' : 'discount',
+            perfBasis: p.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf',
             noPerfTotalLimit: Number(p.noPerfTotalLimit) || 0,
             perfTiers: Array.isArray(p.perfTiers) ? JSON.parse(JSON.stringify(p.perfTiers)) : [],
             perfExcludedCats: Array.isArray(p.perfExcludedCats) ? p.perfExcludedCats.slice() : [],
@@ -751,6 +754,7 @@ function applySettingsBackupPayload(parsed) {
             return {
               id: p.id,
               name: p.name,
+              perfBasis: p.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf',
               perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
               history: oldP && oldP.history ? JSON.parse(JSON.stringify(oldP.history)) : { [curKey]: 0 },
               perfHistory: oldP && oldP.perfHistory ? JSON.parse(JSON.stringify(oldP.perfHistory)) : { [curKey]: 0 },
