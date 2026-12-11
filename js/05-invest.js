@@ -1,0 +1,525 @@
+/* js/05-invest.js — 투자분석 (도넛·3개월 추이 차트, 자산군 카드, 자산 상세 모달) */
+
+/* ================= 3. INVEST ANALYSIS ================= */
+const FALLBACK_COLORS = ['#2563eb', '#16a34a', '#7c3aed', '#d97706', '#0d9488', '#e11d48', '#475569'];
+let dragAssetIdx = null;
+
+function buildDonutPieSVG(slices, totalVal) {
+  const size = 146, cx = 73, cy = 73, r = 53, strokeW = 24, circ = 2 * Math.PI * r;
+  let offset = 0;
+  const segments = slices.map(s => {
+    const pct = totalVal > 0 ? s.value / totalVal : 0;
+    const dash = pct * circ;
+    const seg = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="transparent" stroke="${s.color}" stroke-width="${strokeW}" stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" style="cursor:pointer;" data-open-asset="${s.id}"><title>${s.name}: ${fmtNum(s.value)}원 (${(pct * 100).toFixed(1)}%)</title></circle>`;
+    offset += dash;
+    return seg;
+  }).join('');
+
+  return `
+    <svg viewBox="0 0 ${size} ${size}" width="100%" height="100%" style="display:block;">
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="transparent" stroke="var(--surface-3)" stroke-width="${strokeW}"/>
+      ${segments}
+      <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text-muted)">총자산</text>
+      <text x="${cx}" y="${cy + 13}" text-anchor="middle" font-size="13" font-weight="900" fill="var(--text)">${fmtCompact(totalVal)}</text>
+    </svg>
+  `;
+}
+
+function build3MonthAssetChartSVG(series) {
+  const W = 310, H = 142, padL = 26, padR = 26, padT = 22, padB = 24;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const allVals = series.flatMap(s => [s.asset, s.net]);
+  const minV = Math.min(...allVals), maxV = Math.max(...allVals);
+  const span = maxV - minV || Math.max(maxV * 0.2, 1);
+  const yMin = Math.max(0, minV - span * 0.25), yMax = maxV + span * 0.22;
+  const mapY = v => padT + plotH - ((v - yMin) / (yMax - yMin || 1)) * plotH;
+  const mapX = i => padL + (plotW / Math.max(1, series.length - 1)) * i;
+
+  const assetPts = series.map((s, i) => ({ x: mapX(i), y: mapY(s.asset), val: s.asset, label: s.label }));
+  const netPts   = series.map((s, i) => ({ x: mapX(i), y: mapY(s.net),   val: s.net,   label: s.label }));
+  const aPath = assetPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+  const nPath = netPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+
+  const grid = [0, 0.5, 1].map(r => `<line x1="${padL}" y1="${(padT + plotH * r).toFixed(1)}" x2="${W - padR}" y2="${(padT + plotH * r).toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>`).join('');
+  const renderPts = (pts, color, dy) => pts.map((p, i) => `
+    <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${i === pts.length - 1 ? 4.5 : 3.5}" fill="var(--surface)" stroke="${color}" stroke-width="2.5"/>
+    <text x="${p.x.toFixed(1)}" y="${(p.y + dy).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="${i === pts.length - 1 ? '800' : '700'}" fill="${color}">${fmtCompact(p.val)}</text>
+  `).join('');
+  const xLabels = assetPts.map((p, i) => `<text x="${p.x.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="11" font-weight="${i === assetPts.length - 1 ? '800' : '600'}" fill="${i === assetPts.length - 1 ? 'var(--text)' : 'var(--text-muted)'}">${p.label}</text>`).join('');
+
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; overflow:visible;">${grid}<path d="${aPath}" fill="none" stroke="var(--col-asset)" stroke-width="2.5"/><path d="${nPath}" fill="none" stroke="var(--col-income)" stroke-width="2.5"/>${renderPts(assetPts, 'var(--col-asset)', -9)}${renderPts(netPts, 'var(--col-income)', 15)}${xLabels}</svg>`;
+}
+
+function calcPensionTaxSummary(group) {
+  const metaMap = (group && group.accountMeta) || {};
+  let totalTaxLimit = 9000000, totalYtd = 0, savYtd = 0, irpYtd = 0;
+  Object.entries(metaMap).forEach(([k, info]) => {
+    const ytd = Number(info.ytdDeposit) || 0;
+    totalYtd += ytd;
+    if (k.includes('연금저축')) savYtd += ytd;
+    else if (k.includes('IRP')) irpYtd += ytd;
+  });
+  return { totalTaxLimit, totalYtd, savYtd, irpYtd, savRem: Math.max(0, 6000000 - savYtd), totalRem: Math.max(0, totalTaxLimit - totalYtd) };
+}
+
+function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
+  const curVal = getCatValue(cat, y, m), prevVal = getCatValue(cat, prev.y, prev.m);
+  const delta = formatDelta(curVal, prevVal);
+  if (!group) return { countText: '요약', profitHtml: `<span class="${delta.cls}">${delta.amountText} ${delta.pctText}</span>`, tags: [], taxChip: '', subNote: '상세내역 미등록' };
+
+  const items = group.items || [];
+  if (group.type === 'realestate') {
+    const curCutoff = ymKey(y, m);
+    const actRe = items.filter(it => !it.acqDate || it.acqDate.slice(0, 7) <= curCutoff);
+    const buySum = actRe.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
+    const valSum = actRe.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
+    const depSum = actRe.reduce((s, it) => s + (Number(it.deposit) || 0), 0);
+    const gain = valSum - buySum, rate = buySum > 0 ? (gain / buySum) * 100 : 0;
+    return { countText: `${actRe.length}건`, profitHtml: `<span class="${profitClass(gain)}">${profitSign(gain)}${fmtCompact(Math.abs(gain))} (${profitSign(rate)}${Math.abs(rate).toFixed(1)}%)</span>`, tags: [`보증금 ${fmtCompact(depSum)}`], taxChip: '', subNote: '' };
+  }
+  if (false) {
+    const buySum = items.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
+    const valSum = items.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
+    const depSum = items.reduce((s, it) => s + (Number(it.deposit) || 0), 0);
+    const gain = valSum - buySum, rate = buySum > 0 ? (gain / buySum) * 100 : 0;
+    return { countText: `${items.length}건`, profitHtml: `<span class="${profitClass(gain)}">${profitSign(gain)}${fmtCompact(Math.abs(gain))} (${profitSign(rate)}${Math.abs(rate).toFixed(1)}%)</span>`, tags: [`보증금 ${fmtCompact(depSum)}`], taxChip: '', subNote: '' };
+  }
+  if (group.type === 'deposit' || group.type === 'cash') {
+    const balSum = items.reduce((s, it) => s + (Number(it.balance) || 0), 0);
+    const weightedRate = balSum > 0 ? items.reduce((s, it) => s + (Number(it.balance) || 0) * (Number(it.rate) || 0), 0) / balSum : 0;
+    return { countText: `${items.length}개 상품`, profitHtml: `<span style="color:var(--col-income);">평균 연 ${weightedRate.toFixed(2)}%</span>`, tags: [...new Set(items.map(it => it.institution || it.bank))].slice(0, 3), taxChip: '', subNote: '' };
+  }
+  const costSum = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0);
+  const evalSum = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0);
+  const cashSum = Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0);
+  const gain = evalSum - costSum, rate = costSum > 0 ? (gain / costSum) * 100 : 0;
+  const tags = [...new Set(items.flatMap(it => it.tags || []))].slice(0, 2);
+  let taxChip = '';
+  if (group.type === 'pension') taxChip = `세액공제 잔여 ${fmtCompact(calcPensionTaxSummary(group).totalRem)}`;
+  else if (cashSum > 0) tags.unshift(`예수금 ${fmtCompact(cashSum)}`);
+  return { countText: `${items.length}종목`, profitHtml: `<span class="${profitClass(gain)}">${profitSign(gain)}${fmtCompact(Math.abs(gain))} (${profitSign(rate)}${Math.abs(rate).toFixed(1)}%)</span>`, tags: tags.slice(0, 3), taxChip, subNote: '' };
+}
+
+function renderInvestAnalysis() {
+  const { currentYear: y, currentMonth: m } = state;
+  const prev = getPrevYM(y, m, 1);
+  const totalAsset = getSectionTotal('asset', y, m);
+  const totalDebt = getSectionTotal('debt', y, m);
+  const netWorth = totalAsset - totalDebt;
+  const debtRatio = totalAsset > 0 ? (totalDebt / totalAsset) * 100 : 0;
+
+  const prevTotalAsset = getSectionTotal('asset', prev.y, prev.m);
+  const prevNetWorth = prevTotalAsset - getSectionTotal('debt', prev.y, prev.m);
+  const assetDelta = formatDelta(totalAsset, prevTotalAsset);
+  const netDelta = formatDelta(netWorth, prevNetWorth);
+
+  const cats = state.categories.asset || [];
+  const details = state.assetDetails || [];
+
+  const slices = cats.map((c, idx) => {
+    const grp = details.find(d => d.catId === c.id);
+    return { id: c.id, name: c.name, value: getCatValue(c, y, m), color: grp ? grp.color : FALLBACK_COLORS[idx % FALLBACK_COLORS.length], cat: c, group: grp, idx };
+  });
+
+  const legendHtml = slices.map(s => {
+    const pct = totalAsset > 0 ? (s.value / totalAsset) * 100 : 0;
+    return `<div class="pie-legend-item" data-open-asset="${s.id}"><div class="pie-legend-left"><span class="pie-dot" style="background:${s.color};"></span><span>${s.name}</span></div><div class="pie-legend-right"><span class="pie-legend-pct">${pct.toFixed(1)}%</span><span class="pie-legend-amt">${fmtCompact(s.value)}</span></div></div>`;
+  }).join('');
+
+  const series3 = getLastNMonths(y, m, 3).map(mo => {
+    const a = getSectionTotal('asset', mo.y, mo.m), d = getSectionTotal('debt', mo.y, mo.m);
+    return { label: mo.short, asset: a, net: a - d };
+  });
+  const diff3m = series3[2].asset - series3[0].asset;
+
+  const cardsHtml = slices.map((s, idx) => {
+    const sharePct = totalAsset > 0 ? (s.value / totalAsset) * 100 : 0;
+    const info = summarizeAssetGroup(s.cat, s.group, totalAsset, y, m, prev);
+    const ordBtns = reorderMode ? `
+      <span class="order-controls" onclick="event.stopPropagation()">
+        <button type="button" class="ord-btn" data-ast-move="-1" data-ast-idx="${idx}" ${idx === 0 ? 'disabled' : ''}>◀</button>
+        <button type="button" class="ord-btn" data-ast-move="1" data-ast-idx="${idx}" ${idx === slices.length - 1 ? 'disabled' : ''}>▶</button>
+      </span>
+    ` : '';
+
+    return `
+      <div class="asset-summary-card" style="--asset-color:${s.color};" data-open-asset="${s.id}" data-ast-idx="${idx}" ${reorderMode ? 'draggable="true"' : ''}>
+        <div class="asc-top">
+          <div class="asc-title-group"><span class="asc-name">${s.name}</span><span class="asc-count">${info.countText}</span></div>
+          <div class="asc-right-top">${ordBtns}<span class="asc-share">비중 ${sharePct.toFixed(1)}%</span></div>
+        </div>
+        <div class="asc-mid">
+          <div class="asc-amount">${fmtNum(s.value)}<span style="font-size:12px; font-weight:700; color:var(--text-sub); margin-left:1px;">원</span></div>
+          <div class="asc-profit">${info.profitHtml}</div>
+        </div>
+        <div class="asc-bottom">
+          <div class="asc-tags">
+            ${info.taxChip ? `<span class="asc-tag-chip tax-chip">${info.taxChip}</span>` : ''}
+            ${info.tags.map(t => `<span class="asc-tag-chip">${t}</span>`).join('')}
+          </div>
+          <span class="asc-more">상세보기 ▸</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  document.getElementById('investAnalysisContainer').innerHTML = `
+    <div class="invest-top-grid">
+      <div class="invest-kpi-col">
+        <div class="kpi-card" style="--kpi-accent: var(--col-asset);"><div class="kpi-label">총자산</div><div class="kpi-val-row"><div class="kpi-val" style="color:var(--col-asset);">${fmtNum(totalAsset)}원</div><div class="kpi-sub ${assetDelta.cls}" style="font-size:11px;">${assetDelta.amountText}</div></div></div>
+        <div class="kpi-card" style="--kpi-accent: var(--col-income);"><div class="kpi-label">순자산 (자산 - 부채)</div><div class="kpi-val-row"><div class="kpi-val" style="color:var(--col-income);">${fmtNum(netWorth)}원</div><div class="kpi-sub ${netDelta.cls}" style="font-size:11px;">${netDelta.amountText}</div></div></div>
+        <div class="kpi-card" style="--kpi-accent: var(--col-debt);"><div class="kpi-label">부채비율 (총부채 ${fmtCompact(totalDebt)})</div><div class="kpi-val-row"><div class="kpi-val" style="color:var(--col-debt);">${debtRatio.toFixed(1)}%</div><div class="kpi-sub" style="font-size:11px;">${fmtNum(totalDebt)}원</div></div></div>
+      </div>
+      <div class="invest-panel pie-panel">
+        <div class="invest-panel-head"><span>자산 포트폴리오</span><span class="invest-panel-sub">${y}.${pad2(m)}</span></div>
+        <div class="pie-wrap"><div class="pie-svg-box">${buildDonutPieSVG(slices, totalAsset)}</div><div class="pie-legend">${legendHtml}</div></div>
+      </div>
+      <div class="invest-panel">
+        <div class="invest-panel-head"><span>최근 3개월 자산 변화</span><span class="invest-panel-sub ${profitClass(diff3m)}">3M ${profitSign(diff3m)}${fmtCompact(Math.abs(diff3m))}</span></div>
+        <div class="trend3-wrap">
+          <div class="trend3-legend"><span><i class="pie-dot" style="background:var(--col-asset); display:inline-block;"></i> 총자산</span><span><i class="pie-dot" style="background:var(--col-income); display:inline-block;"></i> 순자산</span></div>
+          ${build3MonthAssetChartSVG(series3)}
+        </div>
+      </div>
+    </div>
+
+    <div class="asset-cards-header">
+      <span>■ 자산 종류별 총괄 요약 (${slices.length}개 자산군)</span>
+      <div class="exp-toolbar-btns">
+        ${state.lastPriceSync ? `<span class="sync-status-text">최근동기화: ${state.lastPriceSync}</span>` : ''}
+        <button type="button" class="btn-mini accent" id="syncAllTickersBtn">↻ 증권·연금 웹 시세 동기화</button>
+      </div>
+    </div>
+    <div class="asset-cards-grid">${cardsHtml}</div>
+  `;
+
+  document.getElementById('syncAllTickersBtn').addEventListener('click', () => syncAllTickerPrices(null));
+  document.querySelectorAll('#investAnalysisContainer [data-open-asset]').forEach(el => {
+    el.addEventListener('click', () => { if (!reorderMode) openAssetDetailModal(el.dataset.openAsset); });
+  });
+  document.querySelectorAll('#investAnalysisContainer [data-ast-move]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (moveArrayItem(state.categories.asset, Number(btn.dataset.astIdx), Number(btn.dataset.astIdx) + Number(btn.dataset.astMove))) { saveState(); renderAll(); }
+    });
+  });
+  if (reorderMode) {
+    document.querySelectorAll('#investAnalysisContainer .asset-summary-card').forEach(card => {
+      const idx = Number(card.dataset.astIdx);
+      card.addEventListener('dragstart', e => { dragAssetIdx = idx; card.classList.add('dragging-item'); e.dataTransfer.effectAllowed = 'move'; });
+      card.addEventListener('dragend', () => { card.classList.remove('dragging-item'); dragAssetIdx = null; });
+      card.addEventListener('dragover', e => { if (dragAssetIdx !== null && dragAssetIdx !== idx) { e.preventDefault(); card.classList.add('drag-over-target'); } });
+      card.addEventListener('dragleave', () => card.classList.remove('drag-over-target'));
+      card.addEventListener('drop', e => {
+        e.preventDefault(); card.classList.remove('drag-over-target');
+        if (dragAssetIdx !== null && moveArrayItem(state.categories.asset, dragAssetIdx, idx)) { saveState(); renderAll(); }
+      });
+    });
+  }
+}
+
+/* ================= ASSET DETAIL MODAL ================= */
+let activeAssetModalId = null, activeHashtagFilter = 'ALL';
+
+function openAssetDetailModal(catId) {
+  activeAssetModalId = catId; activeHashtagFilter = 'ALL';
+  renderAssetDetailModal();
+  document.getElementById('assetDetailModal').classList.add('open');
+}
+
+function groupByInstAndAcct(items, accountMeta) {
+  const instMap = new Map();
+  // Seed accounts from accountMeta even if 0 holdings (so cash/예수금-only accounts appear)
+  if (accountMeta) {
+    Object.keys(accountMeta).forEach(k => {
+      const [inst, acct] = k.split('|');
+      if (!instMap.has(inst)) instMap.set(inst, new Map());
+      if (!instMap.get(inst).has(acct)) instMap.get(inst).set(acct, []);
+    });
+  }
+  items.forEach(it => {
+    const inst = it.institution || it.bank || '기타 금융사';
+    const acct = it.account || '기본 계좌';
+    if (!instMap.has(inst)) instMap.set(inst, new Map());
+    const acctMap = instMap.get(inst);
+    if (!acctMap.has(acct)) acctMap.set(acct, []);
+    acctMap.get(acct).push(it);
+  });
+  return instMap;
+}
+
+function renderAssetDetailModal() {
+  const cat = (state.categories.asset || []).find(c => c.id === activeAssetModalId);
+  const group = (state.assetDetails || []).find(d => d.catId === activeAssetModalId);
+  if (!cat) return;
+
+  const accent = group ? group.color : 'var(--col-asset)';
+  document.getElementById('assetModalWindow').style.setProperty('--modal-accent', accent);
+  document.getElementById('assetModalTag').textContent = '자산 상세내역';
+  document.getElementById('assetModalTitle').textContent = cat.name;
+
+  const body = document.getElementById('assetModalBody');
+  if (!group || ((!group.items || !group.items.length) && (!group.accountMeta || !Object.keys(group.accountMeta).length))) {
+    body.innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-muted);">등록된 상세 내역이 없습니다.</div>`;
+    return;
+  }
+
+  const items = group.items || [];
+
+  if (group.type === 'realestate') {
+    const curCutoff = ymKey(state.currentYear, state.currentMonth);
+    const activeItems = items.filter(it => !it.acqDate || it.acqDate.slice(0, 7) <= curCutoff);
+    const totalVal = activeItems.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
+    const totalBuy = activeItems.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
+    const totalDep = activeItems.reduce((s, it) => s + (Number(it.deposit) || 0), 0);
+    const gain = totalVal - totalBuy, rate = totalBuy > 0 ? (gain / totalBuy) * 100 : 0;
+    body.innerHTML = `
+      <div class="detail-summary-strip">
+        <div class="detail-stat"><div class="detail-stat-label">총 현재시세</div><div class="detail-stat-val">${fmtNum(totalVal)}원</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">총 매입가</div><div class="detail-stat-val">${fmtNum(totalBuy)}원</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">평가손익 (수익률)</div><div class="detail-stat-val ${profitClass(gain)}">${profitSign(gain)}${fmtNum(Math.abs(gain))}원 (${profitSign(rate)}${Math.abs(rate).toFixed(1)}%)</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">임대보증금 합계</div><div class="detail-stat-val">${fmtNum(totalDep)}원</div></div>
+      </div>
+      <div class="detail-table-wrap" style="border:1px solid var(--border);">
+        <table class="detail-table">
+          <thead><tr><th>물건명 / 소재지</th><th>유형</th><th>매입가</th><th>현재시세</th><th>평가손익 (수익률)</th><th>보증금 / 월세</th><th>관리</th></tr></thead>
+          <tbody>${items.map((it, rIdx) => {
+            const isFutureRe = !!(it.acqDate && it.acqDate.slice(0, 7) > curCutoff);
+            const g = it.currentValue - it.buyPrice, r = it.buyPrice > 0 ? (g / it.buyPrice) * 100 : 0;
+            return `<tr><td><div class="td-main">${it.name}${isFutureRe ? ' <span class="future-pill">예정</span>' : ''}</div><div class="td-sub">${it.location}${it.note ? ` · ${it.note}` : ''}</div></td><td>${it.propType}</td><td>${fmtNum(it.buyPrice)}원</td><td class="td-main">${fmtNum(it.currentValue)}원</td><td class="${profitClass(g)}" style="font-weight:800;">${profitSign(g)}${fmtNum(Math.abs(g))}원 (${profitSign(r)}${Math.abs(r).toFixed(1)}%)</td><td>${fmtNum(it.deposit)}원 / 월 ${fmtNum(it.monthlyRent || 0)}원</td><td><button type="button" class="btn-danger" data-del-re-idx="${rIdx}">삭제</button></td></tr>`;
+          }).join('')}</tbody>
+        </table>
+      </div>
+    `;
+    body.querySelectorAll('[data-del-re-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.delReIdx);
+        const targetItem = group.items[idx];
+        if (!targetItem) return;
+        if (!confirm(`'${targetItem.name}' 부동산 항목을 삭제하시겠습니까?`)) return;
+        const deductVal = Number(targetItem.currentValue) || 0;
+        group.items.splice(idx, 1);
+
+        // If linked to an assetTransaction, remove that transaction too
+        if (targetItem.sourceAssetTxId) {
+          state.assetTransactions = (state.assetTransactions || []).filter(t => t.id !== targetItem.sourceAssetTxId);
+        }
+
+        // Deduct from categories.asset ('부동산') history
+        const reCat = (state.categories.asset || []).find(c => c.id === 'ast_re' || c.name === '부동산');
+        if (reCat && reCat.history) {
+          Object.keys(reCat.history).forEach(k => {
+            reCat.history[k] = Math.max(0, (Number(reCat.history[k]) || 0) - deductVal);
+          });
+        }
+
+        saveState();
+        renderAssetDetailModal();
+        renderAll();
+        showToast(`'${targetItem.name}' 항목이 삭제되었습니다.`);
+      });
+    });
+    return;
+  }
+
+  if (group.type === 'deposit' || group.type === 'cash') {
+    const totalBal = items.reduce((s, it) => s + (Number(it.balance) || 0), 0);
+    const avgRate = totalBal > 0 ? items.reduce((s, it) => s + it.balance * it.rate, 0) / totalBal : 0;
+    const estYearInterest = items.reduce((s, it) => s + (it.balance * (it.rate / 100)), 0);
+    const grouped = groupByInstAndAcct(items, null);
+    let groupedHtml = '';
+    grouped.forEach((acctMap, instName) => {
+      const instBal = [...acctMap.values()].flat().reduce((s, it) => s + (Number(it.balance) || 0), 0);
+      let acctsHtml = '';
+      acctMap.forEach((acctItems, acctName) => {
+        const acctBal = acctItems.reduce((s, it) => s + (Number(it.balance) || 0), 0);
+        acctsHtml += `
+          <div class="group-acct-block">
+            <div class="group-acct-head"><span>계좌: ${acctName}</span><span>소계 ${fmtNum(acctBal)}원</span></div>
+            <div class="detail-table-wrap"><table class="detail-table"><thead><tr><th>상품명</th><th>가입기간 / 유형</th><th>적용이율</th><th>잔액</th><th>연 환산 세전이자</th></tr></thead><tbody>
+              ${acctItems.map(it => `<tr><td class="td-main">${it.product}</td><td>${it.period}</td><td style="color:var(--col-income); font-weight:800;">연 ${Number(it.rate).toFixed(2)}%</td><td class="td-main">${fmtNum(it.balance)}원</td><td style="color:var(--col-asset); font-weight:700;">${fmtNum(it.balance * (it.rate / 100))}원</td></tr>`).join('')}
+            </tbody></table></div>
+          </div>
+        `;
+      });
+      groupedHtml += `<div class="group-inst-card"><div class="group-inst-head"><span>■ ${instName}</span><span>총 잔액 ${fmtNum(instBal)}원</span></div>${acctsHtml}</div>`;
+    });
+    body.innerHTML = `
+      <div class="detail-summary-strip">
+        <div class="detail-stat"><div class="detail-stat-label">총 잔액</div><div class="detail-stat-val">${fmtNum(totalBal)}원</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">가중평균 이율</div><div class="detail-stat-val" style="color:var(--col-income);">연 ${avgRate.toFixed(2)}%</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">연 환산 세전이자</div><div class="detail-stat-val" style="color:var(--col-asset);">${fmtNum(estYearInterest)}원</div></div>
+      </div>
+      ${groupedHtml}
+    `;
+    return;
+  }
+
+  if (group.type === 'etc') {
+    const allTags = [...new Set(items.flatMap(it => it.tags || []))];
+    const filtered = activeHashtagFilter === 'ALL' ? items : items.filter(it => (it.tags || []).includes(activeHashtagFilter));
+    const sumCost = filtered.reduce((s, it) => s + it.qty * it.avgPrice, 0);
+    const sumEval = filtered.reduce((s, it) => s + it.qty * it.curPrice, 0);
+    const sumGain = sumEval - sumCost, sumRate = sumCost > 0 ? (sumGain / sumCost) * 100 : 0;
+    body.innerHTML = `
+      <div class="hashtag-filter-bar"><span class="hashtag-filter-label">테마 해시태그</span><button type="button" class="htag-btn ${activeHashtagFilter === 'ALL' ? 'active' : ''}" data-htag="ALL">전체 (${items.length})</button>${allTags.map(t => `<button type="button" class="htag-btn ${activeHashtagFilter === t ? 'active' : ''}" data-htag="${t}">${t}</button>`).join('')}</div>
+      <div class="detail-summary-strip">
+        <div class="detail-stat"><div class="detail-stat-label">평가금액</div><div class="detail-stat-val">${fmtNum(sumEval)}원</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">매입금액</div><div class="detail-stat-val">${fmtNum(sumCost)}원</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">평가수익</div><div class="detail-stat-val ${profitClass(sumGain)}">${profitSign(sumGain)}${fmtNum(Math.abs(sumGain))}원</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">수익률</div><div class="detail-stat-val ${profitClass(sumRate)}">${profitSign(sumRate)}${Math.abs(sumRate).toFixed(2)}%</div></div>
+      </div>
+      <div class="detail-table-wrap" style="border:1px solid var(--border);"><table class="detail-table"><thead><tr><th>종목명 / 구분</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(filtered)}</tbody></table></div>
+    `;
+    bindHashtagButtons(body);
+    return;
+  }
+
+  // SECURITIES & PENSION
+  const allTags = [...new Set(items.flatMap(it => it.tags || []))];
+  const filtered = activeHashtagFilter === 'ALL' ? items : items.filter(it => (it.tags || []).includes(activeHashtagFilter));
+  const sumCost = filtered.reduce((s, it) => s + it.qty * it.avgPrice, 0);
+  const sumEval = filtered.reduce((s, it) => s + it.qty * it.curPrice, 0);
+  const totalCash = activeHashtagFilter === 'ALL' ? Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0) : 0;
+  const sumGain = sumEval - sumCost, sumRate = sumCost > 0 ? (sumGain / sumCost) * 100 : 0;
+
+  let pensionBannerHtml = '';
+  if (group.type === 'pension') {
+    const tax = calcPensionTaxSummary(group);
+    pensionBannerHtml = `
+      <div class="tax-credit-banner">
+        <div class="tax-banner-head">
+          <span>📌 ${state.currentYear}년 연말정산 세액공제 잔여 입금한도 (통합 900만원 기준)</span>
+          <span style="color:var(--col-purple);">통합 잔여 ${fmtNum(tax.totalRem)}원</span>
+        </div>
+        <div class="tax-banner-sub">
+          <span>올해 총 납입: <strong>${fmtNum(tax.totalYtd)}원</strong> / 9,000,000원</span>
+          <span>연금저축 잔여(600만 한도): <strong>${fmtNum(tax.savRem)}원</strong></span>
+          <span>IRP 납입액: <strong>${fmtNum(tax.irpYtd)}원</strong></span>
+        </div>
+      </div>
+    `;
+  }
+
+  const grouped = groupByInstAndAcct(filtered, activeHashtagFilter === 'ALL' ? group.accountMeta : null);
+  let groupedHtml = '';
+  grouped.forEach((acctMap, instName) => {
+    const instItems = [...acctMap.values()].flat();
+    let instCash = 0;
+    if (activeHashtagFilter === 'ALL' && group.accountMeta) {
+      acctMap.forEach((_, acctName) => {
+        const mInfo = group.accountMeta[`${instName}|${acctName}`];
+        if (mInfo) instCash += Number(mInfo.cash) || 0;
+      });
+    }
+    const instEval = instItems.reduce((s, it) => s + it.qty * it.curPrice, 0) + instCash;
+    const instCost = instItems.reduce((s, it) => s + it.qty * it.avgPrice, 0);
+    const instGain = (instEval - instCash) - instCost;
+    const instRate = instCost > 0 ? (instGain / instCost) * 100 : 0;
+
+    let acctsHtml = '';
+    acctMap.forEach((acctItems, acctName) => {
+      const metaKey = `${instName}|${acctName}`;
+      const mInfo = (group.accountMeta && group.accountMeta[metaKey]) || null;
+      const acctCash = (activeHashtagFilter === 'ALL' && mInfo) ? (Number(mInfo.cash) || 0) : 0;
+      const acctStockEval = acctItems.reduce((s, it) => s + it.qty * it.curPrice, 0);
+      const acctCost = acctItems.reduce((s, it) => s + it.qty * it.avgPrice, 0);
+      const acctGain = acctStockEval - acctCost;
+      const acctRate = acctCost > 0 ? (acctGain / acctCost) * 100 : 0;
+
+      let acctTaxBadge = '';
+      if (group.type === 'pension' && mInfo) {
+        if (mInfo.taxLimit > 0) {
+          const rem = Math.max(0, mInfo.taxLimit - mInfo.ytdDeposit);
+          acctTaxBadge = `<span class="acct-tax-pill ${rem === 0 ? 'done' : ''}">올해 납입 ${fmtNum(mInfo.ytdDeposit)} / 한도 ${fmtNum(mInfo.taxLimit)}원 · <strong>잔여 ${fmtNum(rem)}원</strong></span>`;
+        } else if (mInfo.taxType) {
+          acctTaxBadge = `<span class="acct-tax-pill done">${mInfo.taxType}</span>`;
+        }
+      }
+      const cashPill = (activeHashtagFilter === 'ALL' && mInfo) ? `<span class="acct-cash-pill">예수금 ${fmtNum(acctCash)}원</span>` : '';
+
+      acctsHtml += `
+        <div class="group-acct-block">
+          <div class="group-acct-head">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <span>계좌: ${acctName}</span>
+              ${cashPill}
+              ${acctTaxBadge}
+            </div>
+            <div>
+              <span>${fmtNum(acctStockEval + acctCash)}원</span>
+              ${acctItems.length ? `<span class="${profitClass(acctGain)}" style="margin-left:6px;">(${profitSign(acctGain)}${fmtNum(Math.abs(acctGain))}원 · ${profitSign(acctRate)}${Math.abs(acctRate).toFixed(2)}%)</span>` : ''}
+            </div>
+          </div>
+          ${acctItems.length ? `
+            <div class="detail-table-wrap"><table class="detail-table"><thead><tr><th>종목명 / 티커 · 테마</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(acctItems)}</tbody></table></div>
+          ` : `<div style="padding:8px 12px; font-size:11.5px; color:var(--text-muted);">보유 종목 없음 (예수금 ${fmtNum(acctCash)}원)</div>`}
+        </div>
+      `;
+    });
+
+    groupedHtml += `
+      <div class="group-inst-card">
+        <div class="group-inst-head">
+          <span>■ ${instName}</span>
+          <div>
+            <span>총 ${fmtNum(instEval)}원</span>
+            ${instItems.length ? `<span class="${profitClass(instGain)}" style="margin-left:6px;">(${profitSign(instGain)}${fmtNum(Math.abs(instGain))}원 · ${profitSign(instRate)}${Math.abs(instRate).toFixed(2)}%)</span>` : ''}
+          </div>
+        </div>
+        ${acctsHtml}
+      </div>
+    `;
+  });
+
+  body.innerHTML = `
+    <div class="modal-toolbar-row">
+      <span class="sync-status-text">${state.lastPriceSync ? `최근 시세 동기화: ${state.lastPriceSync}` : '티커가 등록된 종목의 현재가를 웹에서 동기화할 수 있습니다.'}</span>
+      <button type="button" class="btn-mini accent" id="modalSyncTickerBtn">↻ 티커 시세 웹 동기화</button>
+    </div>
+    ${pensionBannerHtml}
+    <div class="hashtag-filter-bar">
+      <span class="hashtag-filter-label">테마 해시태그</span>
+      <button type="button" class="htag-btn ${activeHashtagFilter === 'ALL' ? 'active' : ''}" data-htag="ALL">전체 (${items.length})</button>
+      ${allTags.map(t => `<button type="button" class="htag-btn ${activeHashtagFilter === t ? 'active' : ''}" data-htag="${t}">${t} (${items.filter(it => (it.tags || []).includes(t)).length})</button>`).join('')}
+    </div>
+    <div class="detail-summary-strip">
+      <div class="detail-stat"><div class="detail-stat-label">${activeHashtagFilter === 'ALL' ? '총 평가+예수금' : `${activeHashtagFilter} 평가금액`}</div><div class="detail-stat-val">${fmtNum(sumEval + totalCash)}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">매입금액 (평잔합계)</div><div class="detail-stat-val">${fmtNum(sumCost)}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">평가수익</div><div class="detail-stat-val ${profitClass(sumGain)}">${profitSign(sumGain)}${fmtNum(Math.abs(sumGain))}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">수익률</div><div class="detail-stat-val ${profitClass(sumRate)}">${profitSign(sumRate)}${Math.abs(sumRate).toFixed(2)}%</div></div>
+    </div>
+    ${groupedHtml}
+  `;
+
+  document.getElementById('modalSyncTickerBtn').addEventListener('click', () => syncAllTickerPrices(group.catId));
+  bindHashtagButtons(body);
+}
+
+function buildHoldingsRowsHtml(rows) {
+  return rows.map(it => {
+    const cost = it.qty * it.avgPrice, ev = it.qty * it.curPrice;
+    const gain = ev - cost, rate = cost > 0 ? (gain / cost) * 100 : 0;
+    const cls = profitClass(gain);
+    return `
+      <tr>
+        <td><div class="td-main">${it.name}</div><div class="td-sub">${it.ticker ? `<span class="ticker-badge">${it.ticker}</span>` : ''}${(it.tags || []).map(t => `<span class="inline-htag">${t}</span>`).join('')}</div></td>
+        <td>${fmtNum(it.qty)}</td>
+        <td>${fmtNum(it.avgPrice)}원</td>
+        <td>${fmtNum(it.curPrice)}원</td>
+        <td class="td-main">${fmtNum(ev)}원</td>
+        <td class="${cls}" style="font-weight:800;">${profitSign(gain)}${fmtNum(Math.abs(gain))}원</td>
+        <td class="${cls}" style="font-weight:800;">${profitSign(rate)}${Math.abs(rate).toFixed(2)}%</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function bindHashtagButtons(container) {
+  container.querySelectorAll('[data-htag]').forEach(btn => {
+    btn.addEventListener('click', () => { activeHashtagFilter = btn.dataset.htag; renderAssetDetailModal(); });
+  });
+}
+
+document.getElementById('closeAssetModal').addEventListener('click', () => document.getElementById('assetDetailModal').classList.remove('open'));
+document.getElementById('assetDetailModal').addEventListener('click', e => { if (e.target.id === 'assetDetailModal') e.target.classList.remove('open'); });

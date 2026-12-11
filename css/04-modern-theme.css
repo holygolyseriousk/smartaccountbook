@@ -1,0 +1,802 @@
+/* css/04-modern-theme.css — One UI/Toss 소프트 라운드 테마, 컴팩트 입력, 모바일 소비분석, 부채·자산 세그먼트 */
+
+/* ================= v13 MODERN SOFT-ROUNDED UI OVERRIDE (One UI / Toss Tone) ================= */
+  :root {
+    --bg: #f3f5f8;
+    --surface: #ffffff;
+    --surface-2: #f7f8fa;
+    --surface-3: #eef1f5;
+    --border: #e5e8ec;
+    --border-strong: #d1d6de;
+    --shadow-soft: 0 2px 10px rgba(15, 23, 42, 0.045);
+    --shadow-hover: 0 6px 18px rgba(15, 23, 42, 0.08);
+    --col-asset: #2563eb;
+    --col-expense: #f04452;
+    --col-income: #16a34a;
+    --col-debt: #f59e0b;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1014;
+      --surface: #181b21;
+      --surface-2: #20242c;
+      --surface-3: #282d37;
+      --border: #2a2f3a;
+      --border-strong: #3c4352;
+      --shadow-soft: 0 3px 14px rgba(0, 0, 0, 0.32);
+      --shadow-hover: 0 6px 20px rgba(0, 0, 0, 0.48);
+    }
+  }
+
+  .app-header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 1px 6px rgba(15, 23, 42, 0.03);
+  }
+
+  .bottom-nav {
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -2px 10px rgba(15, 23, 42, 0.03);
+  }
+
+  .nav-btn.active::before {
+    border-radius: 0 0 4px 4px;
+    height: 3px;
+  }
+
+  .today-month-btn,
+  .reorder-toggle-btn,
+  .btn-mini,
+  .today-inline-btn {
+    border-radius: 999px;
+    padding: 4px 10px;
+    transition: all 0.15s ease;
+  }
+
+  /* Modern Soft Cards */
+  .sharp-box,
+  .kpi-card,
+  .inst-block,
+  .invest-panel,
+  .asset-summary-card,
+  .grand-total-bar {
+    border-radius: 16px;
+    box-shadow: var(--shadow-soft);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .finance-card {
+    border-radius: 14px;
+    box-shadow: var(--shadow-soft);
+    border: 1px solid var(--border);
+  }
+
+  .finance-card:hover,
+  .asset-summary-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-hover);
+  }
+
+  .finance-card:active,
+  .asset-summary-card:active {
+    transform: translateY(0);
+    box-shadow: var(--shadow-soft);
+  }
+
+  .finance-card.is-total::after {
+    border-radius: 0 0 0 8px;
+    padding: 2px 7px;
+  }
+
+  .section-colorbar {
+    border-radius: 999px;
+    width: 4px;
+  }
+
+  .box-title {
+    border-left: none;
+    padding-left: 0;
+    font-size: 14.5px;
+    letter-spacing: -0.02em;
+  }
+
+  .box-title::before {
+    content: "";
+    display: inline-block;
+    width: 4px;
+    height: 14px;
+    border-radius: 999px;
+    background: currentColor;
+    margin-right: 6px;
+    vertical-align: middle;
+    display: none;
+  }
+
+  /* Modern Inputs & Selects */
+  .field input,
+  .field select,
+  .date-wheel-btn {
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .field input:focus,
+  .field select:focus {
+    outline: none;
+    border-color: var(--col-asset);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  }
+
+  .field input[readonly],
+  .field input:disabled {
+    background: var(--surface-3);
+    color: var(--text-muted);
+  }
+
+  /* Input Type Segmented Bar */
+  .input-type-bar {
+    background: var(--surface);
+    padding: 5px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-soft);
+    gap: 5px;
+  }
+
+  .input-type-btn {
+    border-radius: 10px;
+    border: none;
+    box-shadow: none;
+    background: transparent;
+    padding: 8px 6px;
+  }
+
+  .input-type-btn.active {
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  }
+
+  .tx-seg-btn {
+    border-radius: 9px;
+  }
+
+  .btn-primary,
+  .btn-outline {
+    border-radius: 12px;
+    box-shadow: none;
+    transition: opacity 0.15s ease, transform 0.1s ease;
+  }
+
+  .btn-primary:hover { opacity: 0.92; }
+  .btn-primary:active { transform: scale(0.98); box-shadow: none; }
+
+  .btn-danger {
+    border-radius: 8px;
+    padding: 4px 9px;
+  }
+
+  .exp-col-stack,
+  .exp-sub-card {
+    border-radius: 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    padding: 10px 11px;
+  }
+
+  /* Mid row: Amount + Quick Buttons | Installment + Free Button (Vertically Balanced!) */
+  .exp-amt-inst-grid {
+    display: grid;
+    grid-template-columns: 1.2fr 0.9fr;
+    gap: 10px;
+    margin-bottom: 10px;
+    align-items: stretch;
+  }
+
+  @media (max-width: 600px) {
+    .exp-amt-inst-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .exp-sub-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 7px;
+  }
+
+  .quick-amt-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+  }
+
+  .quick-amt-btn {
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    color: var(--text-sub);
+    border-radius: 8px;
+    padding: 6px 4px;
+    font-size: 11.5px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+
+  .quick-amt-btn:hover {
+    border-color: var(--col-asset);
+    color: var(--col-asset);
+    background: rgba(37, 99, 235, 0.06);
+  }
+
+  .quick-amt-btn:active {
+    transform: scale(0.96);
+  }
+
+  .stepper-control {
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--surface);
+    height: 38px;
+  }
+
+  .step-display {
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    width: 100%;
+    height: 100%;
+  }
+
+  .step-display:hover {
+    background: var(--surface-2);
+    color: var(--col-asset);
+  }
+
+  /* Colored Toggle Buttons (무이자할부 / 추가할인) matching 자동 button tone */
+  .color-toggle-btn {
+    height: 31px;
+    width: 100%;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    border: 1px solid var(--border-strong);
+    transition: all 0.15s ease;
+    white-space: nowrap;
+  }
+
+  .color-toggle-btn.compact {
+    width: auto;
+    height: auto;
+    min-width: 56px;
+    padding: 0 11px;
+    border-radius: 10px;
+  }
+
+  .color-toggle-btn.off {
+    background: var(--surface-3);
+    border-color: var(--border-strong);
+    color: var(--text-muted);
+  }
+
+  .color-toggle-btn.on {
+    background: var(--col-income);
+    border-color: var(--col-income);
+    color: #fff;
+  }
+
+  .color-toggle-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .auto-toggle-btn {
+    border-radius: 10px;
+    padding: 0 12px;
+  }
+
+  .check-pill {
+    border-radius: 10px;
+    height: 36px;
+  }
+
+  .exp-options-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+
+  .sec-preview-box {
+    border-radius: 11px;
+    border-left-width: 4px;
+  }
+
+  .log-row-item,
+  .cat-list-item,
+  .fee-setting-row {
+    border-radius: 12px;
+  }
+
+  .tx-badge,
+  .inst-badge,
+  .method-pill,
+  .area-chip,
+  .asc-count,
+  .asc-tag-chip,
+  .acct-cash-pill,
+  .acct-tax-pill,
+  .htag-btn,
+  .ticker-badge,
+  .inline-htag {
+    border-radius: 7px;
+  }
+
+  .service-cat-row,
+  .product-inline-metrics,
+  .detail-stat,
+  .chart-panel,
+  .analysis-panel,
+  .tax-credit-banner,
+  .group-inst-card,
+  .hashtag-filter-bar,
+  .edit-mode-banner {
+    border-radius: 11px;
+  }
+
+  .exp-col-header {
+    border-radius: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .modal-window {
+    border-radius: 18px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+  }
+
+  .modal-close {
+    border-radius: 8px;
+  }
+
+  .toast {
+    border-radius: 999px;
+    padding: 9px 18px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  }
+
+  /* Recent Expense Filter Bar */
+  .exp-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+    padding: 8px 9px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    align-items: center;
+  }
+
+  .exp-filter-bar select {
+    padding: 6px 9px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 700;
+    min-width: 112px;
+    flex: 1 1 112px;
+  }
+
+  .exp-filter-bar .filter-date-btn {
+    padding: 5.5px 10px;
+    font-size: 12px;
+    flex: 0 1 auto;
+  }
+
+  /* ================= v14 ULTRA-COMPACT RESPONSIVE LAYOUT & COLOR TOGGLE BUTTONS ================= */
+  .field-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+
+  .field-label-row label {
+    margin-bottom: 0;
+  }
+
+  .mini-today-pill {
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    color: var(--col-asset);
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 10.5px;
+    font-weight: 800;
+    cursor: pointer;
+    line-height: 1.3;
+  }
+
+  .mini-today-pill:hover {
+    background: var(--col-asset);
+    border-color: var(--col-asset);
+    color: #fff;
+  }
+
+  /* Compact top split: Left (Date/User) & Right (Category/Payment) ALWAYS side-by-side */
+  .exp-top-split {
+    display: grid;
+    grid-template-columns: 152px minmax(0, 1fr);
+    gap: 8px;
+    margin-bottom: 9px;
+  }
+
+  @media (max-width: 480px) {
+    .exp-top-split {
+      grid-template-columns: 118px minmax(0, 1fr);
+      gap: 6px;
+    }
+    .exp-col-stack {
+      padding: 7px 7px;
+      gap: 6px;
+    }
+    .exp-top-split .field select,
+    .exp-top-split .date-wheel-btn {
+      padding: 6px 5px;
+      font-size: 11.5px;
+    }
+    .exp-top-split .field label {
+      font-size: 11px;
+    }
+  }
+
+  .date-wheel-btn.compact-date {
+    width: 100%;
+    justify-content: center;
+    padding: 7px 6px;
+    font-size: 12.5px;
+    letter-spacing: -0.02em;
+  }
+
+  .tier3-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .tier2-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  @media (max-width: 480px) {
+    .tier3-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 3px;
+    }
+    .tier2-grid {
+      gap: 4px;
+    }
+  }
+
+  /* Single-Row 4-Column Compact Grid: 금액 | 할부 | 혜택 | 추가할인 */
+  .exp-quad-row {
+    display: grid;
+    grid-template-columns: 1.25fr 0.68fr 0.92fr 0.92fr;
+    gap: 7px;
+    margin-bottom: 9px;
+    align-items: stretch;
+  }
+
+  @media (max-width: 640px) {
+    .exp-quad-row {
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 6px;
+    }
+  }
+
+  .exp-quad-row .exp-sub-card {
+    padding: 8px 8px;
+    gap: 6px;
+  }
+
+  .exp-quad-row .field label {
+    font-size: 11px;
+    margin-bottom: 3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .exp-quad-row .field input {
+    padding: 7px 7px;
+    font-size: 13px;
+    height: 34px;
+  }
+
+  .quick-amt-row.quad {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .quick-amt-btn {
+    padding: 5px 2px;
+    font-size: 11px;
+    height: 30px;
+  }
+
+  /* Installment wheel trigger button (no +/- buttons) */
+  .inst-wheel-trigger {
+    width: 100%;
+    height: 34px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: border-color 0.15s, color 0.15s;
+    white-space: nowrap;
+    padding: 0 6px;
+  }
+
+  .inst-wheel-trigger:hover:not(.disabled) {
+    border-color: var(--col-asset);
+    color: var(--col-asset);
+  }
+
+  .inst-wheel-trigger.disabled {
+    background: var(--surface-3);
+    color: var(--text-muted);
+    opacity: 0.65;
+  }
+
+  /* Color Toggle Buttons (무이자 / 자동·수동 / 추가할인 / 실적포함 / 연말정산포함) */
+  .color-toggle-btn {
+    height: 30px;
+    font-size: 11.5px;
+  }
+
+  .color-toggle-btn.manual {
+    background: var(--col-debt);
+    border-color: var(--col-debt);
+    color: #fff;
+  }
+
+  .color-toggle-btn.opt-pill-btn {
+    width: auto;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 10px;
+    font-size: 12px;
+  }
+
+  /* Income Mid Grid */
+  .inc-mid-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 8px;
+    margin-bottom: 10px;
+    align-items: stretch;
+  }
+
+  @media (max-width: 600px) {
+    .inc-mid-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  /* ================= v15 MOBILE EXPENSE ANALYSIS (당월·익월만 표시) ================= */
+  @media (max-width: 600px) {
+    .exp-col-header .prev,
+    .inst-header .prev,
+    .method-row .prev,
+    .product-top-row .prev,
+    .grand-total-bar .prev {
+      display: none !important;
+    }
+
+    .exp-col-header,
+    .inst-header,
+    .method-row,
+    .product-top-row,
+    .grand-total-bar {
+      grid-template-columns: minmax(115px, 1.55fr) repeat(2, minmax(76px, 1fr));
+      gap: 4px;
+    }
+
+    .method-row {
+      padding: 7px 10px 7px 12px;
+    }
+
+    .product-block {
+      padding: 8px 10px 9px 14px;
+    }
+
+    .inst-header,
+    .exp-col-header,
+    .grand-total-bar {
+      padding-left: 10px;
+      padding-right: 10px;
+    }
+
+    .product-inline-metrics {
+      grid-template-columns: 1fr;
+    }
+
+    .inline-metric-cell {
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .inline-metric-cell:last-child {
+      border-bottom: none;
+    }
+  }
+
+  .btn-copy {
+    background: transparent;
+    color: var(--col-asset);
+    border: 1px solid var(--col-asset);
+    border-radius: 8px;
+    padding: 4px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .btn-copy:hover {
+    background: var(--col-asset);
+    color: #fff;
+  }
+
+  /* ================= v17 DEBT INPUT LAYOUT ================= */
+  .debt-mid-grid {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 8px;
+    margin-bottom: 10px;
+    align-items: stretch;
+  }
+
+  @media (max-width: 600px) {
+    .debt-mid-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .debt-rate-repay-row {
+    display: grid;
+    grid-template-columns: 0.85fr 1.15fr;
+    gap: 6px;
+    align-items: end;
+  }
+
+  .repay-seg {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+  }
+
+  .repay-seg-btn {
+    height: 36px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-sub);
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+  }
+
+  .repay-seg-btn.active {
+    background: var(--col-debt);
+    border-color: var(--col-debt);
+    color: #fff;
+  }
+
+  .debt-cat-acct-row {
+    display: grid;
+    grid-template-columns: 1fr 1.25fr;
+    gap: 6px;
+  }
+
+  @media (max-width: 560px) {
+    .debt-cat-acct-row {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  /* ================= v18 VIRTUAL RENT INCOME & PROPERTY LINK ================= */
+  .log-row-item.virtual-row {
+    background: rgba(124, 58, 237, 0.05);
+    border-style: dashed;
+    border-color: rgba(124, 58, 237, 0.4);
+  }
+
+  .log-row-item.virtual-row:hover {
+    border-color: var(--col-purple);
+    background: rgba(124, 58, 237, 0.09);
+  }
+
+  .virtual-pill {
+    font-size: 10px;
+    font-weight: 800;
+    color: var(--col-purple);
+    background: rgba(124, 58, 237, 0.12);
+    border: 1px solid rgba(124, 58, 237, 0.35);
+    padding: 1px 6px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+
+  .auto-calc-note {
+    font-size: 10.5px;
+    color: var(--col-purple);
+    font-weight: 700;
+    margin-top: 3px;
+  }
+
+  /* ================= v19 DEBT (시작/상환) & ASSET (취득/매도) ACTION SEGMENTS ================= */
+  .action-seg-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-bottom: 10px;
+    padding: 4px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+
+  .action-seg-btn {
+    height: 36px;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--text-sub);
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .action-seg-btn.active[data-debt-action="start"] {
+    background: var(--col-debt);
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(217, 119, 6, 0.28);
+  }
+
+  .action-seg-btn.active[data-debt-action="repay"] {
+    background: var(--col-income);
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(22, 163, 74, 0.28);
+  }
+
+  .action-seg-btn.active[data-asset-action="acquire"] {
+    background: var(--col-teal);
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(13, 148, 136, 0.28);
+  }
+
+  .action-seg-btn.active[data-asset-action="dispose"] {
+    background: var(--col-expense);
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(240, 68, 82, 0.28);
+  }

@@ -1,0 +1,962 @@
+/* js/04-analysis.js — 수지분석 3단 서브탭 (지출 분석 / 수입 분석 / 연말정산 진행률) */
+
+/* ================= 2. EXPENSE ANALYSIS ================= */
+let dragInstIdx = null;
+
+function computeFilteredPaymentStats(y, m, prev, next) {
+  const prevKey = ymKey(prev.y, prev.m);
+  const curKey = ymKey(y, m);
+  const nextKey = ymKey(next.y, next.m);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const prodStats = new Map();
+
+  const getEntry = (instName, payType, prodName) => {
+    const k = `${instName}|${payType}|${prodName}`;
+    if (!prodStats.has(k)) {
+      prodStats.set(k, { prev: 0, cur: 0, next: 0, prevPerf: 0, curPerf: 0, benByKey: new Map(), unmatchedBen: 0, unmatchedCnt: 0 });
+    }
+    return prodStats.get(k);
+  };
+
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!isUserSelected(tx.user || primaryUser)) return;
+    if (!tx.date || !tx.payInst || !tx.payType || !tx.payProd) return;
+    const [ty, tm] = tx.date.split('-').map(Number);
+    const net = Number(tx.netAmount) || 0;
+    const instM = Math.max(1, Number(tx.installment) || 1);
+    const perM = Math.round(net / instM);
+    const entry = getEntry(tx.payInst, tx.payType, tx.payProd);
+
+    // Spread installment payments across prev / cur / next months
+    for (let i = 0; i < instM; i++) {
+      const mo = shiftYM(ty, tm, i);
+      const mk = ymKey(mo.y, mo.m);
+      if (mk === prevKey) entry.prev += perM;
+      else if (mk === curKey) entry.cur += perM;
+      else if (mk === nextKey) entry.next += perM;
+    }
+
+    const txYM = ymKey(ty, tm);
+    if (tx.includePerf !== false) {
+      if (txYM === prevKey) entry.prevPerf += net;
+      else if (txYM === curKey) entry.curPerf += net;
+    }
+
+    const ben = Number(tx.benefit) || 0;
+    if (txYM === curKey && ben > 0) {
+      const matched = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3);
+      if (matched && matched.bc) {
+        const bKey = `${matched.bc.name}|${matched.matchedArea}`;
+        const prevB = entry.benByKey.get(bKey) || { amount: 0, count: 0 };
+        prevB.amount += ben;
+        prevB.count += 1;
+        entry.benByKey.set(bKey, prevB);
+      } else {
+        entry.unmatchedBen += ben;
+        entry.unmatchedCnt += 1;
+      }
+    }
+  });
+
+  return prodStats;
+}
+
+let activeAnalysisSubTab = 'expense'; // 'expense' | 'income' | 'tax'
+
+function setAnalysisSubTab(subKey) {
+  activeAnalysisSubTab = subKey;
+  document.querySelectorAll('#analysisSubTabs .analysis-sub-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.asub === subKey);
+  });
+  renderExpenseAnalysis();
+}
+
+document.querySelectorAll('#analysisSubTabs .analysis-sub-btn').forEach(btn => {
+  btn.addEventListener('click', () => setAnalysisSubTab(btn.dataset.asub));
+});
+
+function renderExpenseAnalysis() {
+  renderUserFilterBarInto('expUserFilterBar');
+  if (activeAnalysisSubTab === 'income') {
+    renderIncomeSubAnalysis();
+    return;
+  }
+  if (activeAnalysisSubTab === 'tax') {
+    renderTaxProgressSubAnalysis();
+    return;
+  }
+  renderExpenseSubAnalysis();
+}
+
+function renderIncomeSubAnalysis() {
+  const { currentYear: y, currentMonth: m } = state;
+  const prev = getPrevYM(y, m, 1);
+  const ufActive = isUserFilterActive();
+  const ufSuffix = ufActive ? ` · ${getSelectedUsersLabel()}` : '';
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+
+  const totalIncCur = getFilteredSectionTotal('income', y, m);
+  const totalIncPrev = getFilteredSectionTotal('income', prev.y, prev.m);
+  const virtCur = ufActive ? getFilteredVirtualIncomeForMonth(y, m) : getVirtualIncomeForMonth(y, m);
+  const cashCur = Math.max(0, totalIncCur - virtCur);
+  const incDelta = formatDelta(totalIncCur, totalIncPrev);
+
+  // YTD (1월 ~ m월)
+  let ytdTotal = 0;
+  let ytdVirt = 0;
+  for (let mo = 1; mo <= m; mo++) {
+    ytdTotal += getFilteredSectionTotal('income', y, mo);
+    ytdVirt += ufActive ? getFilteredVirtualIncomeForMonth(y, mo) : getVirtualIncomeForMonth(y, mo);
+  }
+  const ytdCash = Math.max(0, ytdTotal - ytdVirt);
+  const avgMonthlyInc = m > 0 ? Math.round(ytdTotal / m) : 0;
+
+  const prevKey = ymKey(prev.y, prev.m);
+  const curKey = ymKey(y, m);
+  const yearPrefix = `${y}-`;
+
+  // Pre-aggregate income transactions (cash + virtual) by cat1 -> cat2
+  const allIncTxs = [
+    ...(state.incomeTransactions || []).map(t => ({ ...t, isVirtual: false })),
+    ...(state.virtualIncomeTransactions || []).map(t => ({ ...t, isVirtual: true }))
+  ].filter(t => isUserSelected(t.user || primaryUser));
+
+  const incCats = state.categories.income || [];
+  let grandPrev = 0, grandCur = 0, grandYtd = 0;
+
+  const catBlocksHtml = incCats.map(cat => {
+    const cPrev = getFilteredCatValue('income', cat, prev.y, prev.m);
+    const cCur = getFilteredCatValue('income', cat, y, m);
+    let cYtd = 0;
+    for (let mo = 1; mo <= m; mo++) cYtd += getFilteredCatValue('income', cat, y, mo);
+
+    grandPrev += cPrev;
+    grandCur += cCur;
+    grandYtd += cYtd;
+
+    const sharePct = totalIncCur > 0 ? (cCur / totalIncCur) * 100 : 0;
+
+    // Subcategory breakdown from recorded transactions
+    const subMap = new Map();
+    (cat.subcategories || []).forEach(sub => {
+      subMap.set(sub.name, { name: sub.name, prev: 0, cur: 0, ytd: 0, cntCur: 0, isVirtual: false });
+    });
+
+    allIncTxs.filter(t => t.cat1 === cat.name).forEach(tx => {
+      const subName = tx.cat2 || '기타';
+      if (!subMap.has(subName)) {
+        subMap.set(subName, { name: subName, prev: 0, cur: 0, ytd: 0, cntCur: 0, isVirtual: !!tx.isVirtual });
+      }
+      const entry = subMap.get(subName);
+      if (tx.isVirtual) entry.isVirtual = true;
+      const tYM = (tx.date || '').slice(0, 7);
+      const amt = Number(tx.amount) || 0;
+      if (tYM === prevKey) entry.prev += amt;
+      if (tYM === curKey) { entry.cur += amt; entry.cntCur += 1; }
+      if (tYM.startsWith(yearPrefix) && tYM <= curKey) entry.ytd += amt;
+    });
+
+    const subRows = [...subMap.values()].filter(s => s.prev > 0 || s.cur > 0 || s.ytd > 0);
+    const subRowsHtml = subRows.length
+      ? subRows.map(s => `
+          <div class="inc-sub-row">
+            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; font-weight:700; color:var(--text-sub);">
+              <span>${s.name}</span>
+              ${s.cntCur > 0 ? `<span class="cat-mgr-count">${s.cntCur}건</span>` : ''}
+              ${s.isVirtual ? `<span class="virtual-pill">장부상 가상</span>` : ''}
+            </div>
+            <div class="num-cell prev">${fmtNum(s.prev)}원</div>
+            <div class="num-cell cur" style="color:${s.isVirtual ? 'var(--col-purple)' : 'var(--col-income)'};">${fmtNum(s.cur)}원</div>
+            <div class="num-cell next">${fmtNum(s.ytd)}원</div>
+          </div>
+        `).join('')
+      : `<div style="padding:8px 14px 8px 22px; font-size:11.5px; color:var(--text-muted);">세부 입력 내역이 없습니다. (대시보드 기준 합계 반영)</div>`;
+
+    // If 근로소득 & payroll records exist for current month, show pre-tax / deduction / net summary
+    let payrollStripHtml = '';
+    if (cat.name === '근로소득') {
+      const curPayrolls = (state.payrollRecords || []).filter(p => p.payYM === curKey && isUserSelected(p.user || primaryUser));
+      if (curPayrolls.length) {
+        const pGross = curPayrolls.reduce((s, p) => s + (Number(p.grossPay) || 0), 0);
+        const pTaxable = curPayrolls.reduce((s, p) => s + (Number(p.taxablePay) || 0), 0);
+        const pDed = curPayrolls.reduce((s, p) => s + (Number(p.totalDeductions) || 0), 0);
+        const pNet = curPayrolls.reduce((s, p) => s + (Number(p.netPay) || 0), 0);
+        payrollStripHtml = `
+          <div class="payroll-mini-strip">
+            <span class="payroll-link-pill">당월 급여명세서 ${curPayrolls.length}건</span>
+            <span>세전 <strong>${fmtNum(pGross)}원</strong> (과세 ${fmtNum(pTaxable)}원)</span>
+            <span>공제 <strong style="color:var(--col-expense);">-${fmtNum(pDed)}원</strong></span>
+            <span>실수령 <strong style="color:var(--col-income);">${fmtNum(pNet)}원</strong></span>
+          </div>
+        `;
+      }
+    }
+
+    return `
+      <div class="inst-block" data-inc-cat-block="${cat.id}">
+        <div class="inc-inst-header">
+          <div class="inst-title-cell">
+            <span class="toggle-caret">▼</span>
+            <span>${cat.name}</span>
+            <span class="inst-badge" style="background:var(--col-income);">${sharePct.toFixed(1)}%</span>
+          </div>
+          <div class="num-cell prev">${fmtNum(cPrev)}원</div>
+          <div class="num-cell cur" style="color:var(--col-income);">${fmtNum(cCur)}원</div>
+          <div class="num-cell next">${fmtNum(cYtd)}원</div>
+        </div>
+        <div class="inst-body">
+          ${payrollStripHtml}
+          ${subRowsHtml}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  document.getElementById('expenseAnalysisContainer').innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi-card" style="--kpi-accent: var(--col-income);">
+        <div class="kpi-label">당월 실수령 현금수입 (${y}.${pad2(m)}${ufSuffix})</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:var(--col-income);">${fmtNum(cashCur)}원</div>
+          <div class="kpi-sub">${virtCur > 0 ? `장부상 가상 +${fmtNum(virtCur)}원` : '세후 실수령 기준'}</div>
+        </div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-asset);">
+        <div class="kpi-label">전월 대비 수입증감 (${prev.m}월 → ${m}월)</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val ${incDelta.cls}">${incDelta.amountText}원</div>
+          <div class="kpi-sub ${incDelta.cls}">${incDelta.pctText}</div>
+        </div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-purple);">
+        <div class="kpi-label">${y}년 누적(YTD) 수입 (1~${m}월)</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:var(--col-purple);">${fmtCompact(ytdTotal)}원</div>
+          <div class="kpi-sub">월평균 ${fmtCompact(avgMonthlyInc)}원 · 현금 ${fmtCompact(ytdCash)}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="exp-toolbar">
+      <div class="exp-toolbar-note">■ 수입 대분류 → 중분류별 <strong>전월 · 당월 · 올해 누적(YTD)</strong> 수입 분석</div>
+      <div class="exp-toolbar-btns">
+        <button type="button" class="btn-mini accent" id="jumpPayrollInputBtn">+ 급여명세서 입력</button>
+        <button type="button" class="btn-mini" id="expandAllIncBtn">전체 펼치기</button>
+        <button type="button" class="btn-mini" id="collapseAllIncBtn">전체 접기</button>
+      </div>
+    </div>
+
+    <div class="inc-col-header">
+      <div>수입 대분류 / 중분류</div>
+      <div class="num-col prev">전월 (${prev.m}월)</div>
+      <div class="num-col cur-col">당월 (${m}월)</div>
+      <div class="num-col">누적 (1~${m}월)</div>
+    </div>
+
+    ${catBlocksHtml}
+
+    <div class="grand-total-bar">
+      <div style="font-size:13px; font-weight:800;">전체 수입 합계</div>
+      <div class="num-cell prev">${fmtNum(grandPrev)}원</div>
+      <div class="num-cell cur" style="color:var(--col-income);">${fmtNum(grandCur)}원</div>
+      <div class="num-cell next">${fmtNum(grandYtd)}원</div>
+    </div>
+  `;
+
+  document.querySelectorAll('#expenseAnalysisContainer .inc-inst-header').forEach(hdr => {
+    hdr.addEventListener('click', () => hdr.parentElement.classList.toggle('collapsed'));
+  });
+  const jumpBtn = document.getElementById('jumpPayrollInputBtn');
+  if (jumpBtn) {
+    jumpBtn.addEventListener('click', () => {
+      const inputNav = document.querySelector('.nav-btn[data-tab="input"]');
+      if (inputNav) inputNav.click();
+      const incTypeBtn = document.querySelector('.input-type-btn[data-input-type="income"]');
+      if (incTypeBtn) incTypeBtn.click();
+      setIncomeInputSubMode('payroll');
+    });
+  }
+  const expAll = document.getElementById('expandAllIncBtn'), colAll = document.getElementById('collapseAllIncBtn');
+  if (expAll) expAll.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.remove('collapsed')));
+  if (colAll) colAll.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.add('collapsed')));
+}
+
+function renderTaxProgressSubAnalysis() {
+  const { currentYear: y, currentMonth: m } = state;
+  const curKey = ymKey(y, m);
+  const yearPrefix = `${y}-`;
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const ufActive = isUserFilterActive();
+  const ufSuffix = ufActive ? ` · ${getSelectedUsersLabel()}` : '';
+
+  // 1) Payroll records in currentYear up to selected month
+  const yearPayrolls = (state.payrollRecords || []).filter(p =>
+    (p.payYM || '').startsWith(yearPrefix) && (p.payYM || '') <= curKey && isUserSelected(p.user || primaryUser)
+  );
+  const curMonthPayrolls = yearPayrolls.filter(p => p.payYM === curKey);
+
+  let ytdTaxablePay = 0, ytdNonTaxablePay = 0, ytdGrossPay = 0;
+  const ytdDed = { incomeTax: 0, localIncomeTax: 0, nationalPension: 0, healthInsurance: 0, longTermCare: 0, employmentInsurance: 0, other: 0 };
+  const curDed = { incomeTax: 0, localIncomeTax: 0, nationalPension: 0, healthInsurance: 0, longTermCare: 0, employmentInsurance: 0, other: 0 };
+  const filledMonths = new Set();
+
+  yearPayrolls.forEach(p => {
+    filledMonths.add(Number((p.payYM || '').slice(5, 7)));
+    ytdTaxablePay += Number(p.taxablePay) || 0;
+    ytdNonTaxablePay += Number(p.nonTaxablePay) || 0;
+    ytdGrossPay += Number(p.grossPay) || 0;
+    const d = p.deductions || {};
+    const oth = (p.otherDeductions || []).reduce((s, o) => s + (Number(o.amount) || 0), 0);
+    ytdDed.incomeTax += Number(d.incomeTax) || 0;
+    ytdDed.localIncomeTax += Number(d.localIncomeTax) || 0;
+    ytdDed.nationalPension += Number(d.nationalPension) || 0;
+    ytdDed.healthInsurance += Number(d.healthInsurance) || 0;
+    ytdDed.longTermCare += Number(d.longTermCare) || 0;
+    ytdDed.employmentInsurance += Number(d.employmentInsurance) || 0;
+    ytdDed.other += oth;
+  });
+
+  curMonthPayrolls.forEach(p => {
+    const d = p.deductions || {};
+    const oth = (p.otherDeductions || []).reduce((s, o) => s + (Number(o.amount) || 0), 0);
+    curDed.incomeTax += Number(d.incomeTax) || 0;
+    curDed.localIncomeTax += Number(d.localIncomeTax) || 0;
+    curDed.nationalPension += Number(d.nationalPension) || 0;
+    curDed.healthInsurance += Number(d.healthInsurance) || 0;
+    curDed.longTermCare += Number(d.longTermCare) || 0;
+    curDed.employmentInsurance += Number(d.employmentInsurance) || 0;
+    curDed.other += oth;
+  });
+
+  const ytdPrepaidTax = ytdDed.incomeTax + ytdDed.localIncomeTax;
+  const ytdSocialIns = ytdDed.nationalPension + ytdDed.healthInsurance + ytdDed.longTermCare + ytdDed.employmentInsurance;
+
+  // Estimate annual taxable salary for 25% card threshold & pension credit rate
+  const monthCnt = filledMonths.size;
+  const autoAnnualSalary = monthCnt > 0
+    ? Math.round((ytdTaxablePay / monthCnt) * 12)
+    : (() => {
+        const wageCat = (state.categories.income || []).find(c => c.name === '근로소득');
+        if (!wageCat) return 60000000;
+        const curW = getFilteredCatValue('income', wageCat, y, m);
+        return curW > 0 ? Math.round(curW * 12 * 1.15) : 60000000;
+      })();
+  const refAnnualSalary = Number(state.annualSalaryOverride) > 0 ? Number(state.annualSalaryOverride) : autoAnnualSalary;
+
+  // 2) Card / Cash Income Deduction (from expenseTransactions where includeTax !== false in y up to m)
+  let creditSpend = 0, checkCashSpend = 0, taxExcludedSpend = 0;
+  (state.expenseTransactions || []).forEach(tx => {
+    const tYM = (tx.date || '').slice(0, 7);
+    if (!tYM.startsWith(yearPrefix) || tYM > curKey) return;
+    if (!isUserSelected(tx.user || primaryUser)) return;
+    const amt = Number(tx.netAmount) || 0;
+    if (tx.includeTax === false) { taxExcludedSpend += amt; return; }
+    if (tx.payType === '신용카드') creditSpend += amt;
+    else checkCashSpend += amt;
+  });
+  const totalTaxSpend = creditSpend + checkCashSpend;
+  const threshold25 = Math.round(refAnnualSalary * 0.25);
+  const thresholdPct = threshold25 > 0 ? Math.min(100, (totalTaxSpend / threshold25) * 100) : 0;
+
+  // Credit card fills 25% threshold first, then check/cash gets 30% on excess
+  const creditInThresh = Math.min(creditSpend, threshold25);
+  const remThresh = Math.max(0, threshold25 - creditInThresh);
+  const checkInThresh = Math.min(checkCashSpend, remThresh);
+  const creditExcess = Math.max(0, creditSpend - creditInThresh);
+  const checkExcess = Math.max(0, checkCashSpend - checkInThresh);
+  const rawCardDed = Math.round(creditExcess * 0.15 + checkExcess * 0.30);
+  const cardDedLimit = refAnnualSalary <= 70000000 ? 3000000 : 2500000;
+  const estCardDed = Math.min(rawCardDed, cardDedLimit);
+  const cardDedPct = cardDedLimit > 0 ? Math.min(100, (estCardDed / cardDedLimit) * 100) : 0;
+
+  // 3) Pension Tax Credit (from ast_pen)
+  const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
+  const penTax = calcPensionTaxSummary(penGroup);
+  const creditRate = refAnnualSalary <= 55000000 ? 0.165 : 0.132;
+  const creditRateLabel = refAnnualSalary <= 55000000 ? '16.5% (총급여 5,500만 이하)' : '13.2% (총급여 5,500만 초과)';
+  const penSavPct = Math.min(100, (penTax.savYtd / 6000000) * 100);
+  const penTotPct = Math.min(100, (penTax.totalYtd / 9000000) * 100);
+  const estPenCredit = Math.round(Math.min(penTax.totalYtd, 9000000) * creditRate);
+
+  const monthCellsHtml = Array.from({ length: 12 }, (_, i) => {
+    const mo = i + 1;
+    const isFilled = filledMonths.has(mo);
+    return `<div class="tax-month-cell ${isFilled ? 'filled' : ''}">${mo}월${isFilled ? ' ✓' : ''}</div>`;
+  }).join('');
+
+  document.getElementById('expenseAnalysisContainer').innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi-card" style="--kpi-accent: var(--col-purple);">
+        <div class="kpi-label">${y}년 누적 기납부세액 (1~${m}월${ufSuffix})</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:var(--col-purple);">${fmtNum(ytdPrepaidTax)}원</div>
+          <div class="kpi-sub">소득세 ${fmtCompact(ytdDed.incomeTax)} · 지방 ${fmtCompact(ytdDed.localIncomeTax)}</div>
+        </div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-asset);">
+        <div class="kpi-label">${y}년 누적 과세 총급여 (${monthCnt}개월 등록)</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:var(--col-asset);">${fmtNum(ytdTaxablePay)}원</div>
+          <div class="kpi-sub">비과세 ${fmtCompact(ytdNonTaxablePay)}원 제외</div>
+        </div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-income);">
+        <div class="kpi-label">연금 세액공제 예상 환급액</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:var(--col-income);">+${fmtNum(estPenCredit)}원</div>
+          <div class="kpi-sub">${creditRateLabel}</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 기준 연봉 (총급여) 설정 바 -->
+    <div class="tax-salary-bar">
+      <div>
+        <span>📌 연말정산 기준 예상 연간 총급여 (과세)</span>
+        <span style="font-size:11px; color:var(--text-muted); margin-left:6px;">${Number(state.annualSalaryOverride) > 0 ? '직접입력 적용중' : (monthCnt > 0 ? `급여명세서 ${monthCnt}개월 연환산` : '근로소득 추정치')}</span>
+      </div>
+      <div class="tax-salary-input-group">
+        <input type="text" inputmode="numeric" id="taxRefSalaryInput" value="${fmtNum(refAnnualSalary)}" />
+        <span style="font-size:11.5px;">원</span>
+        <button type="button" class="btn-mini accent" id="saveTaxRefSalaryBtn">적용</button>
+        ${Number(state.annualSalaryOverride) > 0 ? `<button type="button" class="btn-mini" id="resetTaxRefSalaryBtn">자동</button>` : ''}
+      </div>
+    </div>
+
+    <!-- 1. 소득공제 진행률 (신용/체크카드 등) -->
+    <div class="tax-card">
+      <div class="tax-card-head">
+        <span>■ 신용·체크카드 소득공제 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(지출 탭 '연말정산 포함' 내역 기준)</span></span>
+        <span class="cat-level-pill" style="color:var(--col-asset);">총급여 25% 문턱 ${fmtCompact(threshold25)}원</span>
+      </div>
+
+      <div class="tax-gauge-block">
+        <div class="tax-gauge-top">
+          <span>① 최저사용금액 (총급여 25%) 달성률</span>
+          <span style="color:${thresholdPct >= 100 ? 'var(--col-income)' : 'var(--col-expense)'};">${thresholdPct.toFixed(1)}% (${fmtNum(totalTaxSpend)} / ${fmtNum(threshold25)}원)</span>
+        </div>
+        <div class="tax-bar-track">
+          <div class="tax-bar-fill" style="width:${thresholdPct.toFixed(1)}%; background:${thresholdPct >= 100 ? 'var(--col-income)' : 'var(--col-expense)'};"></div>
+        </div>
+        <div class="tax-gauge-sub">
+          <span>신용카드 ${fmtNum(creditSpend)}원 · 체크/계좌이체 ${fmtNum(checkCashSpend)}원${taxExcludedSpend > 0 ? ` (제외 ${fmtCompact(taxExcludedSpend)})` : ''}</span>
+          <span>${totalTaxSpend >= threshold25 ? `문턱 초과 +${fmtNum(totalTaxSpend - threshold25)}원 (공제 구간 진입)` : `문턱까지 ${fmtNum(threshold25 - totalTaxSpend)}원 남음`}</span>
+        </div>
+      </div>
+
+      <div class="tax-gauge-block">
+        <div class="tax-gauge-top">
+          <span>② 카드 소득공제 기본한도 채움률 (${refAnnualSalary <= 70000000 ? '300만원' : '250만원'} 한도)</span>
+          <span style="color:var(--col-asset);">${cardDedPct.toFixed(1)}% (${fmtNum(estCardDed)} / ${fmtNum(cardDedLimit)}원)</span>
+        </div>
+        <div class="tax-bar-track">
+          <div class="tax-bar-fill" style="width:${cardDedPct.toFixed(1)}%; background:var(--col-asset);"></div>
+        </div>
+        <div class="tax-gauge-sub">
+          <span>초과분 공제: 신용(15%) ${fmtNum(Math.round(creditExcess * 0.15))}원 + 체크/현금(30%) ${fmtNum(Math.round(checkExcess * 0.30))}원</span>
+          <span>잔여 공제한도 ${fmtNum(Math.max(0, cardDedLimit - estCardDed))}원</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. 세액공제 진행률 (연금저축 / IRP) -->
+    <div class="tax-card">
+      <div class="tax-card-head">
+        <span>■ 연금계좌 세액공제 납입 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(증권·연금 탭 입금액 연동)</span></span>
+        <span class="cat-level-pill" style="color:var(--col-purple);">예상 세액공제 +${fmtNum(estPenCredit)}원</span>
+      </div>
+
+      <div class="tax-gauge-block">
+        <div class="tax-gauge-top">
+          <span>① 연금저축 (단독 600만원 한도)</span>
+          <span style="color:var(--col-purple);">${penSavPct.toFixed(1)}% (${fmtNum(penTax.savYtd)} / 6,000,000원)</span>
+        </div>
+        <div class="tax-bar-track">
+          <div class="tax-bar-fill" style="width:${penSavPct.toFixed(1)}%; background:var(--col-purple);"></div>
+        </div>
+        <div class="tax-gauge-sub">
+          <span>연금저축 단독 잔여한도: ${fmtNum(penTax.savRem)}원</span>
+          <span>만도 시 추가 환급 가능액: +${fmtNum(Math.round(penTax.savRem * creditRate))}원</span>
+        </div>
+      </div>
+
+      <div class="tax-gauge-block">
+        <div class="tax-gauge-top">
+          <span>② 연금저축 + IRP 통합 (900만원 한도)</span>
+          <span style="color:var(--col-income);">${penTotPct.toFixed(1)}% (${fmtNum(penTax.totalYtd)} / 9,000,000원)</span>
+        </div>
+        <div class="tax-bar-track">
+          <div class="tax-bar-fill" style="width:${penTotPct.toFixed(1)}%; background:var(--col-income);"></div>
+        </div>
+        <div class="tax-gauge-sub">
+          <span>연금저축 ${fmtNum(penTax.savYtd)}원 + IRP ${fmtNum(penTax.irpYtd)}원</span>
+          <span>통합 잔여한도 ${fmtNum(penTax.totalRem)}원 (추가 환급 +${fmtNum(Math.round(penTax.totalRem * creditRate))}원)</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. 급여 공제항목 연간 누적표 -->
+    <div class="tax-card">
+      <div class="tax-card-head">
+        <span>■ ${y}년 급여 공제항목 누적 현황 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(4대보험 전액 소득공제 · 기납부세액)</span></span>
+        <button type="button" class="btn-mini accent" id="taxJumpPayrollBtn">+ 급여명세서 등록</button>
+      </div>
+
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+        <table class="detail-table" style="min-width:440px;">
+          <thead>
+            <tr>
+              <th>공제 항목</th>
+              <th>연말정산 구분</th>
+              <th>당월 (${m}월)</th>
+              <th>${y}년 누적 (1~${m}월)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td class="td-main">소득세</td><td><span class="payroll-link-pill">기납부세액</span></td><td>${fmtNum(curDed.incomeTax)}원</td><td class="td-main" style="color:var(--col-purple);">${fmtNum(ytdDed.incomeTax)}원</td></tr>
+            <tr><td class="td-main">지방소득세</td><td><span class="payroll-link-pill">기납부세액</span></td><td>${fmtNum(curDed.localIncomeTax)}원</td><td class="td-main" style="color:var(--col-purple);">${fmtNum(ytdDed.localIncomeTax)}원</td></tr>
+            <tr><td class="td-main">국민연금</td><td><span class="cat-mgr-count">연금보험료 공제 100%</span></td><td>${fmtNum(curDed.nationalPension)}원</td><td class="td-main">${fmtNum(ytdDed.nationalPension)}원</td></tr>
+            <tr><td class="td-main">건강보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.healthInsurance)}원</td><td class="td-main">${fmtNum(ytdDed.healthInsurance)}원</td></tr>
+            <tr><td class="td-main">장기요양보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.longTermCare)}원</td><td class="td-main">${fmtNum(ytdDed.longTermCare)}원</td></tr>
+            <tr><td class="td-main">고용보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.employmentInsurance)}원</td><td class="td-main">${fmtNum(ytdDed.employmentInsurance)}원</td></tr>
+            ${ytdDed.other > 0 ? `<tr><td class="td-main">기타공제</td><td><span class="cat-mgr-count">비공제/기타</span></td><td>${fmtNum(curDed.other)}원</td><td>${fmtNum(ytdDed.other)}원</td></tr>` : ''}
+            <tr style="background:var(--surface-2); font-weight:800;">
+              <td class="td-main">합계 (세금 ${fmtCompact(ytdPrepaidTax)} · 4대보험 ${fmtCompact(ytdSocialIns)})</td>
+              <td></td>
+              <td class="td-main">${fmtNum(curDed.incomeTax + curDed.localIncomeTax + curDed.nationalPension + curDed.healthInsurance + curDed.longTermCare + curDed.employmentInsurance + curDed.other)}원</td>
+              <td class="td-main" style="color:var(--col-expense);">${fmtNum(ytdPrepaidTax + ytdSocialIns + ytdDed.other)}원</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div style="font-size:11px; font-weight:700; color:var(--text-muted); margin-top:9px;">${y}년 월별 급여명세서 등록 현황 (${monthCnt}/12개월)</div>
+      <div class="tax-month-grid">${monthCellsHtml}</div>
+    </div>
+  `;
+
+  const salInp = document.getElementById('taxRefSalaryInput');
+  if (salInp) {
+    salInp.addEventListener('input', () => {
+      const fmt = formatCommaInputStr(salInp.value, false);
+      if (salInp.value !== fmt) salInp.value = fmt;
+    });
+  }
+  const saveSalBtn = document.getElementById('saveTaxRefSalaryBtn');
+  if (saveSalBtn) {
+    saveSalBtn.addEventListener('click', () => {
+      const v = parseNum(document.getElementById('taxRefSalaryInput').value);
+      if (!(v > 0)) { showToast('올바른 예상 연간 총급여를 입력하세요.'); return; }
+      state.annualSalaryOverride = v;
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast(`기준 연간 총급여가 ${fmtNum(v)}원으로 적용되었습니다.`);
+    });
+  }
+  const resetSalBtn = document.getElementById('resetTaxRefSalaryBtn');
+  if (resetSalBtn) {
+    resetSalBtn.addEventListener('click', () => {
+      state.annualSalaryOverride = 0;
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast('기준 연간 총급여를 자동 추정 모드로 전환했습니다.');
+    });
+  }
+  const jumpBtn2 = document.getElementById('taxJumpPayrollBtn');
+  if (jumpBtn2) {
+    jumpBtn2.addEventListener('click', () => {
+      const inputNav = document.querySelector('.nav-btn[data-tab="input"]');
+      if (inputNav) inputNav.click();
+      const incTypeBtn = document.querySelector('.input-type-btn[data-input-type="income"]');
+      if (incTypeBtn) incTypeBtn.click();
+      setIncomeInputSubMode('payroll');
+    });
+  }
+}
+
+function renderExpenseSubAnalysis() {
+  renderUserFilterBarInto('expUserFilterBar');
+  const { currentYear: y, currentMonth: m } = state;
+  const prev = getPrevYM(y, m, 1), next = getNextYM(y, m, 1);
+  const ufActive = isUserFilterActive();
+  const ufSuffix = ufActive ? ` · ${getSelectedUsersLabel()}` : '';
+
+  const totalExpCur = getFilteredSectionTotal('expense', y, m);
+  const totalExpPrev = getFilteredSectionTotal('expense', prev.y, prev.m);
+  const expDelta = formatDelta(totalExpCur, totalExpPrev);
+
+  const totalIncCur = getFilteredSectionTotal('income', y, m);
+  const virtualIncCur = ufActive ? getFilteredVirtualIncomeForMonth(y, m) : getVirtualIncomeForMonth(y, m);
+  const cashIncCur = Math.max(0, totalIncCur - virtualIncCur);
+  const savingAmt = cashIncCur - totalExpCur;
+  const savingRate = cashIncCur > 0 ? (savingAmt / cashIncCur) * 100 : 0;
+
+  const filteredPayStats = ufActive ? computeFilteredPaymentStats(y, m, prev, next) : null;
+
+  const hierarchy = state.paymentHierarchy || [];
+  let grandPrev = 0, grandCur = 0, grandNext = 0, grandBenefit = 0;
+
+  const instBlocksHtml = hierarchy.map((inst, instIdx) => {
+    let instPrev = 0, instCur = 0, instNext = 0;
+    let instHasActivity = false;
+
+    const methodsHtml = (inst.methods || []).map(method => {
+      let mPrev = 0, mCur = 0, mNext = 0;
+      let methodHasActivity = false;
+
+      const productsHtml = (method.products || []).map(prod => {
+        const fStat = ufActive ? (filteredPayStats.get(`${inst.name}|${method.name}|${prod.name}`) || null) : null;
+        const pPrev = ufActive ? (fStat ? fStat.prev : 0) : getHistoryValue(prod, prev.y, prev.m);
+        const pCur  = ufActive ? (fStat ? fStat.cur  : 0) : getHistoryValue(prod, y, m);
+        const pNext = ufActive ? (fStat ? fStat.next : 0) : getHistoryValue(prod, next.y, next.m);
+        const prevPerfAmt = ufActive ? (fStat ? fStat.prevPerf : 0) : getPerfValue(prod, prev.y, prev.m);
+        const curPerfAmt  = ufActive ? (fStat ? fStat.curPerf  : 0) : getPerfValue(prod, y, m);
+
+        if (ufActive && pPrev === 0 && pCur === 0 && pNext === 0 && prevPerfAmt === 0 && curPerfAmt === 0) {
+          return '';
+        }
+        methodHasActivity = true;
+        instHasActivity = true;
+
+        mPrev += pPrev; mCur += pCur; mNext += pNext;
+
+        const prevEval = evalPerfTiers(prevPerfAmt, prod.perfTiers);
+        const curEval  = evalPerfTiers(curPerfAmt, prod.perfTiers);
+        const tierStatus = resolveCardTierStatus(prod, y, m, prevPerfAmt);
+
+        let rawTotalBenefit = 0;
+        const serviceCatsHtml = (prod.benefitCategories || []).map((cat, catIdx) => {
+          const rawAreas = cat.areas || [];
+          const areas = ufActive
+            ? rawAreas.map((a, aIdx) => {
+                const hit = fStat ? fStat.benByKey.get(`${cat.name}|${a.name}`) : null;
+                const extraAmt = (catIdx === 0 && aIdx === 0 && fStat) ? fStat.unmatchedBen : 0;
+                const extraCnt = (catIdx === 0 && aIdx === 0 && fStat) ? fStat.unmatchedCnt : 0;
+                return {
+                  ...a,
+                  amount: (hit ? hit.amount : 0) + extraAmt,
+                  count: (hit ? hit.count : 0) + extraCnt
+                };
+              })
+            : rawAreas;
+          const effRule = resolveServiceEffectiveRule(cat, tierStatus);
+          const catSum = tierStatus.missed ? 0 : areas.reduce((s, a) => s + (Number(a.amount) || 0), 0);
+          const effLimit = Number(effRule.limit) || 0;
+          const hasLimit = effLimit > 0;
+          const cappedSum = tierStatus.missed ? 0 : (hasLimit ? Math.min(catSum, effLimit) : catSum);
+          rawTotalBenefit += cappedSum;
+          const isMaxed = !tierStatus.missed && hasLimit && catSum >= effLimit;
+          const rateTag = (!tierStatus.missed && effRule.fromTier)
+            ? (effRule.calcMode === 'fixed'
+              ? (effRule.fixedAmount > 0 ? ` · ${fmtNum(effRule.fixedAmount)}원` : '')
+              : (effRule.rate > 0 ? ` · ${effRule.rate}%` : ''))
+            : '';
+          const limitText = tierStatus.missed
+            ? '실적미달 0원'
+            : (hasLimit ? `${fmtNum(cappedSum)} / ${fmtNum(effLimit)}원${rateTag}` : `${fmtNum(cappedSum)}원${rateTag}`);
+
+          return `
+            <div class="service-cat-row" style="${tierStatus.missed ? 'opacity:0.62;' : ''}">
+              <div class="scat-head"><span class="scat-type-badge ${cat.benefitType === 'point' ? 'point' : 'discount'}">${cat.benefitType === 'point' ? '적립' : '할인'}</span><span class="scat-name">${cat.name}</span><span class="scat-limit ${isMaxed ? 'maxed' : ''}" style="${tierStatus.missed ? 'color:var(--col-expense);' : ''}">(${limitText})</span></div>
+              <div class="scat-areas">
+                ${areas.map(a => {
+                  const capParts = [];
+                  if (Number(a.perTxLimit) > 0) capParts.push(`1회 ${fmtNum(a.perTxLimit)}`);
+                  if (Number(a.dailyCountLimit) > 0) capParts.push(`일 ${Number(a.dailyCountLimit)}회`);
+                  const dispAmt = tierStatus.missed ? 0 : (Number(a.amount) || 0);
+                  return `<span class="area-chip"><span class="a-name">${a.name}</span><span class="a-amt">${fmtNum(dispAmt)}원</span><span class="a-cnt">${Number(a.count) || 0}회</span>${capParts.length ? `<span class="a-cap" title="혜택 제한 조건">${capParts.join(' · ')}</span>` : ''}</span>`;
+                }).join('')}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        const cardTotalLimit = Number(tierStatus.cardTotalLimit) || 0;
+        const totalBenefit = tierStatus.missed
+          ? 0
+          : (cardTotalLimit > 0 ? Math.min(rawTotalBenefit, cardTotalLimit) : rawTotalBenefit);
+        grandBenefit += totalBenefit;
+        const benefitRate = pCur > 0 ? (totalBenefit / pCur) * 100 : 0;
+
+        const prodTierPillHtml = tierStatus.isNoPerf
+          ? `<span class="prod-tier-pill noperf">무실적${cardTotalLimit > 0 ? ` · 통합 ${fmtCompact(cardTotalLimit)}` : ''}</span>`
+          : (tierStatus.missed
+            ? `<span class="prod-tier-pill missed">전월실적 미달 · 혜택 0원</span>`
+            : `<span class="prod-tier-pill active-tier">${tierStatus.label}${cardTotalLimit > 0 ? ` · 통합 ${fmtCompact(cardTotalLimit)}` : ''}</span>`);
+
+        const benMetricValHtml = tierStatus.missed
+          ? `<span class="im-num" style="color:var(--col-expense);">0원</span><span class="im-tag warn">(실적미달)</span>`
+          : (cardTotalLimit > 0
+            ? `<span class="im-num" style="color:var(--col-asset);">${fmtNum(totalBenefit)} / ${fmtNum(cardTotalLimit)}원</span><span class="im-tag benefit">(${benefitRate.toFixed(2)}%)</span>`
+            : `<span class="im-num" style="color:var(--col-asset);">${fmtNum(totalBenefit)}원</span><span class="im-tag benefit">(${benefitRate.toFixed(2)}%)</span>`);
+
+        return `
+          <div class="product-block">
+            <div class="product-top-row">
+              <div class="product-name"><span class="product-dot"></span><span>${prod.name}</span>${prodTierPillHtml}</div>
+              <div class="num-cell prev">${fmtNum(pPrev)}원</div>
+              <div class="num-cell cur">${fmtNum(pCur)}원</div>
+              <div class="num-cell next">${fmtNum(pNext)}원</div>
+            </div>
+            <div class="product-inline-metrics">
+              <div class="inline-metric-cell"><span class="im-label">전월실적</span><span class="im-val-group"><span class="im-num">${fmtNum(prevPerfAmt)}원</span><span class="im-tag ${prevEval.tagCls}">${prevEval.shortTag}</span></span></div>
+              <div class="inline-metric-cell"><span class="im-label">금월실적</span><span class="im-val-group"><span class="im-num">${fmtNum(curPerfAmt)}원</span><span class="im-tag ${curEval.tagCls}">${curEval.shortTag}</span></span></div>
+              <div class="inline-metric-cell"><span class="im-label">혜택</span><span class="im-val-group">${benMetricValHtml}</span></div>
+            </div>
+            ${(Array.isArray(prod.perfExcludedCats) && prod.perfExcludedCats.length) ? `<div class="prod-perf-excl-note" title="실적제외 전체: ${prod.perfExcludedCats.join(', ')}"><span class="prod-perf-excl-tag">실적제외</span><span>${prod.perfExcludedCats.slice(0, 6).join(' · ')}${prod.perfExcludedCats.length > 6 ? ` 외 ${prod.perfExcludedCats.length - 6}건` : ''}</span></div>` : ''}
+            ${serviceCatsHtml ? `<div class="service-cat-list">${serviceCatsHtml}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      if (ufActive && !methodHasActivity) return '';
+
+      instPrev += mPrev; instCur += mCur; instNext += mNext;
+
+      let creditLimitHtml = '';
+      if (method.isCredit && Number(method.creditLimit) > 0) {
+        const totalLimit = Number(method.creditLimit);
+        const usedLimit = ufActive ? (mCur + mNext) : (method.creditUsed !== undefined ? Number(method.creditUsed) : (mCur + mNext));
+        const useRate = (usedLimit / totalLimit) * 100;
+        creditLimitHtml = `<span class="credit-limit-inline">(<span class="lim-used">${fmtNum(usedLimit)}</span> / ${fmtNum(totalLimit)}원 · <span class="lim-pct ${useRate >= 70 ? 'high' : ''}">${useRate.toFixed(1)}%</span>)</span>`;
+      }
+
+      return `
+        <div class="method-block">
+          <div class="method-row">
+            <div class="method-label"><span class="method-pill">결제수단 소계</span><span>${method.name}</span>${creditLimitHtml}</div>
+            <div class="num-cell prev">${fmtNum(mPrev)}원</div>
+            <div class="num-cell cur">${fmtNum(mCur)}원</div>
+            <div class="num-cell next">${fmtNum(mNext)}원</div>
+          </div>
+          ${productsHtml}
+        </div>
+      `;
+    }).join('');
+
+    if (ufActive && !instHasActivity) return '';
+
+    grandPrev += instPrev; grandCur += instCur; grandNext += instNext;
+    const instOrdBtns = reorderMode ? `
+      <span class="order-controls" onclick="event.stopPropagation()">
+        <button type="button" class="ord-btn" data-inst-move="-1" data-inst-idx="${instIdx}" ${instIdx === 0 ? 'disabled' : ''}>▲</button>
+        <button type="button" class="ord-btn" data-inst-move="1" data-inst-idx="${instIdx}" ${instIdx === hierarchy.length - 1 ? 'disabled' : ''}>▼</button>
+      </span>
+    ` : '';
+
+    return `
+      <div class="inst-block" data-inst-id="${inst.id}" data-inst-idx="${instIdx}" ${reorderMode ? 'draggable="true"' : ''}>
+        <div class="inst-header">
+          <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge">총합계</span>${instOrdBtns}</div>
+          <div class="num-cell prev">${fmtNum(instPrev)}원</div>
+          <div class="num-cell cur">${fmtNum(instCur)}원</div>
+          <div class="num-cell next">${fmtNum(instNext)}원</div>
+        </div>
+        <div class="inst-body">${methodsHtml}</div>
+      </div>
+    `;
+  }).join('');
+
+  const finalInstBlocksHtml = instBlocksHtml.trim()
+    ? instBlocksHtml
+    : `<div class="sharp-box" style="text-align:center; padding:22px 12px; color:var(--text-muted); font-size:12.5px; font-weight:700;">선택한 사용자(${getSelectedUsersLabel()})의 전월·당월·익월 결제 내역이 없습니다.</div>`;
+
+  // Build Tablet/Landscape-only User Expense Analysis
+  ensureUsersList(state);
+  const curYMKey = ymKey(y, m);
+  const prevYMKey = ymKey(prev.y, prev.m);
+  const userMap = new Map();
+  const userColorByName = new Map();
+
+  (state.users || []).forEach((u, idx) => {
+    const col = u.color || USER_COLOR_PALETTE[idx % USER_COLOR_PALETTE.length];
+    userColorByName.set(u.name, col);
+    userMap.set(u.name, { name: u.name, color: col, note: u.note || '', prevAmt: 0, curAmt: 0, curCount: 0, curBenefit: 0, catSums: {} });
+  });
+
+  (state.expenseTransactions || []).forEach(tx => {
+    const uName = tx.user || '본인';
+    const txYM = (tx.date || '').slice(0, 7);
+    if (txYM !== curYMKey && txYM !== prevYMKey) return;
+    if (!userMap.has(uName)) {
+      const col = USER_COLOR_PALETTE[userMap.size % USER_COLOR_PALETTE.length];
+      userMap.set(uName, { name: uName, color: col, note: '', prevAmt: 0, curAmt: 0, curCount: 0, curBenefit: 0, catSums: {} });
+    }
+    const uObj = userMap.get(uName);
+    const net = Number(tx.netAmount) || 0;
+    if (txYM === curYMKey) {
+      uObj.curAmt += net;
+      uObj.curCount += 1;
+      uObj.curBenefit += Number(tx.benefit) || 0;
+      const c1 = tx.cat1 || '기타';
+      uObj.catSums[c1] = (uObj.catSums[c1] || 0) + net;
+    } else if (txYM === prevYMKey) {
+      uObj.prevAmt += net;
+    }
+  });
+
+  const userRows = [...userMap.values()].filter(u => isUserSelected(u.name));
+  const totalUserCurAmt = userRows.reduce((s, u) => s + u.curAmt, 0);
+  const totalUserPrevAmt = userRows.reduce((s, u) => s + u.prevAmt, 0);
+  const totalUserCurCnt = userRows.reduce((s, u) => s + u.curCount, 0);
+
+  const barSegsHtml = totalUserCurAmt > 0
+    ? userRows.filter(u => u.curAmt > 0).map(u => {
+        const pct = (u.curAmt / totalUserCurAmt) * 100;
+        return `<div class="user-exp-bar-seg" style="width:${pct.toFixed(2)}%; background:${u.color};" title="${u.name}: ${fmtNum(u.curAmt)}원 (${pct.toFixed(1)}%)"></div>`;
+      }).join('')
+    : '';
+
+  const userTableRowsHtml = userRows.map(u => {
+    const sharePct = totalUserCurAmt > 0 ? (u.curAmt / totalUserCurAmt) * 100 : 0;
+    const uDelta = formatDelta(u.curAmt, u.prevAmt);
+    const topCats = Object.entries(u.catSums)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([cn, cv]) => `<span class="user-cat-chip">${cn} ${fmtCompact(cv)}</span>`)
+      .join('');
+    return `
+      <tr>
+        <td>
+          <span class="user-name-cell">
+            <span class="user-dot" style="background:${u.color};"></span>
+            <span>${u.name}</span>
+          </span>
+        </td>
+        <td>${u.curCount}건</td>
+        <td style="font-weight:800; color:var(--pct-highlight);">${sharePct.toFixed(1)}%</td>
+        <td class="u-cats-col"><div class="user-cat-chips">${topCats || '<span style="color:var(--text-muted); font-size:11px;">내역 없음</span>'}</div></td>
+        <td style="color:var(--text-muted);">${fmtNum(u.prevAmt)}원</td>
+        <td style="font-weight:800; color:var(--text);">${fmtNum(u.curAmt)}원</td>
+        <td class="${uDelta.cls}" style="font-weight:800;">${uDelta.amountText}원 ${uDelta.pctText}</td>
+      </tr>
+    `;
+  }).join('');
+
+  const totalUserDelta = formatDelta(totalUserCurAmt, totalUserPrevAmt);
+  const userExpensePanelHtml = `
+    <div class="user-expense-panel" id="userExpensePanel">
+      <div class="user-exp-head">
+        <div class="user-exp-title">
+          <span>■ 사용자별 소비분석 (${y}.${pad2(m)})</span>
+          <span class="tablet-only-pill">태블릿·가로모드</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span style="font-size:11.5px; font-weight:700; color:var(--text-muted);">당월 입력내역 ${totalUserCurCnt}건 · 합계 <strong style="color:var(--col-expense);">${fmtNum(totalUserCurAmt)}원</strong></span>
+          <button type="button" class="btn-mini" id="toggleUserExpPanelBtn">접기</button>
+        </div>
+      </div>
+      <div class="user-exp-body">
+        ${barSegsHtml ? `<div class="user-exp-bar">${barSegsHtml}</div>` : ''}
+        <div class="user-exp-table-wrap">
+          <table class="user-exp-table">
+            <thead>
+              <tr>
+                <th>사용자</th>
+                <th>건수</th>
+                <th>비중</th>
+                <th class="u-cats-col">주요 지출 카테고리</th>
+                <th>전월 (${prev.m}월)</th>
+                <th style="color:var(--col-expense);">당월 (${m}월)</th>
+                <th>전월 대비</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${userTableRowsHtml}
+              <tr style="background:var(--surface-2); font-weight:800;">
+                <td style="font-weight:800;">전체 합계</td>
+                <td style="font-weight:800;">${totalUserCurCnt}건</td>
+                <td style="font-weight:800;">${totalUserCurAmt > 0 ? '100.0%' : '0.0%'}</td>
+                <td class="u-cats-col" style="font-size:11px; color:var(--text-muted); font-weight:600;">입력 탭 지출 내역 기준 자동 집계</td>
+                <td style="color:var(--text-muted); font-weight:800;">${fmtNum(totalUserPrevAmt)}원</td>
+                <td style="color:var(--col-expense); font-weight:800;">${fmtNum(totalUserCurAmt)}원</td>
+                <td class="${totalUserDelta.cls}" style="font-weight:800;">${totalUserDelta.amountText}원 ${totalUserDelta.pctText}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const grandBenefitRate = grandCur > 0 ? (grandBenefit / grandCur) * 100 : 0;
+
+  document.getElementById('expenseAnalysisContainer').innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi-card" style="--kpi-accent: var(--col-expense);">
+        <div class="kpi-label">당월 총 소비 (${y}.${pad2(m)}${ufSuffix})</div>
+        <div class="kpi-val-row"><div class="kpi-val" style="color:var(--col-expense);">${fmtNum(totalExpCur)}원</div><div class="kpi-sub">혜택 ${fmtNum(grandBenefit)}원 (${grandBenefitRate.toFixed(2)}%)</div></div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-debt);">
+        <div class="kpi-label">전월 대비 소비증감 (${prev.m}월 → ${m}월)</div>
+        <div class="kpi-val-row"><div class="kpi-val ${expDelta.cls}">${expDelta.amountText}원</div><div class="kpi-sub ${expDelta.cls}">${expDelta.pctText}</div></div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-income);">
+        <div class="kpi-label">당월 저축률 · 저축금액</div>
+        <div class="kpi-val-row"><div class="kpi-val" style="color:var(--col-income);">${savingRate.toFixed(1)}%</div><div class="kpi-sub">${savingAmt >= 0 ? '' : '-'}${fmtNum(Math.abs(savingAmt))}원</div></div>
+      </div>
+    </div>
+
+    ${userExpensePanelHtml}
+
+    <div class="exp-toolbar">
+      <div class="exp-toolbar-note">■ 금융사 → 결제수단 → 상품별 <strong>결제 예상금액</strong> · 실적/혜택 · 혜택영역별 금액/횟수</div>
+      <div class="exp-toolbar-btns">
+        <button type="button" class="btn-mini" id="expandAllInstBtn">전체 펼치기</button>
+        <button type="button" class="btn-mini" id="collapseAllInstBtn">전체 접기</button>
+      </div>
+    </div>
+
+    <div class="exp-col-header">
+      <div>금융사 / 결제수단 / 상품 (결제 예상금액)</div>
+      <div class="num-col prev">전월 (${prev.m}월)</div>
+      <div class="num-col cur-col">당월 (${m}월)</div>
+      <div class="num-col">익월 (${next.m}월)</div>
+    </div>
+
+    ${finalInstBlocksHtml}
+
+    <div class="grand-total-bar">
+      <div style="font-size:13px; font-weight:800;">전체 금융사 결제 예상 합계</div>
+      <div class="num-cell prev">${fmtNum(grandPrev)}원</div>
+      <div class="num-cell cur" style="color:var(--col-expense);">${fmtNum(grandCur)}원</div>
+      <div class="num-cell next">${fmtNum(grandNext)}원</div>
+    </div>
+  `;
+
+  document.querySelectorAll('#expenseAnalysisContainer .inst-header').forEach(hdr => {
+    hdr.addEventListener('click', () => hdr.parentElement.classList.toggle('collapsed'));
+  });
+  document.querySelectorAll('#expenseAnalysisContainer [data-inst-move]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (moveArrayItem(state.paymentHierarchy, Number(btn.dataset.instIdx), Number(btn.dataset.instIdx) + Number(btn.dataset.instMove))) {
+        saveState(); renderExpenseAnalysis();
+      }
+    });
+  });
+  if (reorderMode) {
+    document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(blk => {
+      const idx = Number(blk.dataset.instIdx);
+      blk.addEventListener('dragstart', e => { dragInstIdx = idx; blk.classList.add('dragging-item'); e.dataTransfer.effectAllowed = 'move'; });
+      blk.addEventListener('dragend', () => { blk.classList.remove('dragging-item'); dragInstIdx = null; });
+      blk.addEventListener('dragover', e => { if (dragInstIdx !== null && dragInstIdx !== idx) { e.preventDefault(); blk.classList.add('drag-over-target'); } });
+      blk.addEventListener('dragleave', () => blk.classList.remove('drag-over-target'));
+      blk.addEventListener('drop', e => {
+        e.preventDefault(); blk.classList.remove('drag-over-target');
+        if (dragInstIdx !== null && moveArrayItem(state.paymentHierarchy, dragInstIdx, idx)) { saveState(); renderExpenseAnalysis(); }
+      });
+    });
+  }
+  const uToggleBtn = document.getElementById('toggleUserExpPanelBtn');
+  const uPanel = document.getElementById('userExpensePanel');
+  if (uToggleBtn && uPanel) {
+    uToggleBtn.addEventListener('click', () => {
+      const collapsed = uPanel.classList.toggle('collapsed');
+      uToggleBtn.textContent = collapsed ? '펼치기' : '접기';
+    });
+  }
+  const expBtn = document.getElementById('expandAllInstBtn'), colBtn = document.getElementById('collapseAllInstBtn');
+  if (expBtn) expBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.remove('collapsed')));
+  if (colBtn) colBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.add('collapsed')));
+}

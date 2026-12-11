@@ -1,0 +1,946 @@
+/* js/08-input-asset-debt.js — 부채 입력(시작/상환/임대보증금), 자산 입력(취득/매도) */
+
+/* ---- Dedicated Debt Input Logic (v19: 시작/상환 + No 카드할부 + 임대보증금 Property & 전월세전환율) ---- */
+const REPAY_LABELS = { bullet: '만기일시', equal: '원리금' };
+const DEBT_ACTION_LABELS = { start: '시작', repay: '상환' };
+
+function getDebtCategoryList() {
+  return (state.categories.debt || []).map(c => c.name).filter(n => n !== '카드할부');
+}
+
+function getRealEstateProperties() {
+  const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate');
+  const list = (reGrp && reGrp.items) ? reGrp.items.slice() : [];
+  const names = new Set(list.map(p => p.name));
+  (state.assetTransactions || []).forEach(tx => {
+    if (tx.category === '부동산' && (tx.action || 'acquire') === 'acquire') {
+      const nm = (tx.itemName || '').trim();
+      if (nm && !names.has(nm)) {
+        names.add(nm);
+        list.push({ name: nm, deposit: 0, currentValue: Number(tx.amount) || 0 });
+      }
+    }
+  });
+  return list;
+}
+
+function getDebtAccountsMap() {
+  const map = getIncomeAccountsMap();
+  if (!map.has('사인간거래')) {
+    map.set('사인간거래', new Set(['직접거래(차용증)', '계좌이체', '현금거래']));
+  }
+  return map;
+}
+
+function setDebtActionUI(action) {
+  const act = action === 'repay' ? 'repay' : 'start';
+  document.getElementById('debtActionType').value = act;
+  document.querySelectorAll('#debtActionSeg .action-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.debtAction === act));
+
+  const isRepay = act === 'repay';
+  document.getElementById('debtStartDateLabel').textContent = isRepay ? '상환날짜' : '시작날짜';
+  document.getElementById('debtEndDateField').style.display = isRepay ? 'none' : '';
+  document.getElementById('debtRateRepayRow').style.display = isRepay ? 'none' : '';
+  document.getElementById('debtAmountLabel').textContent = isRepay ? '상환 금액 (원)' : '부채 금액 (원)';
+
+  const submitBtn = document.getElementById('debtSubmitBtn');
+  if (!editingDebtTxId) {
+    submitBtn.textContent = isRepay ? '상환 저장하기' : '부채 저장하기';
+    submitBtn.style.background = isRepay ? 'var(--col-income)' : 'var(--col-debt)';
+    submitBtn.style.borderColor = isRepay ? 'var(--col-income)' : 'var(--col-debt)';
+  }
+  updateDebtPreview();
+}
+
+function refreshDebtPropertyDropdown(preserveProp = null) {
+  const sel = document.getElementById('debtPropertySelect');
+  if (!sel) return;
+  const props = getRealEstateProperties();
+  if (!props.length) {
+    sel.innerHTML = `<option value="">등록된 부동산 물건 없음</option>`;
+    return;
+  }
+  const prev = preserveProp !== null ? preserveProp : sel.value;
+  sel.innerHTML = props.map(p => `<option value="${p.name}" data-deposit="${p.deposit || 0}">${p.name} (보증금 ${fmtCompact(p.deposit || 0)})</option>`).join('');
+  if (prev && props.some(p => p.name === prev)) sel.value = prev;
+}
+
+function refreshDebtFormDropdowns(preset = null) {
+  const catSel = document.getElementById('debtCatSelect');
+  const cats = getDebtCategoryList();
+  const targetCat = (preset && preset.category) || catSel.value || cats[0] || '__NEW__';
+  catSel.innerHTML = cats.map(c => `<option value="${c}">${c}</option>`).join('') + `<option value="__NEW__">+ 신규 부채종류 입력</option>`;
+  if (cats.includes(targetCat) || targetCat === '__NEW__') catSel.value = targetCat;
+
+  refreshDebtPropertyDropdown(preset ? preset.propertyName : null);
+  syncDebtCategoryMode(false);
+
+  const bankSel = document.getElementById('debtBankSelect');
+  const acctMap = getDebtAccountsMap();
+  const banks = [...acctMap.keys()];
+  const targetBank = (preset && preset.bank) || bankSel.value || banks[0] || '';
+  bankSel.innerHTML = banks.map(b => `<option value="${b}">${b}</option>`).join('');
+  if (banks.includes(targetBank)) bankSel.value = targetBank;
+  syncDebtAcctDropdown(preset ? preset.account : null);
+}
+
+function syncDebtCategoryMode(autoApplyDefaults = true) {
+  const catVal = document.getElementById('debtCatSelect').value;
+  const isNew = catVal === '__NEW__';
+  const isRentDeposit = catVal === '임대보증금';
+  const isRepay = document.getElementById('debtActionType').value === 'repay';
+
+  const newInp = document.getElementById('debtNewCatInput');
+  newInp.style.display = isNew ? '' : 'none';
+  if (!isNew) newInp.value = '';
+
+  const propWrap = document.getElementById('debtPropertyWrap');
+  propWrap.style.display = isRentDeposit ? '' : 'none';
+
+  const rateLabel = document.getElementById('debtRateLabel');
+  const creditorInp = document.getElementById('creditorInput');
+
+  if (isRentDeposit) {
+    rateLabel.textContent = '전월세전환율 (연 %)';
+    creditorInp.placeholder = '임차인 성명 입력 (선택)';
+    refreshDebtPropertyDropdown();
+    if (autoApplyDefaults && !isRepay) {
+      const convRate = Number(state.rentConversionRate) || 4.5;
+      setCommaVal('debtRateInput', convRate, true);
+      setDebtRepayUI('bullet');
+      const propSel = document.getElementById('debtPropertySelect');
+      const opt = propSel.options[propSel.selectedIndex];
+      const dep = opt ? Number(opt.dataset.deposit || 0) : 0;
+      if (dep > 0 && !parseNum(document.getElementById('debtAmountInput').value)) {
+        setCommaVal('debtAmountInput', dep, false);
+      }
+    }
+  } else {
+    rateLabel.textContent = '이율 (연 %)';
+    creditorInp.placeholder = '채권자 입력 (예: 신한은행, 홍길동)';
+  }
+  updateDebtPreview();
+}
+
+function syncDebtAcctDropdown(preserveAcct = null) {
+  const bank = document.getElementById('debtBankSelect').value;
+  const acctSel = document.getElementById('debtAcctSelect');
+  const customInp = document.getElementById('debtCustomAcctInput');
+  const acctMap = getDebtAccountsMap();
+  const list = acctMap.has(bank) ? [...acctMap.get(bank)] : ['기본 계좌'];
+
+  acctSel.innerHTML = list.map(a => `<option value="${a}">${a}</option>`).join('') + `<option value="__CUSTOM__">직접입력</option>`;
+  if (preserveAcct && list.includes(preserveAcct)) {
+    acctSel.value = preserveAcct;
+    customInp.style.display = 'none';
+    customInp.value = '';
+  } else if (preserveAcct && preserveAcct !== '__CUSTOM__') {
+    acctSel.value = '__CUSTOM__';
+    customInp.style.display = '';
+    customInp.value = preserveAcct;
+  } else {
+    acctSel.value = list[0];
+    customInp.style.display = 'none';
+    customInp.value = '';
+  }
+  updateDebtPreview();
+}
+
+function setDebtRepayUI(repayType) {
+  document.getElementById('debtRepayType').value = repayType;
+  document.querySelectorAll('#debtRepaySeg .repay-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.repay === repayType));
+  updateDebtPreview();
+}
+
+function calcMonthsBetween(startIso, endIso) {
+  if (!startIso || !endIso) return 12;
+  const [sy, sm] = startIso.split('-').map(Number);
+  const [ey, em] = endIso.split('-').map(Number);
+  return Math.max(1, (ey - sy) * 12 + (em - sm));
+}
+
+function updateDebtPreview() {
+  const box = document.getElementById('debtPreviewBox');
+  if (!box) return;
+  const action = document.getElementById('debtActionType').value || 'start';
+  const catVal = document.getElementById('debtCatSelect').value;
+  const isRentDeposit = catVal === '임대보증금';
+  const amt = parseNum(document.getElementById('debtAmountInput').value) || 0;
+  const bank = document.getElementById('debtBankSelect').value || '';
+
+  if (action === 'repay') {
+    box.style.borderLeftColor = 'var(--col-income)';
+    box.innerHTML = `
+      <span>부채 상환액: <strong style="color:var(--col-income);">-${fmtNum(amt)}원</strong> (부채 잔액 차감)</span>
+      <span>${catVal === '__NEW__' ? '신규 부채' : catVal} · ${bank}</span>
+    `;
+    return;
+  }
+
+  box.style.borderLeftColor = 'var(--col-debt)';
+  const rate = parseNum(document.getElementById('debtRateInput').value) || 0;
+  const repayType = document.getElementById('debtRepayType').value || 'bullet';
+  const startIso = document.getElementById('debtStartDateVal').value || getTodayISO();
+  const endIso = document.getElementById('debtEndDateVal').value || getOneYearLaterISO(startIso);
+  const months = calcMonthsBetween(startIso, endIso);
+  const contractDay = Number((startIso || '').split('-')[2]) || 1;
+
+  if (isRentDeposit) {
+    const monthlyVirt = Math.round(amt * (rate / 100) / 12);
+    const propName = document.getElementById('debtPropertySelect').value || '임대 물건';
+    box.innerHTML = `
+      <span>보증금: <strong style="color:var(--col-debt);">+${fmtNum(amt)}원</strong> (${propName} · 전환율 ${rate.toFixed(2)}%)</span>
+      <span>매월 ${contractDay}일 가상 임대수익: <strong style="color:var(--col-purple);">+${fmtNum(monthlyVirt)}원</strong> (장부상 수익)</span>
+    `;
+    return;
+  }
+
+  const monthlyRate = (rate / 100) / 12;
+  let monthlyPayment = 0;
+  let payLabel = '';
+  if (repayType === 'bullet') {
+    monthlyPayment = Math.round(amt * monthlyRate);
+    payLabel = `월 이자 약 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (만기일시 · ${months}개월)`;
+  } else {
+    if (monthlyRate > 0) {
+      const pow = Math.pow(1 + monthlyRate, months);
+      monthlyPayment = Math.round(amt * (monthlyRate * pow) / (pow - 1));
+    } else {
+      monthlyPayment = months > 0 ? Math.round(amt / months) : 0;
+    }
+    payLabel = `월 원리금 약 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (${months}개월 균등)`;
+  }
+
+  box.innerHTML = `
+    <span>부채금액: <strong style="color:var(--col-debt);">+${fmtNum(amt)}원</strong> (연 ${rate.toFixed(2)}%)</span>
+    <span>${payLabel} · ${bank}</span>
+  `;
+}
+
+function applyDebtTransactionDelta(tx, sign) {
+  const txYM = (tx.startDate || '').slice(0, 7) || ymKey(state.currentYear, state.currentMonth);
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const actionDir = (tx.action || 'start') === 'repay' ? -1 : 1;
+  const amt = (Number(tx.amount) || 0) * actionDir * sign;
+
+  let cat = (state.categories.debt || []).find(c => c.name === tx.category);
+  if (!cat && sign > 0) {
+    cat = {
+      id: `debt_${Date.now()}`,
+      name: tx.category,
+      ref: 0,
+      history: {},
+      subcategories: [],
+      reason: tx.memo || '신규 등록된 부채 항목입니다.'
+    };
+    state.categories.debt.push(cat);
+  }
+  if (cat) {
+    cat.history = cat.history || {};
+    // 부채는 보유 잔액(Stock)이므로 시작월(txYM) 이후 월들에만 반영 (미래 계약분은 현재 월에 합산하지 않음)
+    const targetKeys = new Set(Object.keys(cat.history).filter(k => k >= txYM));
+    targetKeys.add(txYM);
+    if (curYM >= txYM) targetKeys.add(curYM);
+    getLastNMonths(state.currentYear, state.currentMonth, 6).forEach(mo => {
+      if (mo.key >= txYM) targetKeys.add(mo.key);
+    });
+
+    const baseSnap = {};
+    targetKeys.forEach(k => {
+      const [ky, km] = k.split('-').map(Number);
+      baseSnap[k] = getCatValue(cat, ky, km);
+    });
+    targetKeys.forEach(k => {
+      cat.history[k] = Math.max(0, baseSnap[k] + amt);
+    });
+    if (sign > 0 && tx.memo && curYM >= txYM) cat.reason = tx.memo;
+  }
+}
+
+function resetDebtEditMode() {
+  editingDebtTxId = null;
+  document.getElementById('debtEditBanner').style.display = 'none';
+  document.getElementById('debtCancelEditBtn').style.display = 'none';
+  const todayIso = getTodayISO();
+  setDebtStartDateValue(todayIso);
+  setDebtEndDateValue(getOneYearLaterISO(todayIso));
+  syncUserDropdowns({ debtor: (state.users && state.users[0] && state.users[0].name) || '본인' });
+  document.getElementById('creditorInput').value = '';
+  document.getElementById('debtNewCatInput').value = '';
+  document.getElementById('debtCustomAcctInput').value = '';
+  document.getElementById('debtAmountInput').value = '';
+  document.getElementById('debtRateInput').value = '';
+  document.getElementById('debtMemoInput').value = '';
+  setDebtActionUI('start');
+  setDebtRepayUI('bullet');
+  refreshDebtFormDropdowns();
+  syncDebtCategoryMode(true);
+  updateDebtPreview();
+  renderDebtRecentLogs();
+}
+
+function populateDebtFormFromTx(tx, isEdit) {
+  editingDebtTxId = isEdit ? tx.id : null;
+  document.getElementById('debtEditBanner').style.display = isEdit ? 'flex' : 'none';
+  document.getElementById('debtCancelEditBtn').style.display = isEdit ? '' : 'none';
+  setDebtActionUI(tx.action || 'start');
+  if (isEdit) document.getElementById('debtSubmitBtn').textContent = '수정 저장';
+
+  setDebtStartDateValue(isEdit ? (tx.startDate || getTodayISO()) : getTodayISO());
+  setDebtEndDateValue(isEdit ? (tx.endDate || getOneYearLaterISO(tx.startDate)) : getOneYearLaterISO(getTodayISO()));
+  syncUserDropdowns({ debtor: tx.debtor || (state.users[0] && state.users[0].name) || '본인' });
+  document.getElementById('creditorInput').value = tx.creditor || '';
+  refreshDebtFormDropdowns({ category: tx.category, propertyName: tx.propertyName || '', bank: tx.bank, account: tx.account });
+  setCommaVal('debtAmountInput', tx.amount || '', false);
+  setCommaVal('debtRateInput', tx.rate ?? '', true);
+  setDebtRepayUI(tx.repayType || 'bullet');
+  document.getElementById('debtMemoInput').value = tx.memo || '';
+  updateDebtPreview();
+  renderDebtRecentLogs();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function syncDebtFilterDropdowns() {
+  const catSel = document.getElementById('debtFilterCat');
+  const bankSel = document.getElementById('debtFilterBank');
+  if (!catSel || !bankSel) return;
+
+  const prevCat = catSel.value || 'ALL';
+  const prevBank = bankSel.value || 'ALL';
+
+  const cats = [...new Set([...getDebtCategoryList(), ...(state.debtTransactions || []).map(t => t.category)])];
+  catSel.innerHTML = `<option value="ALL">전체 부채종류</option>` + cats.map(c => `<option value="${c}">${c}</option>`).join('');
+  if (cats.includes(prevCat)) catSel.value = prevCat;
+
+  const banks = [...new Set([...getDebtAccountsMap().keys(), ...(state.debtTransactions || []).map(t => t.bank)])];
+  bankSel.innerHTML = `<option value="ALL">전체 금융사</option>` + banks.map(b => `<option value="${b}">${b}</option>`).join('');
+  if (banks.includes(prevBank)) bankSel.value = prevBank;
+}
+
+function renderDebtRecentLogs() {
+  const el = document.getElementById('debtRecentLogs');
+  if (!el) return;
+  syncDebtFilterDropdowns();
+
+  const fAction = (document.getElementById('debtFilterAction') && document.getElementById('debtFilterAction').value) || 'ALL';
+  const fCat = document.getElementById('debtFilterCat').value || 'ALL';
+  const fBank = document.getElementById('debtFilterBank').value || 'ALL';
+  const fRepay = document.getElementById('debtFilterRepay').value || 'ALL';
+  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || fRepay !== 'ALL';
+  document.getElementById('debtFilterResetBtn').style.display = hasFilter ? '' : 'none';
+
+  let list = (state.debtTransactions || []).slice();
+  if (fAction !== 'ALL') list = list.filter(tx => (tx.action || 'start') === fAction);
+  if (fCat !== 'ALL') list = list.filter(tx => tx.category === fCat);
+  if (fBank !== 'ALL') list = list.filter(tx => tx.bank === fBank);
+  if (fRepay !== 'ALL') list = list.filter(tx => tx.repayType === fRepay);
+
+  list.sort((a, b) => (a.startDate !== b.startDate ? (b.startDate || '').localeCompare(a.startDate || '') : (b.createdAt || 0) - (a.createdAt || 0)));
+
+  const netSum = list.reduce((s, t) => s + ((t.action || 'start') === 'repay' ? -1 : 1) * (Number(t.amount) || 0), 0);
+  const summaryEl = document.getElementById('debtFilterSummary');
+  if (summaryEl) summaryEl.textContent = `${list.length}건 · 순합계 ${fmtNum(netSum)}원`;
+
+  if (!list.length) {
+    el.innerHTML = '<div style="color:var(--text-muted); font-size:12.5px; padding:12px 4px; text-align:center;">조건에 맞는 부채 내역이 없습니다.</div>';
+    return;
+  }
+
+  el.innerHTML = list.map(tx => {
+    const act = tx.action || 'start';
+    const isRepay = act === 'repay';
+    const isRent = tx.category === '임대보증금';
+    const virtAmt = (!isRepay && isRent) ? Math.round((Number(tx.amount) || 0) * ((Number(tx.rate) || 0) / 100) / 12) : 0;
+    const propTag = tx.propertyName ? ` · ${tx.propertyName}` : '';
+    const virtNote = virtAmt > 0 ? ` · 월 가상수익 +${fmtNum(virtAmt)}원` : '';
+    const dateStr = isRepay ? tx.startDate : `${tx.startDate} ~ ${tx.endDate}`;
+    const ratePart = isRepay ? '' : ` | ${isRent ? '전환율' : '연'} ${Number(tx.rate || 0).toFixed(2)}% · ${REPAY_LABELS[tx.repayType] || '만기일시'}`;
+    return `
+      <div class="log-row-item ${editingDebtTxId === tx.id ? 'editing-row' : ''}" data-edit-debttx="${tx.id}">
+        <div class="log-left">
+          <div class="log-top-line">
+            <span class="tx-badge" style="background:${isRepay ? 'var(--col-income)' : 'var(--col-debt)'};">${DEBT_ACTION_LABELS[act]}</span>
+            <span class="tx-badge" style="background:var(--col-slate);">${tx.category}</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${dateStr}</span>${((tx.startDate || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
+            <strong>${tx.propertyName || tx.creditor || tx.bank}</strong>
+            <span style="font-size:11px; color:var(--text-muted);">(${tx.debtor})</span>
+          </div>
+          <div class="log-sub-line">
+            ${tx.bank} · ${tx.account}${propTag}${ratePart}${virtNote}${tx.memo ? ` | ${tx.memo}` : ''}
+          </div>
+        </div>
+        <div class="log-right">
+          <div class="log-amount" style="color:${isRepay ? 'var(--col-income)' : 'var(--col-debt)'};">${isRepay ? '-' : '+'}${fmtNum(tx.amount)}원</div>
+          <button type="button" class="btn-copy" data-copy-debttx="${tx.id}">복사</button>
+          <button type="button" class="btn-danger" data-del-debttx="${tx.id}">삭제</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  el.querySelectorAll('[data-edit-debttx]').forEach(row => {
+    row.addEventListener('click', () => {
+      const tx = (state.debtTransactions || []).find(t => t.id === row.dataset.editDebttx);
+      if (tx) populateDebtFormFromTx(tx, true);
+    });
+  });
+
+  el.querySelectorAll('[data-copy-debttx]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const tx = (state.debtTransactions || []).find(t => t.id === btn.dataset.copyDebttx);
+      if (tx) {
+        populateDebtFormFromTx(tx, false);
+        showToast('부채 내역이 입력폼에 복사되었습니다. 수정 후 저장하세요.');
+      }
+    });
+  });
+
+  el.querySelectorAll('[data-del-debttx]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = btn.dataset.delDebttx;
+      const tx = (state.debtTransactions || []).find(t => t.id === id);
+      if (tx) applyDebtTransactionDelta(tx, -1);
+      state.debtTransactions = state.debtTransactions.filter(t => t.id !== id);
+      if (editingDebtTxId === id) resetDebtEditMode();
+      recomputeAllDerivedLedgers();
+      saveState();
+      renderAll();
+      showToast('부채 내역이 삭제되었습니다.');
+    });
+  });
+}
+
+// Bind Debt Events
+document.querySelectorAll('#debtActionSeg .action-seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => setDebtActionUI(btn.dataset.debtAction));
+});
+document.getElementById('debtCatSelect').addEventListener('change', () => syncDebtCategoryMode(true));
+document.getElementById('debtPropertySelect').addEventListener('change', e => {
+  const opt = e.target.options[e.target.selectedIndex];
+  const dep = opt ? Number(opt.dataset.deposit || 0) : 0;
+  if (dep > 0) setCommaVal('debtAmountInput', dep, false);
+  updateDebtPreview();
+});
+document.getElementById('debtBankSelect').addEventListener('change', () => syncDebtAcctDropdown());
+function autoApplyDebtClassFromAccount() {
+  const bank = document.getElementById('debtBankSelect').value;
+  const acct = document.getElementById('debtAcctSelect').value;
+  if (!bank || !acct || acct === '__CUSTOM__') return;
+  const found = findAccountClassification(bank, acct);
+  if (found && found.cls && found.cls.section === 'debt') {
+    const catSel = document.getElementById('debtCatSelect');
+    if (Array.from(catSel.options).some(o => o.value === found.cls.catName) && catSel.value !== found.cls.catName) {
+      catSel.value = found.cls.catName;
+      syncDebtCategoryMode(true);
+      showToast(`상품 해시태그(${found.cls.matchedTag})로 '${found.cls.catName}' 자동 분류됨`);
+    }
+  }
+}
+
+document.getElementById('debtAcctSelect').addEventListener('change', e => {
+  const customInp = document.getElementById('debtCustomAcctInput');
+  customInp.style.display = e.target.value === '__CUSTOM__' ? '' : 'none';
+  if (e.target.value === '__CUSTOM__') customInp.focus();
+  else autoApplyDebtClassFromAccount();
+  updateDebtPreview();
+});
+document.querySelectorAll('#debtRepaySeg .repay-seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => setDebtRepayUI(btn.dataset.repay));
+});
+document.getElementById('debtAmountInput').addEventListener('input', updateDebtPreview);
+document.getElementById('debtRateInput').addEventListener('input', updateDebtPreview);
+document.querySelectorAll('.debt-quick-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const inp = document.getElementById('debtAmountInput');
+    setCommaVal(inp, parseNum(inp.value) + (Number(btn.dataset.debtAdd) || 0), false);
+    updateDebtPreview();
+  });
+});
+document.getElementById('debtCancelEditBtn').addEventListener('click', resetDebtEditMode);
+document.getElementById('debtCancelEditTopBtn').addEventListener('click', resetDebtEditMode);
+
+document.getElementById('debtFilterAction').addEventListener('change', renderDebtRecentLogs);
+document.getElementById('debtFilterCat').addEventListener('change', renderDebtRecentLogs);
+document.getElementById('debtFilterBank').addEventListener('change', renderDebtRecentLogs);
+document.getElementById('debtFilterRepay').addEventListener('change', renderDebtRecentLogs);
+document.getElementById('debtFilterResetBtn').addEventListener('click', () => {
+  document.getElementById('debtFilterAction').value = 'ALL';
+  document.getElementById('debtFilterCat').value = 'ALL';
+  document.getElementById('debtFilterBank').value = 'ALL';
+  document.getElementById('debtFilterRepay').value = 'ALL';
+  renderDebtRecentLogs();
+});
+
+document.getElementById('debtEntryForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const amt = parseNum(document.getElementById('debtAmountInput').value);
+  if (!(amt > 0)) { showToast('금액을 입력하세요.'); return; }
+
+  const action = document.getElementById('debtActionType').value || 'start';
+  const catSelVal = document.getElementById('debtCatSelect').value;
+  const category = catSelVal === '__NEW__' ? document.getElementById('debtNewCatInput').value.trim() : catSelVal;
+  if (!category) { showToast('신규 부채종류명을 입력하세요.'); return; }
+
+  const isRentDeposit = category === '임대보증금';
+  const propertyName = isRentDeposit ? (document.getElementById('debtPropertySelect').value || '') : '';
+  const bank = document.getElementById('debtBankSelect').value;
+  const acctSelVal = document.getElementById('debtAcctSelect').value;
+  const account = acctSelVal === '__CUSTOM__' ? (document.getElementById('debtCustomAcctInput').value.trim() || '직접입력') : acctSelVal;
+
+  const txObj = {
+    id: editingDebtTxId || `dtx_${Date.now()}`,
+    action,
+    startDate: document.getElementById('debtStartDateVal').value || getTodayISO(),
+    endDate: action === 'repay' ? '' : (document.getElementById('debtEndDateVal').value || getOneYearLaterISO(getTodayISO())),
+    debtor: document.getElementById('debtorSelect').value,
+    creditor: document.getElementById('creditorInput').value.trim(),
+    category,
+    propertyName,
+    bank,
+    account,
+    amount: amt,
+    rate: action === 'repay' ? 0 : (parseNum(document.getElementById('debtRateInput').value) || 0),
+    repayType: action === 'repay' ? '' : (document.getElementById('debtRepayType').value || 'bullet'),
+    memo: document.getElementById('debtMemoInput').value.trim(),
+    createdAt: Date.now()
+  };
+
+  if (editingDebtTxId) {
+    const idx = state.debtTransactions.findIndex(t => t.id === editingDebtTxId);
+    if (idx >= 0) {
+      applyDebtTransactionDelta(state.debtTransactions[idx], -1);
+      txObj.createdAt = state.debtTransactions[idx].createdAt || Date.now();
+      state.debtTransactions[idx] = txObj;
+    }
+    applyDebtTransactionDelta(txObj, +1);
+    showToast('부채 내역이 수정되었습니다.');
+  } else {
+    state.debtTransactions.push(txObj);
+    applyDebtTransactionDelta(txObj, +1);
+    showToast(action === 'repay' ? '부채 상환 내역이 반영되었습니다.' : (isRentDeposit ? '임대보증금 및 매월 가상 임대수익이 자동 등록되었습니다.' : '부채 내역이 저장되었습니다.'));
+  }
+
+  recomputeAllDerivedLedgers();
+  saveState();
+  resetDebtEditMode();
+  renderAll();
+});
+
+/* ---- Dedicated Asset Input Logic (v19: 취득/매도, 거래날짜만, 증권·연금 제외) ---- */
+const ASSET_ACTION_LABELS = { acquire: '취득', dispose: '매도' };
+
+function getAssetCategoryList() {
+  // 증권(ast_sec)과 연금(ast_pen)은 증권 탭에서 별도 관리하므로 제외
+  return (state.categories.asset || [])
+    .filter(c => c.id !== 'ast_sec' && c.id !== 'ast_pen' && !c.name.includes('증권') && !c.name.includes('연금'))
+    .map(c => c.name);
+}
+
+function setAssetActionUI(action) {
+  const act = action === 'dispose' ? 'dispose' : 'acquire';
+  document.getElementById('assetActionType').value = act;
+  document.querySelectorAll('#assetActionSeg .action-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.assetAction === act));
+
+  const isDispose = act === 'dispose';
+  document.getElementById('assetAmountLabel').textContent = isDispose ? '매도 금액 (원)' : '취득 금액 (원)';
+  const submitBtn = document.getElementById('assetSubmitBtn');
+  if (!editingAssetTxId) {
+    submitBtn.textContent = isDispose ? '매도 저장하기' : '취득 저장하기';
+    submitBtn.style.background = isDispose ? 'var(--col-expense)' : 'var(--col-teal)';
+    submitBtn.style.borderColor = isDispose ? 'var(--col-expense)' : 'var(--col-teal)';
+  }
+  updateAssetPreview();
+}
+
+function refreshAssetFormDropdowns(preset = null) {
+  const catSel = document.getElementById('assetCatSelect');
+  const cats = getAssetCategoryList();
+  const targetCat = (preset && preset.category) || catSel.value || cats[0] || '__NEW__';
+  catSel.innerHTML = cats.map(c => `<option value="${c}">${c}</option>`).join('') + `<option value="__NEW__">+ 신규 자산종류 입력</option>`;
+  if (cats.includes(targetCat) || targetCat === '__NEW__') catSel.value = targetCat;
+  syncAssetNewCatUI();
+
+  const bankSel = document.getElementById('assetBankSelect');
+  const acctMap = getDebtAccountsMap();
+  const banks = [...acctMap.keys()];
+  const targetBank = (preset && preset.bank) || bankSel.value || banks[0] || '';
+  bankSel.innerHTML = banks.map(b => `<option value="${b}">${b}</option>`).join('');
+  if (banks.includes(targetBank)) bankSel.value = targetBank;
+  syncAssetAcctDropdown(preset ? preset.account : null);
+}
+
+function syncAssetNewCatUI() {
+  const isNew = document.getElementById('assetCatSelect').value === '__NEW__';
+  const inp = document.getElementById('assetNewCatInput');
+  inp.style.display = isNew ? '' : 'none';
+  if (!isNew) inp.value = '';
+  updateAssetPreview();
+}
+
+function syncAssetAcctDropdown(preserveAcct = null) {
+  const bank = document.getElementById('assetBankSelect').value;
+  const acctSel = document.getElementById('assetAcctSelect');
+  const customInp = document.getElementById('assetCustomAcctInput');
+  const acctMap = getDebtAccountsMap();
+  const list = acctMap.has(bank) ? [...acctMap.get(bank)] : ['기본 계좌'];
+
+  acctSel.innerHTML = list.map(a => `<option value="${a}">${a}</option>`).join('') + `<option value="__CUSTOM__">직접입력</option>`;
+  if (preserveAcct && list.includes(preserveAcct)) {
+    acctSel.value = preserveAcct;
+    customInp.style.display = 'none';
+    customInp.value = '';
+  } else if (preserveAcct && preserveAcct !== '__CUSTOM__') {
+    acctSel.value = '__CUSTOM__';
+    customInp.style.display = '';
+    customInp.value = preserveAcct;
+  } else {
+    acctSel.value = list[0];
+    customInp.style.display = 'none';
+    customInp.value = '';
+  }
+  updateAssetPreview();
+}
+
+function updateAssetPreview() {
+  const box = document.getElementById('assetPreviewBox');
+  if (!box) return;
+  const action = document.getElementById('assetActionType').value || 'acquire';
+  const isDispose = action === 'dispose';
+  const amt = parseNum(document.getElementById('assetAmountInput').value) || 0;
+  const rate = parseNum(document.getElementById('assetRateInput').value) || 0;
+  const catVal = document.getElementById('assetCatSelect').value;
+  const catName = catVal === '__NEW__' ? (document.getElementById('assetNewCatInput').value.trim() || '신규 자산') : catVal;
+  const bank = document.getElementById('assetBankSelect').value || '';
+
+  box.style.borderLeftColor = isDispose ? 'var(--col-expense)' : 'var(--col-teal)';
+  const rateTxt = rate > 0 ? ` · 연 ${rate.toFixed(2)}% (연 약 ${fmtNum(Math.round(amt * rate / 100))}원)` : '';
+  box.innerHTML = `
+    <span>자산 ${ASSET_ACTION_LABELS[action]}액: <strong style="color:${isDispose ? 'var(--col-expense)' : 'var(--col-teal)'};">${isDispose ? '-' : '+'}${fmtNum(amt)}원</strong></span>
+    <span>${catName} · ${bank}${rateTxt}</span>
+  `;
+}
+
+function applyAssetTransactionDelta(tx, sign) {
+  const txYM = (tx.date || '').slice(0, 7) || ymKey(state.currentYear, state.currentMonth);
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const actionDir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
+  const amt = (Number(tx.amount) || 0) * actionDir * sign;
+
+  let cat = (state.categories.asset || []).find(c => c.name === tx.category);
+  if (!cat && sign > 0) {
+    cat = {
+      id: `ast_${Date.now()}`,
+      name: tx.category,
+      ref: 0,
+      history: { [curYM]: 0 },
+      subcategories: [],
+      reason: tx.memo || '신규 등록된 자산 항목입니다.'
+    };
+    state.categories.asset.push(cat);
+  }
+
+  if (cat) {
+    cat.history = cat.history || {};
+    // 자산은 보유 잔액(Stock)이므로 거래월(txYM) 이후 월들에만 반영 (미래 계약분은 현재 월에 합산하지 않음)
+    const targetKeys = new Set(Object.keys(cat.history).filter(k => k >= txYM));
+    targetKeys.add(txYM);
+    if (curYM >= txYM) targetKeys.add(curYM);
+    getLastNMonths(state.currentYear, state.currentMonth, 6).forEach(mo => {
+      if (mo.key >= txYM) targetKeys.add(mo.key);
+    });
+
+    const baseSnap = {};
+    targetKeys.forEach(k => {
+      const [ky, km] = k.split('-').map(Number);
+      baseSnap[k] = getCatValue(cat, ky, km);
+    });
+    targetKeys.forEach(k => {
+      cat.history[k] = Math.max(0, baseSnap[k] + amt);
+    });
+    if (sign > 0 && tx.memo && curYM >= txYM) cat.reason = tx.memo;
+  }
+
+  // 부동산 취득/매도 시 assetDetails(부동산 물건 목록)에도 자동 연동 -> 부채(임대보증금) 물건 드롭다운 & 투자분석 상세에 즉시 표시
+  if (tx.category === '부동산') {
+    const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate');
+    if (reGrp) {
+      reGrp.items = reGrp.items || [];
+      const propName = (tx.itemName || '').trim() || '신규 부동산';
+      if (sign > 0) {
+        if ((tx.action || 'acquire') === 'acquire') {
+          const existing = reGrp.items.find(it => it.sourceAssetTxId === tx.id || it.name === propName);
+          if (existing) {
+            existing.buyPrice = Number(tx.amount) || existing.buyPrice;
+            existing.currentValue = Number(tx.amount) || existing.currentValue;
+            if (tx.memo) existing.note = tx.memo;
+            existing.sourceAssetTxId = tx.id;
+          } else {
+            reGrp.items.push({
+              sourceAssetTxId: tx.id,
+              acqDate: tx.date || '',
+              name: propName,
+              location: tx.bank || '직접입력',
+              propType: '부동산',
+              buyPrice: Number(tx.amount) || 0,
+              currentValue: Number(tx.amount) || 0,
+              deposit: 0,
+              monthlyRent: 0,
+              note: tx.memo || `${tx.date} 취득`
+            });
+          }
+        } else {
+          // 매도(dispose): 해당 물건 제거
+          reGrp.items = reGrp.items.filter(it => it.name !== propName && it.sourceAssetTxId !== tx.id);
+        }
+      } else {
+        // 수정/삭제 시 되돌리기
+        if ((tx.action || 'acquire') === 'acquire') {
+          reGrp.items = reGrp.items.filter(it => it.sourceAssetTxId !== tx.id);
+        }
+      }
+    }
+  }
+}
+
+function resetAssetEditMode() {
+  editingAssetTxId = null;
+  document.getElementById('assetEditBanner').style.display = 'none';
+  document.getElementById('assetCancelEditBtn').style.display = 'none';
+  setAssetDateValue(getTodayISO());
+  syncUserDropdowns({ owner: (state.users && state.users[0] && state.users[0].name) || '본인' });
+  document.getElementById('assetItemNameInput').value = '';
+  document.getElementById('assetNewCatInput').value = '';
+  document.getElementById('assetCustomAcctInput').value = '';
+  document.getElementById('assetAmountInput').value = '';
+  document.getElementById('assetRateInput').value = '';
+  document.getElementById('assetMemoInput').value = '';
+  setAssetActionUI('acquire');
+  refreshAssetFormDropdowns();
+  updateAssetPreview();
+  renderAssetRecentLogs();
+}
+
+function populateAssetFormFromTx(tx, isEdit) {
+  editingAssetTxId = isEdit ? tx.id : null;
+  document.getElementById('assetEditBanner').style.display = isEdit ? 'flex' : 'none';
+  document.getElementById('assetCancelEditBtn').style.display = isEdit ? '' : 'none';
+  setAssetActionUI(tx.action || 'acquire');
+  if (isEdit) document.getElementById('assetSubmitBtn').textContent = '수정 저장';
+
+  setAssetDateValue(isEdit ? (tx.date || getTodayISO()) : getTodayISO());
+  syncUserDropdowns({ owner: tx.owner || (state.users[0] && state.users[0].name) || '본인' });
+  document.getElementById('assetItemNameInput').value = tx.itemName || '';
+  refreshAssetFormDropdowns({ category: tx.category, bank: tx.bank, account: tx.account });
+  setCommaVal('assetAmountInput', tx.amount || '', false);
+  setCommaVal('assetRateInput', tx.rate ?? '', true);
+  document.getElementById('assetMemoInput').value = tx.memo || '';
+  updateAssetPreview();
+  renderAssetRecentLogs();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function syncAssetFilterDropdowns() {
+  const catSel = document.getElementById('assetFilterCat');
+  const bankSel = document.getElementById('assetFilterBank');
+  if (!catSel || !bankSel) return;
+
+  const prevCat = catSel.value || 'ALL';
+  const prevBank = bankSel.value || 'ALL';
+
+  const cats = [...new Set([...getAssetCategoryList(), ...(state.assetTransactions || []).map(t => t.category)])];
+  catSel.innerHTML = `<option value="ALL">전체 자산종류</option>` + cats.map(c => `<option value="${c}">${c}</option>`).join('');
+  if (cats.includes(prevCat)) catSel.value = prevCat;
+
+  const banks = [...new Set([...getDebtAccountsMap().keys(), ...(state.assetTransactions || []).map(t => t.bank)])];
+  bankSel.innerHTML = `<option value="ALL">전체 금융사</option>` + banks.map(b => `<option value="${b}">${b}</option>`).join('');
+  if (banks.includes(prevBank)) bankSel.value = prevBank;
+}
+
+function renderAssetRecentLogs() {
+  const el = document.getElementById('assetRecentLogs');
+  if (!el) return;
+  syncAssetFilterDropdowns();
+
+  const fAction = (document.getElementById('assetFilterAction') && document.getElementById('assetFilterAction').value) || 'ALL';
+  const fCat = document.getElementById('assetFilterCat').value || 'ALL';
+  const fBank = document.getElementById('assetFilterBank').value || 'ALL';
+  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL';
+  document.getElementById('assetFilterResetBtn').style.display = hasFilter ? '' : 'none';
+
+  let list = (state.assetTransactions || []).slice();
+  if (fAction !== 'ALL') list = list.filter(tx => (tx.action || 'acquire') === fAction);
+  if (fCat !== 'ALL') list = list.filter(tx => tx.category === fCat);
+  if (fBank !== 'ALL') list = list.filter(tx => tx.bank === fBank);
+
+  list.sort((a, b) => (a.date !== b.date ? (b.date || '').localeCompare(a.date || '') : (b.createdAt || 0) - (a.createdAt || 0)));
+
+  const netSum = list.reduce((s, t) => s + ((t.action || 'acquire') === 'dispose' ? -1 : 1) * (Number(t.amount) || 0), 0);
+  const summaryEl = document.getElementById('assetFilterSummary');
+  if (summaryEl) summaryEl.textContent = `${list.length}건 · 순합계 ${fmtNum(netSum)}원`;
+
+  if (!list.length) {
+    el.innerHTML = '<div style="color:var(--text-muted); font-size:12.5px; padding:12px 4px; text-align:center;">조건에 맞는 자산 내역이 없습니다.</div>';
+    return;
+  }
+
+  el.innerHTML = list.map(tx => {
+    const act = tx.action || 'acquire';
+    const isDispose = act === 'dispose';
+    const ratePart = Number(tx.rate) > 0 ? ` · 연 ${Number(tx.rate).toFixed(2)}%` : '';
+    return `
+      <div class="log-row-item ${editingAssetTxId === tx.id ? 'editing-row' : ''}" data-edit-assettx="${tx.id}">
+        <div class="log-left">
+          <div class="log-top-line">
+            <span class="tx-badge" style="background:${isDispose ? 'var(--col-expense)' : 'var(--col-teal)'};">${ASSET_ACTION_LABELS[act]}</span>
+            <span class="tx-badge" style="background:var(--col-slate);">${tx.category}</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
+            <strong>${tx.itemName || tx.category}</strong>
+            <span style="font-size:11px; color:var(--text-muted);">(${tx.owner || '본인'})</span>
+          </div>
+          <div class="log-sub-line">
+            ${tx.bank} · ${tx.account}${ratePart}${tx.memo ? ` | ${tx.memo}` : ''}
+          </div>
+        </div>
+        <div class="log-right">
+          <div class="log-amount" style="color:${isDispose ? 'var(--col-expense)' : 'var(--col-teal)'};">${isDispose ? '-' : '+'}${fmtNum(tx.amount)}원</div>
+          <button type="button" class="btn-copy" data-copy-assettx="${tx.id}">복사</button>
+          <button type="button" class="btn-danger" data-del-assettx="${tx.id}">삭제</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  el.querySelectorAll('[data-edit-assettx]').forEach(row => {
+    row.addEventListener('click', () => {
+      const tx = (state.assetTransactions || []).find(t => t.id === row.dataset.editAssettx);
+      if (tx) populateAssetFormFromTx(tx, true);
+    });
+  });
+
+  el.querySelectorAll('[data-copy-assettx]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const tx = (state.assetTransactions || []).find(t => t.id === btn.dataset.copyAssettx);
+      if (tx) {
+        populateAssetFormFromTx(tx, false);
+        showToast('자산 내역이 입력폼에 복사되었습니다. 수정 후 저장하세요.');
+      }
+    });
+  });
+
+  el.querySelectorAll('[data-del-assettx]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = btn.dataset.delAssettx;
+      const tx = (state.assetTransactions || []).find(t => t.id === id);
+      if (tx) applyAssetTransactionDelta(tx, -1);
+      state.assetTransactions = state.assetTransactions.filter(t => t.id !== id);
+      if (editingAssetTxId === id) resetAssetEditMode();
+      saveState();
+      renderAll();
+      showToast('자산 내역이 삭제되었습니다.');
+    });
+  });
+}
+
+// Bind Asset Events
+document.querySelectorAll('#assetActionSeg .action-seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => setAssetActionUI(btn.dataset.assetAction));
+});
+document.getElementById('assetCatSelect').addEventListener('change', syncAssetNewCatUI);
+document.getElementById('assetBankSelect').addEventListener('change', () => syncAssetAcctDropdown());
+function autoApplyAssetClassFromAccount() {
+  const bank = document.getElementById('assetBankSelect').value;
+  const acct = document.getElementById('assetAcctSelect').value;
+  if (!bank || !acct || acct === '__CUSTOM__') return;
+  const found = findAccountClassification(bank, acct);
+  if (found && found.cls && found.cls.section === 'asset' && !found.cls.isSecurities) {
+    const catSel = document.getElementById('assetCatSelect');
+    if (Array.from(catSel.options).some(o => o.value === found.cls.catName) && catSel.value !== found.cls.catName) {
+      catSel.value = found.cls.catName;
+      syncAssetNewCatUI();
+      showToast(`상품 해시태그(${found.cls.matchedTag})로 '${found.cls.catName}' 자동 분류됨`);
+    }
+  }
+}
+
+document.getElementById('assetAcctSelect').addEventListener('change', e => {
+  const customInp = document.getElementById('assetCustomAcctInput');
+  customInp.style.display = e.target.value === '__CUSTOM__' ? '' : 'none';
+  if (e.target.value === '__CUSTOM__') customInp.focus();
+  else autoApplyAssetClassFromAccount();
+  updateAssetPreview();
+});
+document.getElementById('assetAmountInput').addEventListener('input', updateAssetPreview);
+document.getElementById('assetRateInput').addEventListener('input', updateAssetPreview);
+document.getElementById('assetNewCatInput').addEventListener('input', updateAssetPreview);
+document.querySelectorAll('.asset-quick-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const inp = document.getElementById('assetAmountInput');
+    setCommaVal(inp, parseNum(inp.value) + (Number(btn.dataset.assetAdd) || 0), false);
+    updateAssetPreview();
+  });
+});
+document.getElementById('assetCancelEditBtn').addEventListener('click', resetAssetEditMode);
+document.getElementById('assetCancelEditTopBtn').addEventListener('click', resetAssetEditMode);
+
+document.getElementById('assetFilterAction').addEventListener('change', renderAssetRecentLogs);
+document.getElementById('assetFilterCat').addEventListener('change', renderAssetRecentLogs);
+document.getElementById('assetFilterBank').addEventListener('change', renderAssetRecentLogs);
+document.getElementById('assetFilterResetBtn').addEventListener('click', () => {
+  document.getElementById('assetFilterAction').value = 'ALL';
+  document.getElementById('assetFilterCat').value = 'ALL';
+  document.getElementById('assetFilterBank').value = 'ALL';
+  renderAssetRecentLogs();
+});
+
+document.getElementById('assetEntryForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const amt = parseNum(document.getElementById('assetAmountInput').value);
+  if (!(amt > 0)) { showToast('거래 금액을 입력하세요.'); return; }
+
+  const action = document.getElementById('assetActionType').value || 'acquire';
+  const catSelVal = document.getElementById('assetCatSelect').value;
+  const category = catSelVal === '__NEW__' ? document.getElementById('assetNewCatInput').value.trim() : catSelVal;
+  if (!category) { showToast('신규 자산종류명을 입력하세요.'); return; }
+
+  const bank = document.getElementById('assetBankSelect').value;
+  const acctSelVal = document.getElementById('assetAcctSelect').value;
+  const account = acctSelVal === '__CUSTOM__' ? (document.getElementById('assetCustomAcctInput').value.trim() || '직접입력') : acctSelVal;
+
+  const txObj = {
+    id: editingAssetTxId || `atx_${Date.now()}`,
+    action,
+    date: document.getElementById('assetDateVal').value || getTodayISO(),
+    owner: document.getElementById('assetOwnerSelect').value,
+    itemName: document.getElementById('assetItemNameInput').value.trim(),
+    category,
+    bank,
+    account,
+    amount: amt,
+    rate: parseNum(document.getElementById('assetRateInput').value) || 0,
+    memo: document.getElementById('assetMemoInput').value.trim(),
+    createdAt: Date.now()
+  };
+
+  if (editingAssetTxId) {
+    const idx = state.assetTransactions.findIndex(t => t.id === editingAssetTxId);
+    if (idx >= 0) {
+      applyAssetTransactionDelta(state.assetTransactions[idx], -1);
+      txObj.createdAt = state.assetTransactions[idx].createdAt || Date.now();
+      state.assetTransactions[idx] = txObj;
+    }
+    applyAssetTransactionDelta(txObj, +1);
+    showToast('자산 내역이 수정되었습니다.');
+  } else {
+    state.assetTransactions.push(txObj);
+    applyAssetTransactionDelta(txObj, +1);
+    showToast(action === 'dispose' ? '자산 매도 내역이 반영되었습니다.' : '자산 취득 내역이 저장되었습니다.');
+  }
+
+  saveState();
+  resetAssetEditMode();
+  renderAll();
+});

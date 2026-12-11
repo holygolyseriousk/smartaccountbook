@@ -1,0 +1,910 @@
+/* js/06-input-expense.js — 입력 탭 스위처, 지출 입력, 할부 휠 피커, 카드 혜택·실적제외 자동계산 */
+
+/* ================= 4. INPUT TAB (v09 4-Type Switcher + Securities Engine + Dividend/FX/TickerLookup) ================= */
+const TX_LABELS = { buy: '매수', sell: '매도', deposit: '입금', withdraw: '출금', dividend: '배당입금' };
+
+const KNOWN_TICKERS = {
+  '005930.KS': '삼성전자',
+  '000660.KS': 'SK하이닉스',
+  '316140.KS': '우리금융지주',
+  '055550.KS': '신한지주',
+  '088980.KS': '맥쿼리인프라',
+  '105560.KS': 'KB금융',
+  '086790.KS': '하나금융지주',
+  '446720.KS': 'SOL 미국배당다우존스',
+  '360750.KS': 'TIGER 미국S&P500',
+  '486290.KS': 'TIGER 미국나스닥100타겟데일리커버드콜',
+  '453810.KS': 'KODEX 인도Nifty50',
+  '453850.KS': 'ACE 미국30년국채액티브(H)',
+  '379800.KS': 'KODEX 미국S&P500TR',
+  '379810.KS': 'KODEX 미국나스닥100TR',
+  'SCHD': 'Schwab US Dividend Equity ETF',
+  'QQQ': 'Invesco QQQ Trust',
+  'SPY': 'SPDR S&P 500 ETF Trust',
+  'VOO': 'Vanguard S&P 500 ETF',
+  'JEPI': 'JPMorgan Equity Premium Income ETF',
+  'JEPQ': 'JPMorgan Nasdaq Equity Premium Income ETF',
+  'TLT': 'iShares 20+ Year Treasury Bond ETF',
+  'AAPL': 'Apple Inc.',
+  'MSFT': 'Microsoft Corp.',
+  'NVDA': 'NVIDIA Corp.',
+  'TSLA': 'Tesla, Inc.',
+  'AMZN': 'Amazon.com, Inc.',
+  'GOOGL': 'Alphabet Inc.'
+};
+
+document.querySelectorAll('.input-type-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    activeInputType = btn.dataset.inputType;
+    document.querySelectorAll('.input-type-btn').forEach(b => b.classList.toggle('active', b === btn));
+    document.getElementById('input-sub-expense').classList.toggle('active', activeInputType === 'expense');
+    document.getElementById('input-sub-income').classList.toggle('active', activeInputType === 'income');
+    document.getElementById('input-sub-securities').classList.toggle('active', activeInputType === 'securities');
+    document.getElementById('input-sub-debt').classList.toggle('active', activeInputType === 'debt');
+    document.getElementById('input-sub-asset').classList.toggle('active', activeInputType === 'asset');
+    document.getElementById('input-sub-general').classList.remove('active');
+
+    if (activeInputType === 'expense') {
+      refreshExpenseFormDropdowns();
+    } else if (activeInputType === 'income') {
+      refreshIncomeFormDropdowns();
+    } else if (activeInputType === 'securities') {
+      refreshSecuritiesFormDropdowns();
+    } else if (activeInputType === 'debt') {
+      refreshDebtFormDropdowns();
+    } else if (activeInputType === 'asset') {
+      refreshAssetFormDropdowns();
+    }
+  });
+});
+
+/* ---- Dedicated Expense Input Logic (v12) ---- */
+function getExpenseCat1List() {
+  const dashNames = (state.categories.expense || []).map(c => c.name);
+  return dashNames.length ? dashNames : Object.keys(EXPENSE_CAT_TREE);
+}
+
+function getPayMethodTypes() {
+  const types = new Set();
+  (state.paymentHierarchy || []).forEach(inst => {
+    (inst.methods || []).forEach(m => types.add(m.name));
+  });
+  const list = [...types];
+  return list.length ? list : ['신용카드', '체크카드', '계좌이체/간편결제'];
+}
+
+function getPayInstsByType(payType) {
+  return (state.paymentHierarchy || []).filter(inst =>
+    (inst.methods || []).some(m => m.name === payType)
+  ).map(inst => inst.name);
+}
+
+function getPayProdsByTypeAndInst(payType, instName) {
+  const inst = (state.paymentHierarchy || []).find(i => i.name === instName);
+  if (!inst) return [];
+  const method = (inst.methods || []).find(m => m.name === payType);
+  return method ? (method.products || []) : [];
+}
+
+function findMatchingCardService(payType, instName, prodName, cat1, cat2, cat3, dateIso = null) {
+  const prods = getPayProdsByTypeAndInst(payType, instName);
+  const prod = prods.find(p => p.name === prodName);
+  if (!prod || !Array.isArray(prod.benefitCategories)) return null;
+
+  const effDate = dateIso || (document.getElementById('expDateVal') && document.getElementById('expDateVal').value) || getTodayISO();
+  const [dy, dm] = effDate.split('-').map(Number);
+  const tierStatus = resolveCardTierStatus(prod, dy || state.currentYear, dm || state.currentMonth);
+  const prodBType = prod.benefitType === 'point' ? 'point' : 'discount';
+  const candidates = [cat3, cat2, cat1].filter(Boolean);
+
+  for (const target of candidates) {
+    for (const bc of prod.benefitCategories) {
+      const expTargets = Array.isArray(bc.expenseTargets) ? bc.expenseTargets : [];
+      const tLimits = (bc.targetLimits && typeof bc.targetLimits === 'object') ? bc.targetLimits : {};
+      const tDailyCounts = (bc.targetDailyCounts && typeof bc.targetDailyCounts === 'object') ? bc.targetDailyCounts : {};
+      const benefitType = bc.benefitType === 'point' ? 'point' : (bc.benefitType === 'discount' ? 'discount' : prodBType);
+      const effRule = resolveServiceEffectiveRule(bc, tierStatus);
+
+      if (expTargets.includes(target)) {
+        const areaObj = (bc.areas || []).find(a => a.name === target);
+        const perTxLimit = Number(tLimits[target]) || (areaObj ? (Number(areaObj.perTxLimit) || 0) : 0);
+        const dailyCountLimit = Number(tDailyCounts[target]) || (areaObj ? (Number(areaObj.dailyCountLimit) || 0) : 0);
+        return {
+          bc,
+          matchedArea: target,
+          benefitType,
+          calcMode: effRule.calcMode,
+          rate: effRule.rate,
+          fixedAmount: effRule.fixedAmount,
+          svcMonthLimit: effRule.limit,
+          perTxLimit,
+          dailyCountLimit,
+          tierStatus
+        };
+      }
+      const areaMatch = (bc.areas || []).find(a => a.name === target);
+      if (areaMatch) {
+        const perTxLimit = Number(tLimits[areaMatch.name]) || Number(areaMatch.perTxLimit) || 0;
+        const dailyCountLimit = Number(tDailyCounts[areaMatch.name]) || Number(areaMatch.dailyCountLimit) || 0;
+        return {
+          bc,
+          matchedArea: areaMatch.name,
+          benefitType,
+          calcMode: effRule.calcMode,
+          rate: effRule.rate,
+          fixedAmount: effRule.fixedAmount,
+          svcMonthLimit: effRule.limit,
+          perTxLimit,
+          dailyCountLimit,
+          tierStatus
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function getMonthlyCardBenefitUsed(dateIso, payType, payInst, payProd, matchedSvc, excludeTxId = null) {
+  const targetYM = (dateIso || getTodayISO()).slice(0, 7);
+  let svcUsed = 0;
+  let cardUsed = 0;
+  (state.expenseTransactions || []).forEach(tx => {
+    if (excludeTxId && tx.id === excludeTxId) return;
+    if (!(tx.date || '').startsWith(targetYM)) return;
+    if (tx.payType !== payType || tx.payInst !== payInst || tx.payProd !== payProd) return;
+    const b = Number(tx.benefit) || 0;
+    if (b <= 0) return;
+    cardUsed += b;
+    if (matchedSvc && matchedSvc.bc) {
+      const m = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date);
+      if (m && m.bc) {
+        const sameSvc = (m.bc.id && matchedSvc.bc.id) ? (m.bc.id === matchedSvc.bc.id) : (m.bc.name === matchedSvc.bc.name);
+        if (sameSvc) svcUsed += b;
+      }
+    }
+  });
+  return { svcUsed, cardUsed };
+}
+
+function countCardDailyBenefitUsage(dateIso, payType, payInst, payProd, matchedSvc, excludeTxId = null) {
+  if (!dateIso || !matchedSvc || !matchedSvc.bc) return 0;
+  let count = 0;
+  (state.expenseTransactions || []).forEach(tx => {
+    if (excludeTxId && tx.id === excludeTxId) return;
+    if (tx.date !== dateIso) return;
+    if (tx.payType !== payType || tx.payInst !== payInst || tx.payProd !== payProd) return;
+    if (!(Number(tx.benefit) > 0)) return;
+    const m = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3);
+    if (!m || !m.bc) return;
+    const sameSvc = (m.bc.id && matchedSvc.bc.id) ? (m.bc.id === matchedSvc.bc.id) : (m.bc.name === matchedSvc.bc.name);
+    if (sameSvc && m.matchedArea === matchedSvc.matchedArea) {
+      count++;
+    }
+  });
+  return count;
+}
+
+function getProductBenefitRate(payType, instName, prodName, cat1 = '', cat2 = '', cat3 = '') {
+  const matched = findMatchingCardService(payType, instName, prodName, cat1, cat2, cat3);
+  if (matched && matched.rate > 0) return matched.rate;
+
+  const prods = getPayProdsByTypeAndInst(payType, instName);
+  const prod = prods.find(p => p.name === prodName);
+  if (!prod) return 0;
+  const curVal = getHistoryValue(prod, state.currentYear, state.currentMonth);
+  const bSum = (prod.benefitCategories || []).reduce((s, c) => {
+    const aSum = (c.areas || []).reduce((as, a) => as + (Number(a.amount) || 0), 0);
+    return s + (Number(c.limit) > 0 ? Math.min(aSum, c.limit) : aSum);
+  }, 0);
+  if (curVal > 0 && bSum > 0) return Number(((bSum / curVal) * 100).toFixed(2));
+  return payType === '신용카드' ? 1.5 : (payType === '체크카드' ? 0.5 : 0);
+}
+
+function refreshExpenseFormDropdowns(preset = null) {
+  // 1. Category 3-tier
+  const c1Sel = document.getElementById('expCat1');
+  const c1List = getExpenseCat1List();
+  const targetC1 = (preset && preset.cat1) || c1Sel.value || c1List[0] || '';
+  c1Sel.innerHTML = c1List.map(n => `<option value="${n}">${n}</option>`).join('');
+  if (c1List.includes(targetC1)) c1Sel.value = targetC1;
+  syncExpCat2(preset ? preset.cat2 : null, preset ? preset.cat3 : null);
+
+  // 2. Payment 3-tier
+  const ptSel = document.getElementById('expPayType');
+  const ptList = getPayMethodTypes();
+  const targetPT = (preset && preset.payType) || ptSel.value || ptList[0] || '';
+  ptSel.innerHTML = ptList.map(n => `<option value="${n}">${n}</option>`).join('');
+  if (ptList.includes(targetPT)) ptSel.value = targetPT;
+  syncExpPayInst(preset ? preset.payInst : null, preset ? preset.payProd : null);
+}
+
+function syncExpCat2(preserveC2 = null, preserveC3 = null) {
+  const c1 = document.getElementById('expCat1').value;
+  const c2Sel = document.getElementById('expCat2');
+  const catObj = (state.categories.expense || []).find(c => c.name === c1);
+  const subs = (catObj && Array.isArray(catObj.subcategories)) ? catObj.subcategories : [];
+  const c2List = subs.length ? subs.map(m => m.name) : ['일반'];
+  const target = preserveC2 || c2Sel.value || c2List[0];
+  c2Sel.innerHTML = c2List.map(n => `<option value="${n}">${n}</option>`).join('');
+  if (c2List.includes(target)) c2Sel.value = target;
+  syncExpCat3(preserveC3);
+}
+
+function syncExpCat3(preserveC3 = null) {
+  const c1 = document.getElementById('expCat1').value;
+  const c2 = document.getElementById('expCat2').value;
+  const c3Sel = document.getElementById('expCat3');
+  const catObj = (state.categories.expense || []).find(c => c.name === c1);
+  const midObj = (catObj && Array.isArray(catObj.subcategories)) ? catObj.subcategories.find(m => m.name === c2) : null;
+  const items = (midObj && Array.isArray(midObj.items)) ? midObj.items : [];
+  const c3List = items.length ? items.map(s => s.name) : ['기타'];
+  const target = preserveC3 || c3Sel.value || c3List[0];
+  c3Sel.innerHTML = c3List.map(n => `<option value="${n}">${n}</option>`).join('');
+  if (c3List.includes(target)) c3Sel.value = target;
+  if (preserveC3 === null) syncExpPerfAutoFromCard(true);
+  else updateExpBenefitAndPreview();
+}
+
+function syncExpPayInst(preserveInst = null, preserveProd = null) {
+  const pt = document.getElementById('expPayType').value;
+  const instSel = document.getElementById('expPayInst');
+  const instList = getPayInstsByType(pt);
+  const target = preserveInst || instSel.value || instList[0] || '';
+  instSel.innerHTML = instList.map(n => `<option value="${n}">${n}</option>`).join('');
+  if (instList.includes(target)) instSel.value = target;
+  syncExpPayProd(preserveProd);
+}
+
+function syncExpPayProd(preserveProd = null) {
+  const pt = document.getElementById('expPayType').value;
+  const inst = document.getElementById('expPayInst').value;
+  const prodSel = document.getElementById('expPayProd');
+  const prods = getPayProdsByTypeAndInst(pt, inst);
+  const target = preserveProd || prodSel.value || (prods[0] ? prods[0].name : '');
+  prodSel.innerHTML = prods.map(p => `<option value="${p.name}">${p.name}</option>`).join('');
+  if (prods.some(p => p.name === target)) prodSel.value = target;
+  updateExpInstallmentLock();
+  if (preserveProd === null) syncExpPerfAutoFromCard(true);
+  else updateExpBenefitAndPreview();
+}
+
+let expInterestFree = false;
+let expDiscountActive = false;
+let expFilterCustomDate = '';
+
+/* ---- Installment Wheel Picker (One UI style) ---- */
+const INST_MONTHS = Array.from({ length: 24 }, (_, i) => i + 1);
+let tempInstMonth = 1;
+
+function formatInstLabel(m) {
+  return m <= 1 ? '일시불 (1개월)' : `${m}개월 할부`;
+}
+
+function updateInstWheelPreview() {
+  document.getElementById('instWheelPreviewPill').textContent = formatInstLabel(tempInstMonth);
+}
+
+function openInstWheelPicker() {
+  const pt = document.getElementById('expPayType').value;
+  const amt = parseNum(document.getElementById('expAmountInput').value) || 0;
+  if (pt !== '신용카드') { showToast('신용카드 결제 시에만 할부 선택이 가능합니다.'); return; }
+  if (amt <= 50000) { showToast('5만원 초과 금액부터 할부 선택이 가능합니다.'); return; }
+
+  tempInstMonth = Number(document.getElementById('expInstVal').value) || 1;
+  updateInstWheelPreview();
+  document.getElementById('instWheelModal').classList.add('open');
+  requestAnimationFrame(() => {
+    buildWheel(document.getElementById('instWheelList'), INST_MONTHS, v => (v === 1 ? '일시불' : `${v}개월`), tempInstMonth, v => {
+      tempInstMonth = v;
+      updateInstWheelPreview();
+    });
+  });
+}
+
+function closeInstWheelPicker() {
+  document.getElementById('instWheelModal').classList.remove('open');
+}
+
+document.getElementById('cancelInstWheelBtn').addEventListener('click', closeInstWheelPicker);
+document.getElementById('instWheelModal').addEventListener('click', e => {
+  if (e.target.id === 'instWheelModal') closeInstWheelPicker();
+});
+document.getElementById('confirmInstWheelBtn').addEventListener('click', () => {
+  document.getElementById('expInstVal').value = tempInstMonth;
+  closeInstWheelPicker();
+  updateExpInstallmentLock();
+  updateExpBenefitAndPreview();
+});
+
+function setColorToggleBtn(btnEl, isOn, onText = null, offText = null) {
+  btnEl.classList.toggle('on', !!isOn);
+  btnEl.classList.toggle('off', !isOn);
+  if (onText !== null && offText !== null) btnEl.textContent = isOn ? onText : offText;
+}
+
+function setExpInterestFreeUI(isOn, enabled) {
+  expInterestFree = enabled ? !!isOn : false;
+  const btn = document.getElementById('expInstFreeBtn');
+  btn.disabled = !enabled;
+  setColorToggleBtn(btn, expInterestFree, '무이자 적용', '무이자');
+}
+
+function setExpDiscountUI(isOn) {
+  expDiscountActive = !!isOn;
+  const btn = document.getElementById('expDiscountToggleBtn');
+  const inp = document.getElementById('expDiscountInput');
+  setColorToggleBtn(btn, expDiscountActive, '적용', '미적용');
+  inp.disabled = !expDiscountActive;
+  if (!expDiscountActive) inp.value = '';
+  else inp.focus();
+  updateExpBenefitAndPreview();
+}
+
+let expPerfManualOverride = false;
+
+function findCardPerfExclusionMatch(payType, instName, prodName, cat1, cat2, cat3) {
+  const prods = getPayProdsByTypeAndInst(payType, instName);
+  const prod = prods.find(p => p.name === prodName);
+  if (!prod || !Array.isArray(prod.perfExcludedCats) || !prod.perfExcludedCats.length) return null;
+  const candidates = [cat3, cat2, cat1].filter(Boolean);
+  for (const c of candidates) {
+    if (prod.perfExcludedCats.includes(c)) return c;
+  }
+  return null;
+}
+
+function setExpPerfUI(isOn, matchedExcl = null, isManual = false) {
+  expIncludePerf = !!isOn;
+  const btn = document.getElementById('expPerfBtn');
+  if (btn) {
+    if (expIncludePerf) {
+      setColorToggleBtn(btn, true, matchedExcl ? `카드 실적 포함 (수동)` : '카드 실적 포함', '카드 실적 제외');
+    } else {
+      const offLbl = matchedExcl
+        ? (isManual ? `카드 실적 제외` : `카드 실적 제외 (${matchedExcl})`)
+        : '카드 실적 제외';
+      setColorToggleBtn(btn, false, '카드 실적 포함', offLbl);
+    }
+  }
+  updateExpBenefitAndPreview();
+}
+
+function syncExpPerfAutoFromCard(forceResetOverride = false) {
+  if (forceResetOverride) expPerfManualOverride = false;
+  const pt = document.getElementById('expPayType').value;
+  const inst = document.getElementById('expPayInst').value;
+  const prod = document.getElementById('expPayProd').value;
+  const c1 = document.getElementById('expCat1').value;
+  const c2 = document.getElementById('expCat2').value;
+  const c3 = document.getElementById('expCat3').value;
+  const matchedExcl = findCardPerfExclusionMatch(pt, inst, prod, c1, c2, c3);
+  if (!expPerfManualOverride) {
+    setExpPerfUI(!matchedExcl, matchedExcl, false);
+  } else {
+    setExpPerfUI(expIncludePerf, matchedExcl, true);
+  }
+}
+
+function setExpTaxUI(isOn) {
+  expIncludeTax = !!isOn;
+  setColorToggleBtn(document.getElementById('expTaxBtn'), expIncludeTax);
+}
+
+function updateExpInstallmentLock() {
+  const pt = document.getElementById('expPayType').value;
+  const amt = parseNum(document.getElementById('expAmountInput').value) || 0;
+  const canInstallment = (pt === '신용카드') && (amt > 50000);
+  let instVal = Number(document.getElementById('expInstVal').value) || 1;
+  if (!canInstallment) instVal = 1;
+  document.getElementById('expInstVal').value = instVal;
+
+  const disp = document.getElementById('expInstDisplay');
+  disp.classList.toggle('disabled', !canInstallment);
+  disp.textContent = instVal <= 1 ? '일시불' : `${instVal}개월`;
+
+  const enableFree = canInstallment && instVal > 1;
+  setExpInterestFreeUI(expInterestFree, enableFree);
+}
+
+function setExpBenefitMode(isAuto) {
+  expBenefitAuto = isAuto;
+  const btn = document.getElementById('expBenefitAutoBtn');
+  const inp = document.getElementById('expBenefitInput');
+  btn.textContent = isAuto ? '자동' : '수동';
+  btn.classList.toggle('on', isAuto);
+  btn.classList.toggle('manual', !isAuto);
+  btn.classList.remove('off');
+  inp.readOnly = isAuto;
+  if (!isAuto) inp.focus();
+  updateExpBenefitAndPreview();
+}
+
+function updateExpBenefitAndPreview() {
+  const amt = parseNum(document.getElementById('expAmountInput').value) || 0;
+  const discAmt = expDiscountActive ? (parseNum(document.getElementById('expDiscountInput').value) || 0) : 0;
+  const netAmt = Math.max(0, amt - discAmt);
+
+  const pt = document.getElementById('expPayType').value;
+  const inst = document.getElementById('expPayInst').value;
+  const prod = document.getElementById('expPayProd').value;
+  const c1 = document.getElementById('expCat1').value;
+  const c2 = document.getElementById('expCat2').value;
+  const c3 = document.getElementById('expCat3').value;
+  const curDateIso = document.getElementById('expDateVal').value || getTodayISO();
+  const [dy, dm] = curDateIso.split('-').map(Number);
+
+  const prodObj = getPayProdsByTypeAndInst(pt, inst).find(p => p.name === prod);
+  const tierStatus = resolveCardTierStatus(prodObj, dy || state.currentYear, dm || state.currentMonth);
+  const matchedSvc = findMatchingCardService(pt, inst, prod, c1, c2, c3, curDateIso);
+  const bType = matchedSvc ? matchedSvc.benefitType : (prodObj && prodObj.benefitType === 'point' ? 'point' : 'discount');
+  const bTypeLabel = bType === 'point' ? '적립' : '할인';
+  const isFixedMode = !!(matchedSvc && matchedSvc.calcMode === 'fixed');
+  const rate = tierStatus.missed ? 0 : (matchedSvc ? (Number(matchedSvc.rate) || 0) : getProductBenefitRate(pt, inst, prod, c1, c2, c3));
+
+  const rawBen = tierStatus.missed
+    ? 0
+    : (isFixedMode
+      ? (netAmt > 0 ? Math.min(netAmt, Number(matchedSvc.fixedAmount) || 0) : 0)
+      : Math.round(netAmt * (rate / 100)));
+
+  const perTxLimit = (matchedSvc && Number(matchedSvc.perTxLimit) > 0) ? Number(matchedSvc.perTxLimit) : 0;
+  const dailyCountLimit = (matchedSvc && Number(matchedSvc.dailyCountLimit) > 0) ? Number(matchedSvc.dailyCountLimit) : 0;
+  const svcMonthLimit = (matchedSvc && Number(matchedSvc.svcMonthLimit) > 0) ? Number(matchedSvc.svcMonthLimit) : 0;
+  const cardTotalLimit = Number(tierStatus.cardTotalLimit) || 0;
+
+  const usedTodayCount = (!tierStatus.missed && dailyCountLimit > 0)
+    ? countCardDailyBenefitUsage(curDateIso, pt, inst, prod, matchedSvc, editingExpTxId)
+    : 0;
+  const isDailyCountExceeded = !tierStatus.missed && dailyCountLimit > 0 && usedTodayCount >= dailyCountLimit;
+
+  const monthUsed = (!tierStatus.missed && (svcMonthLimit > 0 || cardTotalLimit > 0))
+    ? getMonthlyCardBenefitUsed(curDateIso, pt, inst, prod, matchedSvc, editingExpTxId)
+    : { svcUsed: 0, cardUsed: 0 };
+
+  const remSvcLimit = svcMonthLimit > 0 ? Math.max(0, svcMonthLimit - monthUsed.svcUsed) : Infinity;
+  const remCardLimit = cardTotalLimit > 0 ? Math.max(0, cardTotalLimit - monthUsed.cardUsed) : Infinity;
+
+  let computedBen = rawBen;
+  let isPerTxCapped = false;
+  let isSvcMonthCapped = false;
+  let isCardTotalCapped = false;
+
+  if (tierStatus.missed || isDailyCountExceeded) {
+    computedBen = 0;
+  } else {
+    if (perTxLimit > 0 && computedBen > perTxLimit) {
+      computedBen = perTxLimit;
+      isPerTxCapped = true;
+    }
+    if (svcMonthLimit > 0 && computedBen > remSvcLimit) {
+      computedBen = remSvcLimit;
+      isSvcMonthCapped = true;
+    }
+    if (cardTotalLimit > 0 && computedBen > remCardLimit) {
+      computedBen = remCardLimit;
+      isCardTotalCapped = true;
+    }
+  }
+
+  const benInp = document.getElementById('expBenefitInput');
+  if (expBenefitAuto) {
+    setCommaVal(benInp, Math.max(0, computedBen), false);
+  }
+  const benAmt = parseNum(benInp.value);
+  const effRate = netAmt > 0 ? (benAmt / netAmt) * 100 : rate;
+  const svcShort = matchedSvc && matchedSvc.bc ? ` · ${matchedSvc.bc.name}` : '';
+
+  let capLabelNote = '';
+  if (tierStatus.missed) capLabelNote = ' · 전월실적 미달';
+  else if (isDailyCountExceeded) capLabelNote = ` · 일 ${usedTodayCount}/${dailyCountLimit}회 초과`;
+  else if (isCardTotalCapped) capLabelNote = ' · 통합한도';
+  else if (isSvcMonthCapped) capLabelNote = ' · 월한도';
+  else if (isPerTxCapped) capLabelNote = ' · 1회한도';
+  else if (!tierStatus.isNoPerf && tierStatus.passedStep > 0) capLabelNote = ` · ${tierStatus.passedStep}단계`;
+
+  const metricPart = tierStatus.missed
+    ? '0원'
+    : (isFixedMode ? `정액 ${fmtNum(matchedSvc.fixedAmount)}원` : `${effRate.toFixed(1)}%`);
+  document.getElementById('expBenefitLabel').textContent = `${bTypeLabel} 혜택 (${metricPart}${capLabelNote}${svcShort})`;
+
+  const instMonths = Number(document.getElementById('expInstVal').value) || 1;
+  const monthlyPart = instMonths > 1 ? ` · 월 ${fmtNum(Math.round(netAmt / instMonths))}원 (${instMonths}개월${expInterestFree ? ' 무이자' : ''})` : '';
+  const matchedPerfExcl = findCardPerfExclusionMatch(pt, inst, prod, c1, c2, c3);
+  const perfTxt = expIncludePerf
+    ? (matchedPerfExcl ? '실적포함(수동)' : '실적포함')
+    : (matchedPerfExcl ? `<span style="color:var(--col-debt); font-weight:800;">실적제외(${matchedPerfExcl})</span>` : '실적제외');
+
+  const previewNotes = [];
+  if (tierStatus.missed) {
+    previewNotes.push(`<span style="color:var(--col-expense); font-weight:800;">(${tierStatus.label} → 0원)</span>`);
+  } else {
+    if (tierStatus.isNoPerf && prodObj) previewNotes.push(`(무실적 카드)`);
+    else if (tierStatus.passedStep > 0) previewNotes.push(`(${tierStatus.label})`);
+    if (isFixedMode) previewNotes.push(`(정액 ${fmtNum(matchedSvc.fixedAmount)}원)`);
+    if (perTxLimit > 0) {
+      previewNotes.push(isPerTxCapped
+        ? `<span style="color:var(--col-expense); font-weight:800;">(1회 한도 ${fmtNum(perTxLimit)}원)</span>`
+        : `(1회 ${fmtNum(perTxLimit)}원)`);
+    }
+    if (dailyCountLimit > 0) {
+      previewNotes.push(isDailyCountExceeded
+        ? `<span style="color:var(--col-expense); font-weight:800;">(일 ${dailyCountLimit}회 초과 · 당일 ${usedTodayCount}회)</span>`
+        : `(일 ${usedTodayCount + (netAmt > 0 && benAmt > 0 ? 1 : 0)}/${dailyCountLimit}회)`);
+    }
+    if (isSvcMonthCapped) {
+      previewNotes.push(`<span style="color:var(--col-expense); font-weight:800;">(월 잔여한도 ${fmtNum(remSvcLimit)}원 적용)</span>`);
+    }
+    if (isCardTotalCapped) {
+      previewNotes.push(`<span style="color:var(--col-expense); font-weight:800;">(카드 통합잔여 ${fmtNum(remCardLimit)}원 적용)</span>`);
+    }
+  }
+
+  const mutedBen = tierStatus.missed || isDailyCountExceeded || (expBenefitAuto && benAmt === 0 && (isSvcMonthCapped || isCardTotalCapped));
+
+  document.getElementById('expPreviewBox').innerHTML = `
+    <span>실결제금액: <strong style="color:var(--col-expense);">${fmtNum(netAmt)}원</strong>${discAmt > 0 ? ` (할인 -${fmtNum(discAmt)}원)` : ''}${monthlyPart}</span>
+    <span>${bTypeLabel} 혜택: <strong style="color:${mutedBen ? 'var(--text-muted)' : (bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)')};">+${fmtNum(benAmt)}원</strong> ${previewNotes.join(' ')} · ${perfTxt}</span>
+  `;
+}
+
+function applyExpenseTransactionDelta(tx, sign) {
+  const key = (tx.date || '').slice(0, 7) || ymKey(state.currentYear, state.currentMonth);
+  const amt = (Number(tx.netAmount) || 0) * sign;
+
+  const cat = (state.categories.expense || []).find(c => c.name === tx.cat1);
+  if (cat) {
+    cat.history = cat.history || {};
+    const base = getCatValue(cat, Number(key.slice(0, 4)), Number(key.slice(5, 7)));
+    cat.history[key] = Math.max(0, base + amt);
+    if (sign > 0 && tx.memo) cat.reason = tx.memo;
+  }
+
+  const instObj = (state.paymentHierarchy || []).find(i => i.name === tx.payInst);
+  if (instObj) {
+    const mObj = (instObj.methods || []).find(m => m.name === tx.payType);
+    if (mObj) {
+      const pObj = (mObj.products || []).find(p => p.name === tx.payProd);
+      if (pObj) {
+        pObj.history = pObj.history || {};
+        const curH = getHistoryValue(pObj, Number(key.slice(0, 4)), Number(key.slice(5, 7)));
+        pObj.history[key] = Math.max(0, curH + amt);
+
+        if (tx.includePerf) {
+          pObj.perfHistory = pObj.perfHistory || {};
+          const curP = getPerfValue(pObj, Number(key.slice(0, 4)), Number(key.slice(5, 7)));
+          pObj.perfHistory[key] = Math.max(0, curP + amt);
+        }
+
+        const benDelta = (Number(tx.benefit) || 0) * sign;
+        if (benDelta !== 0 && pObj.benefitCategories && pObj.benefitCategories.length) {
+          const matched = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3);
+          let targetArea = null;
+          if (matched && matched.bc && Array.isArray(matched.bc.areas)) {
+            targetArea = matched.bc.areas.find(a => a.name === matched.matchedArea) || matched.bc.areas[0];
+          }
+          if (!targetArea) {
+            const firstCat = pObj.benefitCategories[0];
+            if (firstCat.areas && firstCat.areas.length) targetArea = firstCat.areas[0];
+          }
+          if (targetArea) {
+            targetArea.amount = Math.max(0, (Number(targetArea.amount) || 0) + benDelta);
+            targetArea.count = Math.max(0, (Number(targetArea.count) || 0) + (sign > 0 ? 1 : -1));
+          }
+        }
+      }
+    }
+  }
+}
+
+function resetExpEditMode() {
+  editingExpTxId = null;
+  document.getElementById('expEditBanner').style.display = 'none';
+  document.getElementById('expCancelEditBtn').style.display = 'none';
+  document.getElementById('expSubmitBtn').textContent = '내역 저장하기';
+  setExpDateValue(getTodayISO());
+  document.getElementById('expAmountInput').value = '';
+  document.getElementById('expInstVal').value = 1;
+  expInterestFree = false;
+  setExpDiscountUI(false);
+  expPerfManualOverride = false;
+  syncExpPerfAutoFromCard(true);
+  setExpTaxUI(true);
+  document.getElementById('expMemoInput').value = '';
+  setExpBenefitMode(true);
+  updateExpInstallmentLock();
+  updateExpBenefitAndPreview();
+  renderExpRecentLogs();
+}
+
+function startEditExpTx(txId) {
+  const tx = (state.expenseTransactions || []).find(t => t.id === txId);
+  if (!tx) return;
+  editingExpTxId = txId;
+  document.getElementById('expEditBanner').style.display = 'flex';
+  document.getElementById('expCancelEditBtn').style.display = '';
+  document.getElementById('expSubmitBtn').textContent = '수정 저장';
+
+  setExpDateValue(tx.date || getTodayISO());
+  syncUserDropdowns({ expUser: tx.user || (state.users[0] && state.users[0].name) || '본인' });
+  refreshExpenseFormDropdowns({ cat1: tx.cat1, cat2: tx.cat2, cat3: tx.cat3, payType: tx.payType, payInst: tx.payInst, payProd: tx.payProd });
+  setCommaVal('expAmountInput', tx.amount || '', false);
+  document.getElementById('expInstVal').value = tx.installment || 1;
+  expInterestFree = !!tx.interestFree;
+  updateExpInstallmentLock();
+
+  setExpDiscountUI(!!tx.discountApplied);
+  if (tx.discountApplied) setCommaVal('expDiscountInput', tx.discountAmt || '', false);
+
+  setExpBenefitMode(tx.benefitAuto !== false);
+  if (!expBenefitAuto) setCommaVal('expBenefitInput', tx.benefit || 0, false);
+
+  const editExclMatch = findCardPerfExclusionMatch(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3);
+  expPerfManualOverride = (tx.includePerf !== false) === Boolean(editExclMatch);
+  setExpPerfUI(tx.includePerf !== false, editExclMatch, expPerfManualOverride);
+  setExpTaxUI(tx.includeTax !== false);
+  document.getElementById('expMemoInput').value = tx.memo || '';
+
+  updateExpBenefitAndPreview();
+  renderExpRecentLogs();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function syncExpFilterDropdowns() {
+  const catSel = document.getElementById('expFilterCat');
+  const paySel = document.getElementById('expFilterPay');
+  if (!catSel || !paySel) return;
+
+  const prevCat = catSel.value || 'ALL';
+  const prevPay = paySel.value || 'ALL';
+
+  const cats = [...new Set([...getExpenseCat1List(), ...(state.expenseTransactions || []).map(t => t.cat1)])];
+  catSel.innerHTML = `<option value="ALL">전체 카테고리</option>` + cats.map(c => `<option value="${c}">${c}</option>`).join('');
+  if (cats.includes(prevCat)) catSel.value = prevCat;
+
+  const paySet = new Set();
+  (state.paymentHierarchy || []).forEach(inst => {
+    (inst.methods || []).forEach(m => {
+      (m.products || []).forEach(p => paySet.add(`${inst.name} · ${p.name}`));
+    });
+  });
+  (state.expenseTransactions || []).forEach(t => {
+    if (t.payInst && t.payProd) paySet.add(`${t.payInst} · ${t.payProd}`);
+  });
+  const pays = [...paySet];
+  paySel.innerHTML = `<option value="ALL">전체 지불수단</option>` + pays.map(p => `<option value="${p}">${p}</option>`).join('');
+  if (pays.includes(prevPay)) paySel.value = prevPay;
+}
+
+function renderExpRecentLogs() {
+  const el = document.getElementById('expRecentLogs');
+  if (!el) return;
+  syncExpFilterDropdowns();
+
+  const fCat = document.getElementById('expFilterCat').value || 'ALL';
+  const fPay = document.getElementById('expFilterPay').value || 'ALL';
+  const fDateMode = document.getElementById('expFilterDateMode').value || 'all';
+
+  const pickBtn = document.getElementById('expFilterDatePickBtn');
+  pickBtn.style.display = fDateMode === 'custom' ? '' : 'none';
+  if (fDateMode === 'custom') {
+    document.getElementById('expFilterDateText').textContent = expFilterCustomDate ? formatCompactDateDisplay(expFilterCustomDate) : '날짜 선택';
+  }
+
+  const hasActiveFilter = fCat !== 'ALL' || fPay !== 'ALL' || fDateMode !== 'all';
+  document.getElementById('expFilterResetBtn').style.display = hasActiveFilter ? '' : 'none';
+
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const today = new Date();
+  const sevenDaysAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
+  const sevenIso = `${sevenDaysAgo.getFullYear()}-${pad2(sevenDaysAgo.getMonth() + 1)}-${pad2(sevenDaysAgo.getDate())}`;
+
+  let list = (state.expenseTransactions || []).slice();
+  if (fCat !== 'ALL') list = list.filter(tx => tx.cat1 === fCat);
+  if (fPay !== 'ALL') list = list.filter(tx => `${tx.payInst} · ${tx.payProd}` === fPay);
+  if (fDateMode === 'month') list = list.filter(tx => (tx.date || '').startsWith(curYM));
+  else if (fDateMode === '7d') list = list.filter(tx => (tx.date || '') >= sevenIso);
+  else if (fDateMode === 'custom' && expFilterCustomDate) list = list.filter(tx => tx.date === expFilterCustomDate);
+
+  list.sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
+
+  const filteredSum = list.reduce((s, t) => s + (Number(t.netAmount) || 0), 0);
+  const summaryEl = document.getElementById('expFilterSummary');
+  if (summaryEl) summaryEl.textContent = `${list.length}건 · 합계 ${fmtNum(filteredSum)}원`;
+
+  if (!list.length) {
+    el.innerHTML = '<div style="color:var(--text-muted); font-size:12.5px; padding:12px 4px; text-align:center;">조건에 맞는 지출 내역이 없습니다.</div>';
+    return;
+  }
+
+  el.innerHTML = list.map(tx => {
+    const instTag = tx.installment > 1 ? ` · ${tx.installment}개월${tx.interestFree ? '(무이자)' : ''}` : '';
+    const benTag = tx.benefit > 0 ? ` · 혜택 +${fmtNum(tx.benefit)}원` : '';
+    const discTag = tx.discountAmt > 0 ? ` · 할인 -${fmtNum(tx.discountAmt)}원` : '';
+    return `
+      <div class="log-row-item ${editingExpTxId === tx.id ? 'editing-row' : ''}" data-edit-exptx="${tx.id}">
+        <div class="log-left">
+          <div class="log-top-line">
+            <span class="tx-badge" style="background:var(--col-expense);">${tx.cat1}</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>
+            <strong>${tx.cat2} › ${tx.cat3}</strong>
+            <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>
+          </div>
+          <div class="log-sub-line">${tx.payInst} · ${tx.payProd}${instTag}${discTag}${benTag}${tx.memo ? ` | ${tx.memo}` : ''}</div>
+        </div>
+        <div class="log-right">
+          <div class="log-amount" style="color:var(--col-expense);">-${fmtNum(tx.netAmount)}원</div>
+          <button type="button" class="btn-copy" data-copy-exptx="${tx.id}">복사</button>
+          <button type="button" class="btn-danger" data-del-exptx="${tx.id}">삭제</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  el.querySelectorAll('[data-edit-exptx]').forEach(row => {
+    row.addEventListener('click', () => startEditExpTx(row.dataset.editExptx));
+  });
+  el.querySelectorAll('[data-copy-exptx]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const tx = (state.expenseTransactions || []).find(t => t.id === btn.dataset.copyExptx);
+      if (!tx) return;
+      editingExpTxId = null;
+      document.getElementById('expEditBanner').style.display = 'none';
+      document.getElementById('expCancelEditBtn').style.display = 'none';
+      document.getElementById('expSubmitBtn').textContent = '내역 저장하기';
+      setExpDateValue(getTodayISO());
+      syncUserDropdowns({ expUser: tx.user || (state.users[0] && state.users[0].name) || '본인' });
+      refreshExpenseFormDropdowns({ cat1: tx.cat1, cat2: tx.cat2, cat3: tx.cat3, payType: tx.payType, payInst: tx.payInst, payProd: tx.payProd });
+      setCommaVal('expAmountInput', tx.amount || '', false);
+      document.getElementById('expInstVal').value = tx.installment || 1;
+      expInterestFree = !!tx.interestFree;
+      updateExpInstallmentLock();
+      setExpDiscountUI(!!tx.discountApplied);
+      if (tx.discountApplied) setCommaVal('expDiscountInput', tx.discountAmt || '', false);
+      setExpBenefitMode(tx.benefitAuto !== false);
+      if (!expBenefitAuto) setCommaVal('expBenefitInput', tx.benefit || 0, false);
+      const copyExclMatch = findCardPerfExclusionMatch(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3);
+      expPerfManualOverride = (tx.includePerf !== false) === Boolean(copyExclMatch);
+      setExpPerfUI(tx.includePerf !== false, copyExclMatch, expPerfManualOverride);
+      setExpTaxUI(tx.includeTax !== false);
+      document.getElementById('expMemoInput').value = tx.memo || '';
+      updateExpBenefitAndPreview();
+      renderExpRecentLogs();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showToast('지출 내역이 입력폼에 복사되었습니다. 수정 후 저장하세요.');
+    });
+  });
+  el.querySelectorAll('[data-del-exptx]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = btn.dataset.delExptx;
+      const tx = (state.expenseTransactions || []).find(t => t.id === id);
+      if (tx) applyExpenseTransactionDelta(tx, -1);
+      state.expenseTransactions = state.expenseTransactions.filter(t => t.id !== id);
+      if (editingExpTxId === id) resetExpEditMode();
+      recomputeCardInstallmentDebt();
+      saveState();
+      renderAll();
+      showToast('지출 내역이 삭제되었습니다.');
+    });
+  });
+}
+
+// Bind Expense Input & Filter Events
+document.getElementById('expCat1').addEventListener('change', () => syncExpCat2());
+document.getElementById('expCat2').addEventListener('change', () => syncExpCat3());
+document.getElementById('expCat3').addEventListener('change', () => syncExpPerfAutoFromCard(true));
+document.getElementById('expPayType').addEventListener('change', () => syncExpPayInst());
+document.getElementById('expPayInst').addEventListener('change', () => syncExpPayProd());
+document.getElementById('expPayProd').addEventListener('change', () => { updateExpInstallmentLock(); syncExpPerfAutoFromCard(true); });
+document.getElementById('expAmountInput').addEventListener('input', () => { updateExpInstallmentLock(); updateExpBenefitAndPreview(); });
+
+document.querySelectorAll('.quick-amt-btn[data-add-amt]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const inp = document.getElementById('expAmountInput');
+    setCommaVal(inp, parseNum(inp.value) + (Number(btn.dataset.addAmt) || 0), false);
+    updateExpInstallmentLock();
+    updateExpBenefitAndPreview();
+  });
+});
+
+document.getElementById('expInstDisplay').addEventListener('click', openInstWheelPicker);
+document.getElementById('expInstFreeBtn').addEventListener('click', () => {
+  if (document.getElementById('expInstFreeBtn').disabled) return;
+  setExpInterestFreeUI(!expInterestFree, true);
+  updateExpBenefitAndPreview();
+});
+document.getElementById('expBenefitAutoBtn').addEventListener('click', () => setExpBenefitMode(!expBenefitAuto));
+document.getElementById('expBenefitInput').addEventListener('input', updateExpBenefitAndPreview);
+document.getElementById('expDiscountToggleBtn').addEventListener('click', () => setExpDiscountUI(!expDiscountActive));
+document.getElementById('expDiscountInput').addEventListener('input', updateExpBenefitAndPreview);
+document.getElementById('expPerfBtn').addEventListener('click', () => {
+  expPerfManualOverride = true;
+  const matchedExcl = findCardPerfExclusionMatch(
+    document.getElementById('expPayType').value,
+    document.getElementById('expPayInst').value,
+    document.getElementById('expPayProd').value,
+    document.getElementById('expCat1').value,
+    document.getElementById('expCat2').value,
+    document.getElementById('expCat3').value
+  );
+  setExpPerfUI(!expIncludePerf, matchedExcl, true);
+});
+document.getElementById('expTaxBtn').addEventListener('click', () => setExpTaxUI(!expIncludeTax));
+document.getElementById('expCancelEditBtn').addEventListener('click', resetExpEditMode);
+document.getElementById('expCancelEditTopBtn').addEventListener('click', resetExpEditMode);
+
+document.getElementById('expFilterCat').addEventListener('change', renderExpRecentLogs);
+document.getElementById('expFilterPay').addEventListener('change', renderExpRecentLogs);
+document.getElementById('expFilterDateMode').addEventListener('change', e => {
+  if (e.target.value === 'custom' && !expFilterCustomDate) {
+    expFilterCustomDate = getTodayISO();
+    renderExpRecentLogs();
+    openFullDatePicker(expFilterCustomDate, iso => { expFilterCustomDate = iso; renderExpRecentLogs(); });
+  } else {
+    renderExpRecentLogs();
+  }
+});
+document.getElementById('expFilterDatePickBtn').addEventListener('click', () => {
+  openFullDatePicker(expFilterCustomDate || getTodayISO(), iso => { expFilterCustomDate = iso; renderExpRecentLogs(); });
+});
+document.getElementById('expFilterResetBtn').addEventListener('click', () => {
+  document.getElementById('expFilterCat').value = 'ALL';
+  document.getElementById('expFilterPay').value = 'ALL';
+  document.getElementById('expFilterDateMode').value = 'all';
+  expFilterCustomDate = '';
+  renderExpRecentLogs();
+});
+
+document.getElementById('expEntryForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const amt = parseNum(document.getElementById('expAmountInput').value);
+  if (!(amt > 0)) { showToast('금액을 입력하세요.'); return; }
+
+  const discAmt = expDiscountActive ? (parseNum(document.getElementById('expDiscountInput').value) || 0) : 0;
+  const netAmount = Math.max(0, amt - discAmt);
+
+  const txObj = {
+    id: editingExpTxId || `etx_${Date.now()}`,
+    date: document.getElementById('expDateVal').value || getTodayISO(),
+    user: document.getElementById('expUserSelect').value,
+    cat1: document.getElementById('expCat1').value,
+    cat2: document.getElementById('expCat2').value,
+    cat3: document.getElementById('expCat3').value,
+    payType: document.getElementById('expPayType').value,
+    payInst: document.getElementById('expPayInst').value,
+    payProd: document.getElementById('expPayProd').value,
+    amount: amt,
+    benefit: parseNum(document.getElementById('expBenefitInput').value) || 0,
+    benefitAuto: expBenefitAuto,
+    discountApplied: expDiscountActive,
+    discountAmt: discAmt,
+    netAmount,
+    installment: Number(document.getElementById('expInstVal').value) || 1,
+    interestFree: expInterestFree,
+    includePerf: expIncludePerf,
+    includeTax: expIncludeTax,
+    memo: document.getElementById('expMemoInput').value.trim(),
+    createdAt: Date.now()
+  };
+
+  if (editingExpTxId) {
+    const idx = state.expenseTransactions.findIndex(t => t.id === editingExpTxId);
+    if (idx >= 0) {
+      applyExpenseTransactionDelta(state.expenseTransactions[idx], -1);
+      txObj.createdAt = state.expenseTransactions[idx].createdAt || Date.now();
+      state.expenseTransactions[idx] = txObj;
+    }
+    applyExpenseTransactionDelta(txObj, +1);
+    showToast('지출 내역이 수정되었습니다.');
+  } else {
+    state.expenseTransactions.push(txObj);
+    applyExpenseTransactionDelta(txObj, +1);
+    showToast('지출 내역이 저장되었습니다.');
+  }
+
+  recomputeCardInstallmentDebt();
+  saveState();
+  resetExpEditMode();
+  renderAll();
+});

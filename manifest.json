@@ -1,0 +1,19 @@
+{
+  "name": "가계자산관리앱",
+  "short_name": "자산관리",
+  "description": "대시보드 · 수지분석(지출/수입/연말정산) · 투자분석 · 급여명세서 스캔",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f3f5f8",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
