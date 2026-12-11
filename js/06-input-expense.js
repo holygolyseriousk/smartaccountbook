@@ -97,6 +97,7 @@ function findMatchingCardService(payType, instName, prodName, cat1, cat2, cat3, 
   const prodBType = prod.benefitType === 'point' ? 'point' : 'discount';
   const candidates = [cat3, cat2, cat1].filter(Boolean);
 
+  // 1순위: 특정 지출 카테고리(소 > 중 > 대)가 직접 연결된 혜택 서비스 우선 매칭
   for (const target of candidates) {
     for (const bc of prod.benefitCategories) {
       const expTargets = Array.isArray(bc.expenseTargets) ? bc.expenseTargets : [];
@@ -139,6 +140,31 @@ function findMatchingCardService(payType, instName, prodName, cat1, cat2, cat3, 
           tierStatus
         };
       }
+    }
+  }
+
+  // 2순위: 특정 카테고리에 매칭되지 않으면 '전가맹점/전체 기본 혜택'(지출 카테고리 미지정) 서비스 적용
+  for (const bc of prod.benefitCategories) {
+    const expTargets = Array.isArray(bc.expenseTargets) ? bc.expenseTargets : [];
+    const areas = Array.isArray(bc.areas) ? bc.areas : [];
+    const hasWildcardArea = areas.some(a => a.name === '전가맹점/기타' || a.name === '국내외 전가맹점' || a.name === '전체');
+    if (expTargets.length === 0 || hasWildcardArea) {
+      const benefitType = bc.benefitType === 'point' ? 'point' : (bc.benefitType === 'discount' ? 'discount' : prodBType);
+      const effRule = resolveServiceEffectiveRule(bc, tierStatus);
+      const fallbackArea = areas[0] || { name: '전가맹점/기타', perTxLimit: 0, dailyCountLimit: 0 };
+      return {
+        bc,
+        matchedArea: fallbackArea.name || '전가맹점/기타',
+        benefitType,
+        calcMode: effRule.calcMode,
+        rate: effRule.rate,
+        fixedAmount: effRule.fixedAmount,
+        svcMonthLimit: effRule.limit,
+        perTxLimit: Number(fallbackArea.perTxLimit) || 0,
+        dailyCountLimit: Number(fallbackArea.dailyCountLimit) || 0,
+        tierStatus,
+        isWildcard: true
+      };
     }
   }
   return null;
@@ -186,18 +212,8 @@ function countCardDailyBenefitUsage(dateIso, payType, payInst, payProd, matchedS
 
 function getProductBenefitRate(payType, instName, prodName, cat1 = '', cat2 = '', cat3 = '') {
   const matched = findMatchingCardService(payType, instName, prodName, cat1, cat2, cat3);
-  if (matched && matched.rate > 0) return matched.rate;
-
-  const prods = getPayProdsByTypeAndInst(payType, instName);
-  const prod = prods.find(p => p.name === prodName);
-  if (!prod) return 0;
-  const curVal = getHistoryValue(prod, state.currentYear, state.currentMonth);
-  const bSum = (prod.benefitCategories || []).reduce((s, c) => {
-    const aSum = (c.areas || []).reduce((as, a) => as + (Number(a.amount) || 0), 0);
-    return s + (Number(c.limit) > 0 ? Math.min(aSum, c.limit) : aSum);
-  }, 0);
-  if (curVal > 0 && bSum > 0) return Number(((bSum / curVal) * 100).toFixed(2));
-  return payType === '신용카드' ? 1.5 : (payType === '체크카드' ? 0.5 : 0);
+  if (matched) return Number(matched.rate) || 0;
+  return 0;
 }
 
 function refreshExpenseFormDropdowns(preset = null) {

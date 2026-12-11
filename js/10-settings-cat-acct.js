@@ -944,7 +944,7 @@ function renderAcctExpCatPicker() {
   if (selectedArr.length) {
     summaryEl.innerHTML = `<span>선택된 지출 카테고리 (${selectedArr.length}개): <strong style="color:var(--col-expense);">${selectedArr.join(', ')}</strong></span>`;
   } else {
-    summaryEl.innerHTML = `<span style="color:var(--text-muted);">아래 지출 카테고리(중분류·소분류)를 터치해 선택한 뒤 개별 1회 혜택한도를 설정하세요.</span>`;
+    summaryEl.innerHTML = `<span style="color:var(--text-muted);">카테고리를 선택하지 않으면 '전가맹점(전체) 기본 혜택'으로 자동 적용됩니다. (특정 카테고리 혜택 우선)</span>`;
   }
 
   const expCats = state.categories.expense || [];
@@ -1392,7 +1392,7 @@ function renderAccountSettingsModal() {
             <span class="auto-class-pill ${isPointSvc ? 'point' : 'card'}">${bWord} · ${limStr}${valStr ? ` · ${valStr}` : ''}</span>
           </div>
           <div class="cat-mgr-sub" style="display:flex; gap:4px; flex-wrap:wrap; align-items:center; margin-top:2px;">
-            ${targetChips || '연결된 지출 카테고리 없음'}
+            ${targetChips || '<span class="inline-htag" style="color:var(--col-teal);">전가맹점 기본 적용 (전체)</span>'}
           </div>
         </div>
         <div class="cat-mgr-actions">
