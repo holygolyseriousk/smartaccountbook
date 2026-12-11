@@ -93,15 +93,17 @@ function updateIncPreview() {
 function applyIncomeTransactionDelta(tx, sign) {
   const key = (tx.date || '').slice(0, 7) || ymKey(state.currentYear, state.currentMonth);
   const amt = (Number(tx.amount) || 0) * sign;
+  const yy = Number(key.slice(0, 4));
+  const mm = Number(key.slice(5, 7));
 
   const cat = (state.categories.income || []).find(c => c.name === tx.cat1);
   if (cat) {
     if (cat.baseHistory) {
-      const bVal = getMapValue(cat.baseHistory, Number(key.slice(0, 4)), Number(key.slice(5, 7)));
+      const bVal = getMapValue(cat.baseHistory, yy, mm, false);
       cat.baseHistory[key] = Math.max(0, bVal + amt);
     } else {
       cat.history = cat.history || {};
-      const base = getCatValue(cat, Number(key.slice(0, 4)), Number(key.slice(5, 7)));
+      const base = getMapValue(cat.history, yy, mm, false);
       cat.history[key] = Math.max(0, base + amt);
     }
     if (sign > 0 && tx.memo) cat.reason = tx.memo;
@@ -542,7 +544,24 @@ document.getElementById('payDateTodayBtn').addEventListener('click', () => {
   showToast('지급일을 오늘로 설정했습니다.');
 });
 
+function getDefaultPayCat2(cat1Name) {
+  const catObj = (state.categories.income || []).find(c => c.name === cat1Name);
+  const subs = (catObj && Array.isArray(catObj.subcategories)) ? catObj.subcategories : [];
+  if (subs.some(s => s.name === '정기급여')) return '정기급여';
+  return subs.length ? subs[0].name : '기타';
+}
+
 function refreshPayrollDropdowns(preset = null) {
+  const c1Sel = document.getElementById('payCat1');
+  const c1List = getIncomeCat1List();
+  if (c1Sel && c1List.length) {
+    const defaultC1 = c1List.includes('근로소득') ? '근로소득' : c1List[0];
+    const targetC1 = (preset && preset.cat1) || c1Sel.value || defaultC1;
+    c1Sel.innerHTML = c1List.map(n => `<option value="${n}">${n}</option>`).join('');
+    c1Sel.value = c1List.includes(targetC1) ? targetC1 : defaultC1;
+    syncPayCat2(preset && preset.cat2 ? preset.cat2 : null);
+  }
+
   const bankSel = document.getElementById('payBankSelect');
   const acctSel = document.getElementById('payAcctSelect');
   if (!bankSel || !acctSel) return;
@@ -552,6 +571,21 @@ function refreshPayrollDropdowns(preset = null) {
   bankSel.innerHTML = banks.map(b => `<option value="${b}">${b}</option>`).join('');
   if (banks.includes(targetBank)) bankSel.value = targetBank;
   syncPayAcctDropdown(preset ? preset.account : null);
+}
+
+function syncPayCat2(preserveC2 = null) {
+  const c1Sel = document.getElementById('payCat1');
+  const c2Sel = document.getElementById('payCat2');
+  if (!c1Sel || !c2Sel) return;
+  const c1 = c1Sel.value;
+  const catObj = (state.categories.income || []).find(c => c.name === c1);
+  const subs = (catObj && Array.isArray(catObj.subcategories)) ? catObj.subcategories : [];
+  const list = subs.length ? subs.map(m => m.name) : ['기타'];
+  const fallbackC2 = getDefaultPayCat2(c1);
+  const target = preserveC2 || (list.includes(c2Sel.value) ? c2Sel.value : fallbackC2);
+  c2Sel.innerHTML = list.map(n => `<option value="${n}">${n}</option>`).join('');
+  c2Sel.value = list.includes(target) ? target : list[0];
+  updatePayrollSummaryPreview();
 }
 
 function syncPayAcctDropdown(preserveAcct = null) {
@@ -564,6 +598,8 @@ function syncPayAcctDropdown(preserveAcct = null) {
   if (list.includes(target)) acctSel.value = target;
 }
 
+document.getElementById('payCat1').addEventListener('change', () => syncPayCat2());
+document.getElementById('payCat2').addEventListener('change', updatePayrollSummaryPreview);
 document.getElementById('payBankSelect').addEventListener('change', () => syncPayAcctDropdown());
 
 function getDefaultPayrollEarnings() {
@@ -701,7 +737,7 @@ function updatePayrollSummaryPreview() {
     <div class="payroll-sum-tile" style="border-color:var(--col-income); background:rgba(22,163,74,0.06);">
       <div class="ps-lbl" style="color:var(--col-income);">세후 실수령액 (수입 자동등록)</div>
       <div class="ps-val" style="color:var(--col-income);">+${fmtNum(netPay)}원</div>
-      <div class="ps-sub">근로소득 › 정기급여 반영</div>
+      <div class="ps-sub">${(document.getElementById('payCat1') && document.getElementById('payCat1').value) || '근로소득'} › ${(document.getElementById('payCat2') && document.getElementById('payCat2').value) || '정기급여'} 반영</div>
     </div>
   `;
 }
@@ -737,6 +773,7 @@ function resetPayrollEditMode() {
   const todayIso = getTodayISO();
   setPayDateValue(todayIso);
   document.getElementById('payYMInput').value = todayIso.slice(0, 7);
+  refreshPayrollDropdowns({ cat1: '근로소득', cat2: getDefaultPayCat2('근로소득') });
   payDraftEarnings = getDefaultPayrollEarnings();
   payDraftOtherDeds = [];
   ['payDedIncomeTax', 'payDedLocalTax', 'payDedPension', 'payDedHealth', 'payDedLongCare', 'payDedEmployment'].forEach(id => {
@@ -756,8 +793,11 @@ function populatePayrollForm(rec, asEdit = true) {
 
   setPayDateValue(asEdit ? (rec.payDate || getTodayISO()) : getTodayISO());
   document.getElementById('payYMInput').value = asEdit ? (rec.payYM || getTodayISO().slice(0, 7)) : getTodayISO().slice(0, 7);
+  const linkedTx = (state.incomeTransactions || []).find(t => (rec.linkedIncomeTxId && t.id === rec.linkedIncomeTxId) || t.linkedPayrollId === rec.id);
+  const pCat1 = rec.cat1 || (linkedTx && linkedTx.cat1) || '근로소득';
+  const pCat2 = rec.cat2 || (linkedTx && linkedTx.cat2) || getDefaultPayCat2(pCat1);
   syncUserDropdowns({ payUser: rec.user || (state.users[0] && state.users[0].name) || '본인' });
-  refreshPayrollDropdowns({ bank: rec.bank, account: rec.account });
+  refreshPayrollDropdowns({ cat1: pCat1, cat2: pCat2, bank: rec.bank, account: rec.account });
 
   payDraftEarnings = (rec.earnings || []).map(e => ({ name: e.name, amount: Number(e.amount) || 0, taxable: e.taxable !== false }));
   payDraftOtherDeds = (rec.otherDeductions || []).map(o => ({ name: o.name, amount: Number(o.amount) || 0 }));
@@ -1074,11 +1114,16 @@ document.getElementById('payrollEntryForm').addEventListener('submit', e => {
   let existingRec = editingPayrollId ? (state.payrollRecords || []).find(p => p.id === editingPayrollId) : null;
   const linkedIncomeTxId = (existingRec && existingRec.linkedIncomeTxId) || `itx_pay_${Date.now()}`;
 
+  const cat1 = (document.getElementById('payCat1') && document.getElementById('payCat1').value) || '근로소득';
+  const cat2 = (document.getElementById('payCat2') && document.getElementById('payCat2').value) || '정기급여';
+
   const recObj = {
     id: payId,
     payDate,
     payYM,
     user,
+    cat1,
+    cat2,
     bank,
     account,
     earnings: cleanEarnings,
@@ -1110,8 +1155,8 @@ document.getElementById('payrollEntryForm').addEventListener('submit', e => {
     linkedPayrollId: payId,
     date: payDate,
     user,
-    cat1: '근로소득',
-    cat2: '정기급여',
+    cat1,
+    cat2,
     bank,
     account,
     amount: netPay,
@@ -1161,6 +1206,7 @@ function renderPayrollRecentLogs() {
             <span class="tx-badge" style="background:var(--col-purple);">${p.payYM}</span>
             <span style="font-size:11px; color:var(--text-muted); font-weight:700;">지급 ${p.payDate}</span>
             ${isFuture ? '<span class="future-pill">예정</span>' : ''}
+            <span class="cat-mgr-count">${p.cat2 || '정기급여'}</span>
             <strong>세전 ${fmtNum(p.grossPay)}원</strong>
             <span style="font-size:11px; color:var(--text-muted);">(${p.user || '본인'})</span>
           </div>

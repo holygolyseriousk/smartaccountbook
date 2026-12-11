@@ -108,6 +108,17 @@ function renderIncomeSubAnalysis() {
     ytdTotal += getFilteredSectionTotal('income', y, mo);
     ytdVirt += ufActive ? getFilteredVirtualIncomeForMonth(y, mo) : getVirtualIncomeForMonth(y, mo);
   }
+  // Reconcile ytdTotal with exact transaction-backed category YTDs where available
+  let reconciledYtd = 0;
+  (state.categories.income || []).forEach(cat => {
+    let catY = 0;
+    for (let mo = 1; mo <= m; mo++) catY += getFilteredCatValue('income', cat, y, mo);
+    const catTxY = allIncTxs
+      .filter(t => t.cat1 === cat.name && (t.date || '').slice(0, 7).startsWith(yearPrefix) && (t.date || '').slice(0, 7) <= curKey)
+      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    reconciledYtd += (catTxY > 0 ? catTxY : catY);
+  });
+  if (reconciledYtd > 0) ytdTotal = reconciledYtd;
   const ytdCash = Math.max(0, ytdTotal - ytdVirt);
   const avgMonthlyInc = m > 0 ? Math.round(ytdTotal / m) : 0;
 
@@ -171,6 +182,12 @@ function renderIncomeSubAnalysis() {
     });
 
     const subRows = [...subMap.values()].filter(s => s.prev > 0 || s.cur > 0 || s.ytd > 0);
+    const txYtdSum = subRows.reduce((acc, s) => acc + (Number(s.ytd) || 0), 0);
+    // If transactions exist in YTD for this category, prefer exact transaction YTD sum so subcategory & category YTD match
+    if (txYtdSum > 0 && Math.abs(cYtd - txYtdSum) > 0) {
+      grandYtd += (txYtdSum - cYtd);
+      cYtd = txYtdSum;
+    }
     const subRowsHtml = subRows.length
       ? subRows.map(s => `
           <div class="inc-sub-row">
