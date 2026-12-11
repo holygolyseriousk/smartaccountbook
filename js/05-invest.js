@@ -63,6 +63,23 @@ function calcPensionTaxSummary(group) {
   return { totalTaxLimit, totalYtd, savYtd, irpYtd, savRem: Math.max(0, 6000000 - savYtd), totalRem: Math.max(0, totalTaxLimit - totalYtd) };
 }
 
+function pnlToneClass(val) {
+  const n = Number(val) || 0;
+  if (n > 0) return 'pnl-pos';
+  if (n < 0) return 'pnl-neg';
+  return 'pnl-zero';
+}
+
+function formatPnlBadgeHtml(gain, rate, showRate = true) {
+  const g = Number(gain) || 0;
+  const r = Number(rate) || 0;
+  const cls = pnlToneClass(g);
+  const sgn = g > 0 ? '+' : (g < 0 ? '-' : '');
+  const amtTxt = `${sgn}${fmtCompact(Math.abs(g))}원`;
+  if (!showRate) return `<span class="${cls}">${amtTxt}</span>`;
+  return `<span class="${cls}">${amtTxt} (${sgn}${Math.abs(r).toFixed(2)}%)</span>`;
+}
+
 function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
   const curVal = getCatValue(cat, y, m), prevVal = getCatValue(cat, prev.y, prev.m);
   const delta = formatDelta(curVal, prevVal);
@@ -76,7 +93,7 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
     const valSum = actRe.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
     const depSum = actRe.reduce((s, it) => s + (Number(it.deposit) || 0), 0);
     const gain = valSum - buySum, rate = buySum > 0 ? (gain / buySum) * 100 : 0;
-    return { countText: `${actRe.length}건`, profitHtml: `<span class="${profitClass(gain)}">${profitSign(gain)}${fmtCompact(Math.abs(gain))} (${profitSign(rate)}${Math.abs(rate).toFixed(1)}%)</span>`, tags: [`보증금 ${fmtCompact(depSum)}`], taxChip: '', subNote: '' };
+    return { countText: `${actRe.length}건`, profitHtml: formatPnlBadgeHtml(gain, rate, true), tags: [`보증금 ${fmtCompact(depSum)}`], taxChip: '', subNote: '' };
   }
   if (false) {
     const buySum = items.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
@@ -98,7 +115,7 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
   let taxChip = '';
   if (group.type === 'pension') taxChip = `세액공제 잔여 ${fmtCompact(calcPensionTaxSummary(group).totalRem)}`;
   else if (cashSum > 0) tags.unshift(`예수금 ${fmtCompact(cashSum)}`);
-  return { countText: `${items.length}종목`, profitHtml: `<span class="${profitClass(gain)}">${profitSign(gain)}${fmtCompact(Math.abs(gain))} (${profitSign(rate)}${Math.abs(rate).toFixed(1)}%)</span>`, tags: tags.slice(0, 3), taxChip, subNote: '' };
+  return { countText: `${items.length}종목`, profitHtml: formatPnlBadgeHtml(gain, rate, true), tags: tags.slice(0, 3), taxChip, subNote: '' };
 }
 
 function renderInvestAnalysis() {
@@ -427,10 +444,13 @@ function renderAssetDetailModal() {
       const acctCost = acctItems.reduce((s, it) => s + it.qty * it.avgPrice, 0);
       const acctGain = acctStockEval - acctCost;
       const acctRate = acctCost > 0 ? (acctGain / acctCost) * 100 : 0;
+      const acctTone = pnlToneClass(acctGain);
 
       let acctTaxBadge = '';
       if (group.type === 'pension' && mInfo) {
-        if (mInfo.taxLimit > 0) {
+        if (mInfo.includeTaxCredit === false) {
+          acctTaxBadge = `<span class="acct-tax-pill">세액공제 한도 제외</span>`;
+        } else if (mInfo.taxLimit > 0) {
           const rem = Math.max(0, mInfo.taxLimit - mInfo.ytdDeposit);
           acctTaxBadge = `<span class="acct-tax-pill ${rem === 0 ? 'done' : ''}">올해 납입 ${fmtNum(mInfo.ytdDeposit)} / 한도 ${fmtNum(mInfo.taxLimit)}원 · <strong>잔여 ${fmtNum(rem)}원</strong></span>`;
         } else if (mInfo.taxType) {
@@ -438,23 +458,28 @@ function renderAssetDetailModal() {
         }
       }
       const cashPill = (activeHashtagFilter === 'ALL' && mInfo) ? `<span class="acct-cash-pill">예수금 ${fmtNum(acctCash)}원</span>` : '';
+      const cntBadge = `<span class="cat-mgr-count">${acctItems.length}종목</span>`;
 
       acctsHtml += `
-        <div class="group-acct-block">
-          <div class="group-acct-head">
-            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <div class="group-acct-block collapsed">
+          <div class="group-acct-head" title="클릭하여 종목 펼치기/접기">
+            <div class="acct-head-left">
+              <span class="acct-caret">▼</span>
               <span>계좌: ${acctName}</span>
+              ${cntBadge}
               ${cashPill}
               ${acctTaxBadge}
             </div>
             <div>
               <span>${fmtNum(acctStockEval + acctCash)}원</span>
-              ${acctItems.length ? `<span class="${profitClass(acctGain)}" style="margin-left:6px;">(${profitSign(acctGain)}${fmtNum(Math.abs(acctGain))}원 · ${profitSign(acctRate)}${Math.abs(acctRate).toFixed(2)}%)</span>` : ''}
+              ${acctItems.length ? `<span class="${acctTone}" style="margin-left:6px;">(${profitSign(acctGain)}${fmtNum(Math.abs(acctGain))}원 · ${profitSign(acctRate)}${Math.abs(acctRate).toFixed(2)}%)</span>` : ''}
             </div>
           </div>
-          ${acctItems.length ? `
-            <div class="detail-table-wrap"><table class="detail-table"><thead><tr><th>종목명 / 티커 · 테마</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(acctItems)}</tbody></table></div>
-          ` : `<div style="padding:8px 12px; font-size:11.5px; color:var(--text-muted);">보유 종목 없음 (예수금 ${fmtNum(acctCash)}원)</div>`}
+          <div class="group-acct-body">
+            ${acctItems.length ? `
+              <div class="detail-table-wrap"><table class="detail-table"><thead><tr><th>종목명 / 티커 · 테마</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(acctItems)}</tbody></table></div>
+            ` : `<div style="padding:8px 12px; font-size:11.5px; color:var(--text-muted);">보유 종목 없음 (예수금 ${fmtNum(acctCash)}원)</div>`}
+          </div>
         </div>
       `;
     });
@@ -463,9 +488,9 @@ function renderAssetDetailModal() {
       <div class="group-inst-card">
         <div class="group-inst-head">
           <span>■ ${instName}</span>
-          <div>
+          <div class="group-inst-actions">
             <span>총 ${fmtNum(instEval)}원</span>
-            ${instItems.length ? `<span class="${profitClass(instGain)}" style="margin-left:6px;">(${profitSign(instGain)}${fmtNum(Math.abs(instGain))}원 · ${profitSign(instRate)}${Math.abs(instRate).toFixed(2)}%)</span>` : ''}
+            ${instItems.length ? `<span class="${pnlToneClass(instGain)}" style="margin-left:4px;">(${profitSign(instGain)}${fmtNum(Math.abs(instGain))}원 · ${profitSign(instRate)}${Math.abs(instRate).toFixed(2)}%)</span>` : ''}
           </div>
         </div>
         ${acctsHtml}
@@ -475,8 +500,12 @@ function renderAssetDetailModal() {
 
   body.innerHTML = `
     <div class="modal-toolbar-row">
-      <span class="sync-status-text">${state.lastPriceSync ? `최근 시세 동기화: ${state.lastPriceSync}` : '티커가 등록된 종목의 현재가를 웹에서 동기화할 수 있습니다.'}</span>
-      <button type="button" class="btn-mini accent" id="modalSyncTickerBtn">↻ 티커 시세 웹 동기화</button>
+      <span class="sync-status-text">${state.lastPriceSync ? `최근 시세 동기화: ${state.lastPriceSync}` : '계좌를 눌러 종목을 펼치거나 접을 수 있습니다.'}</span>
+      <div style="display:flex; gap:5px; flex-wrap:wrap;">
+        <button type="button" class="btn-mini" id="modalExpandAcctsBtn">계좌 전체 펼치기</button>
+        <button type="button" class="btn-mini" id="modalCollapseAcctsBtn">계좌 전체 접기</button>
+        <button type="button" class="btn-mini accent" id="modalSyncTickerBtn">↻ 티커 시세 웹 동기화</button>
+      </div>
     </div>
     ${pensionBannerHtml}
     <div class="hashtag-filter-bar">
@@ -487,12 +516,25 @@ function renderAssetDetailModal() {
     <div class="detail-summary-strip">
       <div class="detail-stat"><div class="detail-stat-label">${activeHashtagFilter === 'ALL' ? '총 평가+예수금' : `${activeHashtagFilter} 평가금액`}</div><div class="detail-stat-val">${fmtNum(sumEval + totalCash)}원</div></div>
       <div class="detail-stat"><div class="detail-stat-label">매입금액 (평잔합계)</div><div class="detail-stat-val">${fmtNum(sumCost)}원</div></div>
-      <div class="detail-stat"><div class="detail-stat-label">평가수익</div><div class="detail-stat-val ${profitClass(sumGain)}">${profitSign(sumGain)}${fmtNum(Math.abs(sumGain))}원</div></div>
-      <div class="detail-stat"><div class="detail-stat-label">수익률</div><div class="detail-stat-val ${profitClass(sumRate)}">${profitSign(sumRate)}${Math.abs(sumRate).toFixed(2)}%</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">평가수익</div><div class="detail-stat-val ${pnlToneClass(sumGain)}">${profitSign(sumGain)}${fmtNum(Math.abs(sumGain))}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">수익률</div><div class="detail-stat-val ${pnlToneClass(sumRate)}">${profitSign(sumRate)}${Math.abs(sumRate).toFixed(2)}%</div></div>
     </div>
     ${groupedHtml}
   `;
 
+  body.querySelectorAll('.group-acct-head').forEach(hdr => {
+    hdr.addEventListener('click', () => {
+      if (hdr.parentElement) hdr.parentElement.classList.toggle('collapsed');
+    });
+  });
+  const expAcctsBtn = document.getElementById('modalExpandAcctsBtn');
+  if (expAcctsBtn) {
+    expAcctsBtn.addEventListener('click', () => body.querySelectorAll('.group-acct-block').forEach(b => b.classList.remove('collapsed')));
+  }
+  const colAcctsBtn = document.getElementById('modalCollapseAcctsBtn');
+  if (colAcctsBtn) {
+    colAcctsBtn.addEventListener('click', () => body.querySelectorAll('.group-acct-block').forEach(b => b.classList.add('collapsed')));
+  }
   document.getElementById('modalSyncTickerBtn').addEventListener('click', () => syncAllTickerPrices(group.catId));
   bindHashtagButtons(body);
 }
@@ -501,7 +543,7 @@ function buildHoldingsRowsHtml(rows) {
   return rows.map(it => {
     const cost = it.qty * it.avgPrice, ev = it.qty * it.curPrice;
     const gain = ev - cost, rate = cost > 0 ? (gain / cost) * 100 : 0;
-    const cls = profitClass(gain);
+    const cls = pnlToneClass(gain);
     return `
       <tr>
         <td><div class="td-main">${it.name}</div><div class="td-sub">${it.ticker ? `<span class="ticker-badge">${it.ticker}</span>` : ''}${(it.tags || []).map(t => `<span class="inline-htag">${t}</span>`).join('')}</div></td>
@@ -509,8 +551,8 @@ function buildHoldingsRowsHtml(rows) {
         <td>${fmtNum(it.avgPrice)}원</td>
         <td>${fmtNum(it.curPrice)}원</td>
         <td class="td-main">${fmtNum(ev)}원</td>
-        <td class="${cls}" style="font-weight:800;">${profitSign(gain)}${fmtNum(Math.abs(gain))}원</td>
-        <td class="${cls}" style="font-weight:800;">${profitSign(rate)}${Math.abs(rate).toFixed(2)}%</td>
+        <td class="${cls}">${profitSign(gain)}${fmtNum(Math.abs(gain))}원</td>
+        <td class="${cls}">${profitSign(rate)}${Math.abs(rate).toFixed(2)}%</td>
       </tr>
     `;
   }).join('');

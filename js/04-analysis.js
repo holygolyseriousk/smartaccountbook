@@ -115,10 +115,24 @@ function renderIncomeSubAnalysis() {
   const curKey = ymKey(y, m);
   const yearPrefix = `${y}-`;
 
-  // Pre-aggregate income transactions (cash + virtual) by cat1 -> cat2
+  // Pre-aggregate income transactions (cash + virtual + securities dividends) by cat1 -> cat2
+  const secDivIncTxs = (state.secTransactions || [])
+    .filter(tx => tx.txType === 'dividend' && (Number(tx.amount) || 0) > 0 && tx.date)
+    .map(tx => ({
+      id: `sdiv_${tx.id}`,
+      date: tx.date,
+      user: tx.user || primaryUser,
+      cat1: '금융소득',
+      cat2: '배당금',
+      amount: Number(tx.amount) || 0,
+      isVirtual: false,
+      isSecDiv: true
+    }));
+
   const allIncTxs = [
     ...(state.incomeTransactions || []).map(t => ({ ...t, isVirtual: false })),
-    ...(state.virtualIncomeTransactions || []).map(t => ({ ...t, isVirtual: true }))
+    ...(state.virtualIncomeTransactions || []).map(t => ({ ...t, isVirtual: true })),
+    ...secDivIncTxs
   ].filter(t => isUserSelected(t.user || primaryUser));
 
   const incCats = state.categories.income || [];

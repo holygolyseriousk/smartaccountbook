@@ -191,6 +191,62 @@ function recomputeSecuritiesFromLedger() {
   });
 }
 
+/* ================= SECURITIES DIVIDEND -> 금융소득 SYNC ENGINE (v36.7) =================
+   Aggregates dividend transactions from secTransactions by YYYY-MM (and user)
+   and reflects them in '금융소득' (inc_2) without mutating manual/cash incomeTransactions.
+*/
+function getSecuritiesDividendMapByYM(filterUserFn = null) {
+  const map = {};
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  (state.secTransactions || []).forEach(tx => {
+    if (tx.txType !== 'dividend') return;
+    if (typeof filterUserFn === 'function' && !filterUserFn(tx.user || primaryUser)) return;
+    const ym = (tx.date || '').slice(0, 7);
+    if (!ym) return;
+    const amt = Number(tx.amount) || 0;
+    if (amt <= 0) return;
+    map[ym] = (map[ym] || 0) + amt;
+  });
+  return map;
+}
+
+function getSecuritiesDividendForMonth(y, m, filterUserFn = null) {
+  const key = ymKey(y, m);
+  const map = getSecuritiesDividendMapByYM(filterUserFn);
+  return map[key] || 0;
+}
+
+function recomputeSecuritiesDividendIncome() {
+  const finIncCat = (state.categories.income || []).find(c => c.id === 'inc_2' || c.name === '금융소득');
+  if (!finIncCat) return;
+
+  if (!finIncCat.baseHistory) {
+    finIncCat.baseHistory = JSON.parse(JSON.stringify(finIncCat.history || {}));
+  }
+
+  const divByYM = getSecuritiesDividendMapByYM(null);
+  const allKeys = new Set([
+    ...Object.keys(finIncCat.baseHistory || {}),
+    ...Object.keys(divByYM),
+    ymKey(state.currentYear, state.currentMonth)
+  ]);
+
+  const nextHistory = {};
+  allKeys.forEach(k => {
+    const [ky, km] = k.split('-').map(Number);
+    const baseVal = getMapValue(finIncCat.baseHistory, ky, km);
+    const divVal = Number(divByYM[k]) || 0;
+    nextHistory[k] = baseVal + divVal;
+  });
+  finIncCat.history = nextHistory;
+
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const curDiv = Number(divByYM[curKey]) || 0;
+  if (curDiv > 0) {
+    finIncCat.reason = `증권·연금 계좌 배당입금(+${fmtNum(curDiv)}원)이 금융소득에 자동 합산되었습니다.`;
+  }
+}
+
 /* ================= CARD INSTALLMENT DEBT AUTO-ENGINE (v18) =================
    Computes remaining unpaid installment principal for each month from expenseTransactions
    where installment > 1, and syncs directly to Dashboard Debt '카드할부' (dbt_3).
@@ -335,6 +391,7 @@ function getVirtualIncomeForMonth(y, m) {
 
 function recomputeAllDerivedLedgers() {
   recomputeSecuritiesFromLedger();
+  recomputeSecuritiesDividendIncome();
   recomputeCardInstallmentDebt();
   recomputeVirtualRentIncome();
 }

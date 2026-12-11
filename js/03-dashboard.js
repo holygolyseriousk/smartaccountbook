@@ -119,7 +119,15 @@ function getFilteredCatValue(secKey, cat, y, m) {
       if (!isUserSelected(tx.user || primaryUser)) return sum;
       return sum + (Number(tx.amount) || 0);
     }, 0);
-    return cashSum + virtSum;
+    const divSum = (cat.id === 'inc_2' || cat.name === '금융소득')
+      ? (state.secTransactions || []).reduce((sum, tx) => {
+          if (tx.txType !== 'dividend') return sum;
+          if (!(tx.date || '').startsWith(key)) return sum;
+          if (!isUserSelected(tx.user || primaryUser)) return sum;
+          return sum + (Number(tx.amount) || 0);
+        }, 0)
+      : 0;
+    return cashSum + virtSum + divSum;
   }
 
   if (secKey === 'asset') {
