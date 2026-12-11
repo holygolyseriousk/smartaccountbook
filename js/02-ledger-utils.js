@@ -234,7 +234,7 @@ function recomputeSecuritiesDividendIncome() {
   const nextHistory = {};
   allKeys.forEach(k => {
     const [ky, km] = k.split('-').map(Number);
-    const baseVal = getMapValue(finIncCat.baseHistory, ky, km);
+    const baseVal = getMapValue(finIncCat.baseHistory, ky, km, false);
     const divVal = Number(divByYM[k]) || 0;
     nextHistory[k] = baseVal + divVal;
   });
@@ -368,7 +368,7 @@ function recomputeVirtualRentIncome() {
     const nextHistory = {};
     allKeys.forEach(k => {
       const [ky, km] = k.split('-').map(Number);
-      const baseVal = getMapValue(rentCat.baseHistory, ky, km);
+      const baseVal = getMapValue(rentCat.baseHistory, ky, km, false);
       const vVal = monthlyVirtualMap[k] || 0;
       nextHistory[k] = baseVal + vVal;
     });
@@ -484,9 +484,10 @@ function getLastNMonths(y, m, count) {
   return arr;
 }
 
-function getMapValue(map, y, m) {
+function getMapValue(map, y, m, carryForward = true) {
   const key = ymKey(y, m);
-  if (map && map[key] !== undefined) return map[key];
+  if (map && map[key] !== undefined) return Number(map[key]) || 0;
+  if (!carryForward) return 0;
   const keys = Object.keys(map || {}).sort();
   if (!keys.length) return 0;
   let fallback = 0;
@@ -494,13 +495,31 @@ function getMapValue(map, y, m) {
   for (const k of keys) {
     if (k <= key) { fallback = map[k]; found = true; }
   }
-  return found ? fallback : 0;
+  return found ? (Number(fallback) || 0) : 0;
 }
 
-function getHistoryValue(obj, y, m) { return getMapValue(obj.history, y, m); }
-function getPerfValue(prod, y, m) { return prod.perfHistory ? getMapValue(prod.perfHistory, y, m) : getHistoryValue(prod, y, m); }
-function getCatValue(cat, y, m) { return getHistoryValue(cat, y, m); }
-function getSectionTotal(secKey, y, m) { return (state.categories[secKey] || []).reduce((sum, c) => sum + getCatValue(c, y, m), 0); }
+function isFlowCategoryKey(keyOrName) {
+  return keyOrName === 'income' || keyOrName === 'expense'
+    || keyOrName === '소득현황' || keyOrName === '소비현황'
+    || String(keyOrName || '').startsWith('inc_') || String(keyOrName || '').startsWith('exp_');
+}
+
+function getHistoryValue(obj, y, m) {
+  const carry = !(obj && isFlowCategoryKey(obj.id || obj.name));
+  return getMapValue(obj.history, y, m, carry);
+}
+function getPerfValue(prod, y, m) { return prod.perfHistory ? getMapValue(prod.perfHistory, y, m, false) : getHistoryValue(prod, y, m); }
+function getCatValue(cat, y, m) {
+  const carry = !(cat && isFlowCategoryKey(cat.id || cat.name));
+  return getMapValue(cat.history, y, m, carry);
+}
+function getSectionTotal(secKey, y, m) {
+  const carry = !isFlowCategoryKey(secKey);
+  return (state.categories[secKey] || []).reduce((sum, c) => {
+    const cCarry = carry && !(c && isFlowCategoryKey(c.id || c.name));
+    return sum + getMapValue(c.history, y, m, cCarry);
+  }, 0);
+}
 
 function formatDelta(cur, prev) {
   const diff = cur - prev;
