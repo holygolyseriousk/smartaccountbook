@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.9" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.9" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.9" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.9" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.9" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.9" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.11" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.11" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.11" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.11" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.11" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.11" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.9</span>
+      <span class="version-text">v36.11</span>
     </div>
   </header>
 
@@ -382,7 +382,7 @@
             </div>
 
             <form id="payrollEntryForm">
-              <!-- 기본정보: 지급일 / 귀속연월 / 사용자 / 입금계좌 -->
+              <!-- 기본정보: 지급일 / 귀속연월 / 사용자 / 수입카테고리 / 입금계좌 -->
               <div class="exp-top-split">
                 <div class="exp-col-stack">
                   <div class="field">
@@ -400,12 +400,20 @@
                     <label>귀속연월</label>
                     <input type="month" id="payYMInput" style="height:34px; font-size:12.5px; font-weight:700;" />
                   </div>
+
+                  <div class="field">
+                    <label>사용자</label>
+                    <select id="payUserSelect"></select>
+                  </div>
                 </div>
 
                 <div class="exp-col-stack">
                   <div class="field">
-                    <label>사용자</label>
-                    <select id="payUserSelect"></select>
+                    <label>수입 카테고리 (대분류 › 중분류)</label>
+                    <div class="tier2-grid">
+                      <select id="payCat1"></select>
+                      <select id="payCat2"></select>
+                    </div>
                   </div>
 
                   <div class="field">
@@ -1706,17 +1714,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.9"></script>
-  <script src="js/02-ledger-utils.js?v=36.9"></script>
-  <script src="js/03-dashboard.js?v=36.9"></script>
-  <script src="js/04-analysis.js?v=36.9"></script>
-  <script src="js/05-invest.js?v=36.9"></script>
-  <script src="js/06-input-expense.js?v=36.9"></script>
-  <script src="js/07-input-income-payroll.js?v=36.9"></script>
-  <script src="js/08-input-asset-debt.js?v=36.9"></script>
-  <script src="js/09-input-securities.js?v=36.9"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.9"></script>
-  <script src="js/11-settings-user-data.js?v=36.9"></script>
-  <script src="js/12-app-init.js?v=36.9"></script>
+  <script src="js/01-state.js?v=36.11"></script>
+  <script src="js/02-ledger-utils.js?v=36.11"></script>
+  <script src="js/03-dashboard.js?v=36.11"></script>
+  <script src="js/04-analysis.js?v=36.11"></script>
+  <script src="js/05-invest.js?v=36.11"></script>
+  <script src="js/06-input-expense.js?v=36.11"></script>
+  <script src="js/07-input-income-payroll.js?v=36.11"></script>
+  <script src="js/08-input-asset-debt.js?v=36.11"></script>
+  <script src="js/09-input-securities.js?v=36.11"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.11"></script>
+  <script src="js/11-settings-user-data.js?v=36.11"></script>
+  <script src="js/12-app-init.js?v=36.11"></script>
 </body>
 </html>
