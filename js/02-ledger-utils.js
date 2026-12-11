@@ -634,25 +634,223 @@ function enableDragScroll(el) {
   });
 }
 
-/* ================= WEB TICKER PRICE SYNC ================= */
-async function fetchYahooPrice(ticker) {
-  const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=5d`;
-  const endpoints = [
-    `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`
-  ];
-  for (const url of endpoints) {
-    try {
-      const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) continue;
-      const data = await res.json();
-      const meta = data && data.chart && data.chart.result && data.chart.result[0] && data.chart.result[0].meta;
-      if (meta && typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0) {
-        return Math.round(meta.regularMarketPrice);
-      }
-    } catch (e) {}
+/* ================= WEB TICKER PRICE SYNC & MULTI-SOURCE LOOKUP (v36.3) ================= */
+function raceFirstSuccess(promises) {
+  return new Promise((resolve, reject) => {
+    let remaining = promises.length;
+    if (!remaining) { reject(new Error('empty')); return; }
+    let settled = false;
+    promises.forEach(p => {
+      Promise.resolve(p).then(
+        val => {
+          if (!settled) { settled = true; resolve(val); }
+        },
+        () => {
+          remaining--;
+          if (remaining === 0 && !settled) reject(new Error('all failed'));
+        }
+      );
+    });
+  });
+}
+
+async function fetchJsonWithTimeout(url, timeoutMs = 5500, unwrapAllOrigins = false) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (unwrapAllOrigins) {
+      if (!data || typeof data.contents !== 'string') throw new Error('empty contents');
+      return JSON.parse(data.contents);
+    }
+    return data;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  return null;
+}
+
+async function fetchJsonViaProxies(targetUrl, timeoutMs = 5500) {
+  const enc = encodeURIComponent(targetUrl);
+  const attempts = [
+    fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${enc}`, timeoutMs, true),
+    fetchJsonWithTimeout(`https://api.codetabs.com/v1/proxy?quest=${enc}`, timeoutMs, false),
+    fetchJsonWithTimeout(`https://corsproxy.io/?url=${enc}`, timeoutMs, false),
+    fetchJsonWithTimeout(`https://api.allorigins.win/raw?url=${enc}`, timeoutMs, false)
+  ];
+  try {
+    return await raceFirstSuccess(attempts);
+  } catch (e) {
+    return null;
+  }
+}
+
+function parseKrxCode(rawTicker) {
+  const s = String(rawTicker || '').trim().toUpperCase().replace(/^A(?=[0-9][0-9A-Z]{5}$)/, '');
+  const m = s.match(/^([0-9][0-9A-Z]{5})(?:\.(KS|KQ))?$/);
+  if (!m) return null;
+  return { code: m[1], suffix: m[2] || '' };
+}
+
+async function fetchNaverBasicByCode(krxCode) {
+  const url = `https://m.stock.naver.com/api/stock/${encodeURIComponent(krxCode)}/basic`;
+  const data = await fetchJsonViaProxies(url, 5500);
+  if (!data || !data.stockName) return null;
+  const marketStr = String((data.stockExchangeType && (data.stockExchangeType.name || data.stockExchangeType.code)) || data.stockExchangeName || '').toUpperCase();
+  const suffix = marketStr.includes('KOSDAQ') || marketStr.includes('KQ') ? 'KQ' : 'KS';
+  const rawPrice = String(data.closePrice || data.nowPrice || '').replace(/[^0-9.]/g, '');
+  const price = rawPrice ? Math.round(Number(rawPrice)) : null;
+  return {
+    ticker: `${krxCode}.${suffix}`,
+    name: String(data.stockName).trim(),
+    price: (price && price > 0) ? price : null,
+    currency: 'KRW',
+    source: 'naver'
+  };
+}
+
+async function fetchNaverAutocomplete(query) {
+  const url = `https://ac.stock.naver.com/ac?q=${encodeURIComponent(query)}&target=stock,etf`;
+  const data = await fetchJsonViaProxies(url, 5500);
+  const items = data && Array.isArray(data.items) ? data.items : [];
+  if (!items.length) return null;
+  const qUp = String(query || '').trim().toUpperCase();
+  const pick = items.find(it => String(it.code || '').toUpperCase() === qUp)
+    || items.find(it => String(it.reutersCode || '').toUpperCase() === qUp)
+    || items[0];
+  if (!pick || !pick.name) return null;
+
+  let ticker = String(pick.code || '').trim().toUpperCase();
+  const nation = String(pick.nationCode || '').toUpperCase();
+  const typeCode = String(pick.typeCode || '').toUpperCase();
+  if (nation === 'KOR' || /^[0-9][0-9A-Z]{5}$/.test(ticker)) {
+    const suffix = typeCode.includes('KOSDAQ') ? 'KQ' : 'KS';
+    ticker = `${ticker}.${suffix}`;
+  } else if (pick.reutersCode) {
+    ticker = String(pick.reutersCode).split('.')[0].toUpperCase();
+  }
+  return {
+    ticker,
+    name: String(pick.name).trim(),
+    price: null,
+    currency: nation === 'KOR' ? 'KRW' : 'USD',
+    source: 'naver-ac'
+  };
+}
+
+async function fetchYahooChartInfo(symbol) {
+  const urls = [
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`,
+    `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`
+  ];
+  const tasks = urls.map(u => fetchJsonViaProxies(u, 5500).then(data => {
+    const meta = data && data.chart && data.chart.result && data.chart.result[0] && data.chart.result[0].meta;
+    if (!meta) throw new Error('no meta');
+    const price = (typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0)
+      ? meta.regularMarketPrice
+      : null;
+    const name = meta.longName || meta.shortName || '';
+    if (!name && price === null) throw new Error('empty meta');
+    const isKrw = String(meta.currency || '').toUpperCase() === 'KRW';
+    return {
+      ticker: String(meta.symbol || symbol).toUpperCase(),
+      name: String(name).trim(),
+      price: price !== null ? (isKrw ? Math.round(price) : Number(price.toFixed(2))) : null,
+      currency: String(meta.currency || (isKrw ? 'KRW' : 'USD')).toUpperCase(),
+      source: 'yahoo'
+    };
+  }));
+  try {
+    return await raceFirstSuccess(tasks);
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchYahooSearchInfo(query) {
+  const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=5&newsCount=0`;
+  const data = await fetchJsonViaProxies(url, 5500);
+  const quotes = data && Array.isArray(data.quotes) ? data.quotes : [];
+  const pick = quotes.find(q => q.symbol && (q.longname || q.shortname));
+  if (!pick) return null;
+  return {
+    ticker: String(pick.symbol).toUpperCase(),
+    name: String(pick.longname || pick.shortname).trim(),
+    price: null,
+    currency: pick.symbol.endsWith('.KS') || pick.symbol.endsWith('.KQ') ? 'KRW' : 'USD',
+    source: 'yahoo-search'
+  };
+}
+
+async function lookupStockQuote(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return null;
+  const krx = parseKrxCode(trimmed);
+
+  // Case 1: Korean KRX 6-char code (e.g., 005930, 005930.KS, 247540.KQ, 446720, 0008S0)
+  if (krx) {
+    // Naver Mobile API first (accurate Korean official name + KOSPI/KOSDAQ auto-detect + KRW price)
+    const naverRes = await fetchNaverBasicByCode(krx.code);
+    if (naverRes && naverRes.name) return naverRes;
+
+    // Parallel fallback: Naver Autocomplete + Yahoo (.KS / .KQ)
+    const candidates = krx.suffix ? [`${krx.code}.${krx.suffix}`] : [`${krx.code}.KS`, `${krx.code}.KQ`];
+    const tasks = [
+      fetchNaverAutocomplete(krx.code).then(r => { if (!r) throw new Error('none'); return r; }),
+      ...candidates.map(sym => fetchYahooChartInfo(sym).then(r => { if (!r || !r.name) throw new Error('none'); return r; }))
+    ];
+    try {
+      return await raceFirstSuccess(tasks);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Case 2: Korean text query (e.g., "삼성전자", "SOL 미국배당") -> Naver Autocomplete -> enrich price
+  if (/[가-힣]/.test(trimmed)) {
+    const ac = await fetchNaverAutocomplete(trimmed);
+    if (ac) {
+      const acKrx = parseKrxCode(ac.ticker);
+      if (acKrx) {
+        const detailed = await fetchNaverBasicByCode(acKrx.code);
+        if (detailed) return detailed;
+      }
+      return ac;
+    }
+    return null;
+  }
+
+  // Case 3: US / Global ticker (e.g., SCHD, QQQ, AAPL, BRK-B)
+  const sym = trimmed.toUpperCase();
+  const tasks = [
+    fetchYahooChartInfo(sym).then(r => { if (!r || !r.name) throw new Error('none'); return r; }),
+    fetchNaverAutocomplete(sym).then(r => { if (!r) throw new Error('none'); return r; }),
+    fetchYahooSearchInfo(sym).then(r => { if (!r) throw new Error('none'); return r; })
+  ];
+  try {
+    return await raceFirstSuccess(tasks);
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchYahooPrice(ticker) {
+  const krx = parseKrxCode(ticker);
+  if (krx) {
+    const candidates = krx.suffix ? [`${krx.code}.${krx.suffix}`] : [`${krx.code}.KS`, `${krx.code}.KQ`];
+    const tasks = [
+      fetchNaverBasicByCode(krx.code).then(r => { if (!r || !(r.price > 0)) throw new Error('no price'); return Math.round(r.price); }),
+      ...candidates.map(sym => fetchYahooChartInfo(sym).then(r => { if (!r || !(r.price > 0)) throw new Error('no price'); return Math.round(r.price); }))
+    ];
+    try {
+      return await raceFirstSuccess(tasks);
+    } catch (e) {
+      return null;
+    }
+  }
+  const info = await fetchYahooChartInfo(String(ticker || '').trim().toUpperCase());
+  return (info && info.price > 0) ? Math.round(info.price) : null;
 }
 
 async function syncAllTickerPrices(targetCatId = null) {

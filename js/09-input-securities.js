@@ -235,7 +235,7 @@ function syncSecStockSelectionUI(clearTickerOnNew = true) {
   if (isNew) {
     tickerInput.readOnly = false;
     if (clearTickerOnNew) tickerInput.value = '';
-    tickerInput.placeholder = '예: 005930.KS 또는 SCHD';
+    tickerInput.placeholder = '예: 005930, SCHD 또는 종목명';
   } else {
     tickerInput.readOnly = true;
     const opt = stockSel.options[stockSel.selectedIndex];
@@ -246,41 +246,89 @@ function syncSecStockSelectionUI(clearTickerOnNew = true) {
 }
 
 async function lookupTickerName() {
-  const raw = document.getElementById('secTickerInput').value.trim().toUpperCase();
-  if (!raw) { showToast('티커를 먼저 입력하세요.'); return; }
+  const tickerEl = document.getElementById('secTickerInput');
+  const nameEl = document.getElementById('secNewStockName');
+  const priceEl = document.getElementById('secPriceInput');
+  const lookupBtn = document.getElementById('secTickerLookupBtn');
 
-  // 1) Instant lookup from built-in dictionary (also try .KS suffix for 6-digit Korean code)
-  const normalized = /^\d{6}$/.test(raw) ? `${raw}.KS` : raw;
-  if (KNOWN_TICKERS[normalized]) {
-    document.getElementById('secTickerInput').value = normalized;
-    document.getElementById('secNewStockName').value = KNOWN_TICKERS[normalized];
-    showToast(`종목명 자동입력: ${KNOWN_TICKERS[normalized]}`);
-    return;
+  const rawOrig = tickerEl.value.trim();
+  const raw = rawOrig.toUpperCase();
+  if (!rawOrig) { showToast('티커 또는 종목명을 먼저 입력하세요.'); return; }
+
+  const applyResult = (ticker, name, price = null, currency = 'KRW') => {
+    tickerEl.value = ticker;
+    nameEl.value = name;
+    const accInfo = getSelectedInvestAccount();
+    const isForeign = !!(accInfo && accInfo.isForeign);
+    let priceMsg = '';
+    if (price && price > 0) {
+      if (!parseNum(priceEl.value)) {
+        setCommaVal(priceEl, price, isForeign);
+      }
+      priceMsg = currency === 'KRW' ? ` · 현재가 ${fmtNum(price)}원` : ` · $${price}`;
+    }
+    autoCalcSecFeeAndTax();
+    updateSecPreview();
+    showToast(`조회 성공: ${name} (${ticker})${priceMsg}`);
+  };
+
+  // 1) Instant lookup from built-in dictionary (.KS / .KQ / US ticker / Korean name)
+  const krx = parseKrxCode(raw);
+  const directCandidates = krx
+    ? (krx.suffix ? [`${krx.code}.${krx.suffix}`] : [`${krx.code}.KS`, `${krx.code}.KQ`])
+    : [raw];
+
+  for (const cand of directCandidates) {
+    if (KNOWN_TICKERS[cand]) {
+      applyResult(cand, KNOWN_TICKERS[cand]);
+      // Background price fetch if price input is empty
+      if (!parseNum(priceEl.value)) {
+        fetchYahooPrice(cand).then(p => {
+          if (p && p > 0 && tickerEl.value === cand && !parseNum(priceEl.value)) {
+            const accInfo = getSelectedInvestAccount();
+            setCommaVal(priceEl, p, !!(accInfo && accInfo.isForeign));
+            autoCalcSecFeeAndTax();
+            updateSecPreview();
+          }
+        }).catch(() => {});
+      }
+      return;
+    }
   }
 
-  // 2) Fallback: Yahoo Finance API via CORS proxy
-  showToast(`${normalized} 종목명 조회 중...`);
-  const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(normalized)}?interval=1d&range=5d`;
-  const endpoints = [
-    `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`
-  ];
-  for (const url of endpoints) {
-    try {
-      const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) continue;
-      const data = await res.json();
-      const meta = data && data.chart && data.chart.result && data.chart.result[0] && data.chart.result[0].meta;
-      const foundName = meta && (meta.longName || meta.shortName);
-      if (foundName) {
-        document.getElementById('secTickerInput').value = normalized;
-        document.getElementById('secNewStockName').value = foundName;
-        showToast(`종목명 조회 성공: ${foundName}`);
+  // Korean name match in built-in dictionary (exact first, then partial)
+  if (/[가-힣]/.test(rawOrig)) {
+    const cleanQ = rawOrig.replace(/\s+/g, '').toLowerCase();
+    const entries = Object.entries(KNOWN_TICKERS);
+    const exactMatch = entries.find(([, nm]) => nm.replace(/\s+/g, '').toLowerCase() === cleanQ);
+    if (exactMatch) {
+      applyResult(exactMatch[0], exactMatch[1]);
+      return;
+    }
+  }
+
+  // 2) Live multi-source lookup (Naver Stock API + Yahoo Finance via parallel CORS proxies)
+  if (lookupBtn) { lookupBtn.disabled = true; lookupBtn.textContent = '조회중...'; }
+  showToast(`'${rawOrig}' 종목 조회 중...`);
+  try {
+    const res = await lookupStockQuote(rawOrig);
+    if (res && res.name) {
+      applyResult(res.ticker, res.name, res.price, res.currency);
+      return;
+    }
+    // Partial match fallback from built-in dictionary if network fails
+    if (/[가-힣]/.test(rawOrig)) {
+      const cleanQ = rawOrig.replace(/\s+/g, '').toLowerCase();
+      const partial = Object.entries(KNOWN_TICKERS).find(([, nm]) => nm.replace(/\s+/g, '').toLowerCase().includes(cleanQ));
+      if (partial) {
+        applyResult(partial[0], partial[1]);
         return;
       }
-    } catch (e) {}
+    }
+    showToast('자동 조회에 실패했습니다. 종목명을 직접 입력해 주세요.');
+  } finally {
+    if (lookupBtn) { lookupBtn.disabled = false; lookupBtn.textContent = '조회'; }
   }
-  showToast('자동 조회에 실패했습니다. 종목명을 직접 입력해 주세요.');
 }
 
 function updateSecPreview() {
