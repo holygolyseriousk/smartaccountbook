@@ -54,6 +54,7 @@ function calcPensionTaxSummary(group) {
   const metaMap = (group && group.accountMeta) || {};
   let totalTaxLimit = 9000000, totalYtd = 0, savYtd = 0, irpYtd = 0;
   Object.entries(metaMap).forEach(([k, info]) => {
+    if (info && info.includeTaxCredit === false) return;
     const ytd = Number(info.ytdDeposit) || 0;
     totalYtd += ytd;
     if (k.includes('연금저축')) savYtd += ytd;

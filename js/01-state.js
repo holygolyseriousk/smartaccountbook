@@ -1123,6 +1123,7 @@ function syncAccountRegistryToApp(targetState = state) {
           hashtags: normalizeHashtags(prod.hashtags),
           groupCatId: isPen ? 'ast_pen' : 'ast_sec',
           isPension: isPen,
+          includeTaxCredit: isPen ? (acc.includeTaxCredit !== false) : false,
           isForeign: !!acc.isForeign,
           currency: acc.isForeign ? 'USD' : 'KRW',
           feeRate: Number(acc.feeRate) || 0,

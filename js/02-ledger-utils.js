@@ -25,6 +25,7 @@ function recomputeSecuritiesFromLedger() {
     const meta = {
       cash: Number(acc.baseCash) || 0,
       isPension: !!acc.isPension,
+      includeTaxCredit: acc.isPension ? (acc.includeTaxCredit !== false) : false,
       taxLimit: Number(acc.taxLimit) || 0,
       ytdDeposit: Number(acc.baseYtdDeposit) || 0,
       taxType: acc.taxType || ''

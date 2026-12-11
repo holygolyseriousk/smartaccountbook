@@ -419,6 +419,7 @@ let acctModalEditingId = null;  // currently editing item id
 let acctIsCardCoToggle = false;
 let acctIsSecToggle = false;
 let acctIsForeignToggle = false;
+let acctIncludeTaxCreditToggle = true;
 let acctSvcSelectedExpCats = new Set(); // selected expense category names for card discount service
 let acctSvcTargetLimits = {};          // { [expCatName]: perTxLimitInKRW }
 let acctSvcTargetDailyCounts = {};     // { [expCatName]: dailyCountLimit (0=여러번, 1=일1회...) }
@@ -830,6 +831,25 @@ function setAcctForeignToggleUI(isOn) {
   setColorToggleBtn(fxBtn, acctIsForeignToggle, '해외계좌 (USD) 적용', '해외계좌 (USD)');
 }
 
+function isPensionLikeContext(prod, prodCls) {
+  if (prodCls && prodCls.isPension) return true;
+  if (!prod) return false;
+  const tags = normalizeHashtags(prod.hashtags).join(' ');
+  const pName = String(prod.name || '');
+  return tags.includes('연금') || tags.includes('IRP') || pName.includes('연금') || pName.includes('IRP');
+}
+
+function setAcctTaxCreditToggleUI(isOn, show = true) {
+  acctIncludeTaxCreditToggle = !!isOn;
+  const btn = document.getElementById('acctTaxCreditToggleBtn');
+  const note = document.getElementById('acctTaxCreditNoteBox');
+  if (btn) {
+    btn.style.display = show ? '' : 'none';
+    setColorToggleBtn(btn, acctIncludeTaxCreditToggle, '세액공제 한도 포함', '세액공제 한도 제외');
+  }
+  if (note) note.style.display = show ? '' : 'none';
+}
+
 function renderAcctSvcTargetLimitsEditor() {
   const box = document.getElementById('acctSvcTargetLimitsBox');
   if (!box) return;
@@ -1060,8 +1080,10 @@ function resetAcctModalEditState() {
   setAcctSvcCalcModeUI('rate');
   const pCls = (!isCardMode && prod) ? resolveProductClassification(prod.hashtags) : null;
   if (getAcctModalLevel() === 3 && !isCardMode) {
+    const isPenCtx = isPensionLikeContext(prod, pCls);
     const autoSec = !!(pCls && pCls.isSecurities);
     const autoForeign = !!(prod && normalizeHashtags(prod.hashtags).some(t => t.includes('해외')));
+    setAcctTaxCreditToggleUI(true, isPenCtx);
     setAcctSecToggleUI(autoSec);
     setAcctForeignToggleUI(autoSec && autoForeign);
     if (autoSec) {
@@ -1214,6 +1236,7 @@ function renderAccountSettingsModal() {
     nameInput.placeholder = '예: 중개형 ISA, 급여통장, 신용대출 계좌';
     noWrap.style.display = '';
     lv3OptsArea.style.display = '';
+    setAcctTaxCreditToggleUI(acctIncludeTaxCreditToggle, isPensionLikeContext(prod, prodCls));
     document.getElementById('acctTaxLimitWrap').style.display = (prodCls && prodCls.isPension) ? '' : 'none';
     captionEl.textContent = prodCls
       ? `상위 상품 자동분류: [${prodCls.sectionLabel}] ${prodCls.catName}${prodCls.subName ? ` › ${prodCls.subName}` : ''}`
@@ -1368,6 +1391,12 @@ function renderAccountSettingsModal() {
       const secBadges = isSec
         ? `<span class="auto-class-pill ${item.isForeign ? 'pen' : 'sec'}">${item.isForeign ? '해외/USD' : '증권'} · 수수료 ${Number(item.feeRate || 0)}% / 세금 ${Number(item.sellTaxRate || 0)}%</span>`
         : '';
+      const showTaxFlag = isPensionLikeContext(prod, prodCls) || item.includeTaxCredit === false;
+      const taxCreditBadge = showTaxFlag
+        ? (item.includeTaxCredit === false
+          ? `<span class="auto-class-pill missed">세액공제 한도 제외</span>`
+          : `<span class="auto-class-pill asset">세액공제 한도 포함</span>`)
+        : '';
       const limitInfo = Number(item.taxLimit) > 0 ? ` · 세액공제 한도 ${fmtCompact(Number(item.taxLimit))}` : '';
       const noInfo = item.accountNo ? `계좌번호 ${item.accountNo}` : '계좌번호 미입력';
       return `
@@ -1375,6 +1404,7 @@ function renderAccountSettingsModal() {
           <div class="cat-mgr-main">
             <div class="cat-mgr-name-row">
               <span class="cat-mgr-name">${item.name}</span>
+              ${taxCreditBadge}
               ${secBadges}
             </div>
             <div class="cat-mgr-sub">${noInfo}${limitInfo}</div>
@@ -1504,6 +1534,7 @@ function renderAccountSettingsModal() {
         acctCardPerfExclPickerOpen = acctCardPerfExcludedCats.size > 0;
       } else if (level === 3 && !isCardMode) {
         document.getElementById('acctModalNoInput').value = target.accountNo || '';
+        setAcctTaxCreditToggleUI(target.includeTaxCredit !== false, isPensionLikeContext(prod, prodCls) || target.includeTaxCredit === false);
         const isSec = !!target.isSecurities || !!(prodCls && prodCls.isSecurities);
         setAcctSecToggleUI(isSec);
         setAcctForeignToggleUI(!!target.isForeign);
@@ -1593,6 +1624,7 @@ document.getElementById('acctModalNameInput').addEventListener('input', e => {
 });
 document.getElementById('acctIsCardCoToggleBtn').addEventListener('click', () => setAcctCardCoToggleUI(!acctIsCardCoToggle));
 document.getElementById('acctProdTagsInput').addEventListener('input', updateAcctProdTagPreviewAndChips);
+document.getElementById('acctTaxCreditToggleBtn').addEventListener('click', () => setAcctTaxCreditToggleUI(!acctIncludeTaxCreditToggle, true));
 document.getElementById('acctIsSecToggleBtn').addEventListener('click', () => setAcctSecToggleUI(!acctIsSecToggle));
 document.getElementById('acctIsForeignToggleBtn').addEventListener('click', () => setAcctForeignToggleUI(!acctIsForeignToggle));
 document.querySelectorAll('#acctCardBenefitTypeSeg .svc-seg-btn').forEach(btn => {
@@ -1743,12 +1775,16 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
     const sellTaxRate = acctIsSecToggle ? (Number(document.getElementById('acctSellTaxRateInput').value) || 0) : 0;
     const taxLimit = acctIsSecToggle ? (parseNum(document.getElementById('acctTaxLimitInput').value) || 0) : 0;
 
+    const isPenAccount = isPensionLikeContext(prod, resolveProductClassification(prod.hashtags)) || acctIsSecToggle;
+    const incTaxCredit = isPenAccount ? acctIncludeTaxCreditToggle : true;
+
     if (acctModalEditingId) {
       const target = prod.accounts.find(a => a.id === acctModalEditingId);
       if (target) {
         const oldName = target.name;
         target.name = name;
         target.accountNo = accountNo;
+        target.includeTaxCredit = incTaxCredit;
         target.isSecurities = acctIsSecToggle;
         target.isForeign = acctIsSecToggle && acctIsForeignToggle;
         target.feeRate = feeRate;
@@ -1767,6 +1803,7 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         id: `facct_${Date.now()}`,
         name,
         accountNo,
+        includeTaxCredit: incTaxCredit,
         isSecurities: acctIsSecToggle,
         isForeign: acctIsSecToggle && acctIsForeignToggle,
         feeRate,
