@@ -95,33 +95,6 @@ function renderIncomeSubAnalysis() {
   const ufSuffix = ufActive ? ` · ${getSelectedUsersLabel()}` : '';
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
 
-  const totalIncCur = getFilteredSectionTotal('income', y, m);
-  const totalIncPrev = getFilteredSectionTotal('income', prev.y, prev.m);
-  const virtCur = ufActive ? getFilteredVirtualIncomeForMonth(y, m) : getVirtualIncomeForMonth(y, m);
-  const cashCur = Math.max(0, totalIncCur - virtCur);
-  const incDelta = formatDelta(totalIncCur, totalIncPrev);
-
-  // YTD (1월 ~ m월)
-  let ytdTotal = 0;
-  let ytdVirt = 0;
-  for (let mo = 1; mo <= m; mo++) {
-    ytdTotal += getFilteredSectionTotal('income', y, mo);
-    ytdVirt += ufActive ? getFilteredVirtualIncomeForMonth(y, mo) : getVirtualIncomeForMonth(y, mo);
-  }
-  // Reconcile ytdTotal with exact transaction-backed category YTDs where available
-  let reconciledYtd = 0;
-  (state.categories.income || []).forEach(cat => {
-    let catY = 0;
-    for (let mo = 1; mo <= m; mo++) catY += getFilteredCatValue('income', cat, y, mo);
-    const catTxY = allIncTxs
-      .filter(t => t.cat1 === cat.name && (t.date || '').slice(0, 7).startsWith(yearPrefix) && (t.date || '').slice(0, 7) <= curKey)
-      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
-    reconciledYtd += (catTxY > 0 ? catTxY : catY);
-  });
-  if (reconciledYtd > 0) ytdTotal = reconciledYtd;
-  const ytdCash = Math.max(0, ytdTotal - ytdVirt);
-  const avgMonthlyInc = m > 0 ? Math.round(ytdTotal / m) : 0;
-
   const prevKey = ymKey(prev.y, prev.m);
   const curKey = ymKey(y, m);
   const yearPrefix = `${y}-`;
@@ -145,6 +118,32 @@ function renderIncomeSubAnalysis() {
     ...(state.virtualIncomeTransactions || []).map(t => ({ ...t, isVirtual: true })),
     ...secDivIncTxs
   ].filter(t => isUserSelected(t.user || primaryUser));
+
+  const totalIncCur = getFilteredSectionTotal('income', y, m);
+  const totalIncPrev = getFilteredSectionTotal('income', prev.y, prev.m);
+  const virtCur = ufActive ? getFilteredVirtualIncomeForMonth(y, m) : getVirtualIncomeForMonth(y, m);
+  const cashCur = Math.max(0, totalIncCur - virtCur);
+  const incDelta = formatDelta(totalIncCur, totalIncPrev);
+
+  // YTD (1월 ~ m월)
+  let ytdTotal = 0;
+  let ytdVirt = 0;
+  for (let mo = 1; mo <= m; mo++) {
+    ytdTotal += getFilteredSectionTotal('income', y, mo);
+    ytdVirt += ufActive ? getFilteredVirtualIncomeForMonth(y, mo) : getVirtualIncomeForMonth(y, mo);
+  }
+  let reconciledYtd = 0;
+  (state.categories.income || []).forEach(cat => {
+    let catY = 0;
+    for (let mo = 1; mo <= m; mo++) catY += getFilteredCatValue('income', cat, y, mo);
+    const catTxY = allIncTxs
+      .filter(t => t.cat1 === cat.name && (t.date || '').slice(0, 7).startsWith(yearPrefix) && (t.date || '').slice(0, 7) <= curKey)
+      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    reconciledYtd += (catTxY > 0 ? catTxY : catY);
+  });
+  if (reconciledYtd > 0) ytdTotal = reconciledYtd;
+  const ytdCash = Math.max(0, ytdTotal - ytdVirt);
+  const avgMonthlyInc = m > 0 ? Math.round(ytdTotal / m) : 0;
 
   const incCats = state.categories.income || [];
   let grandPrev = 0, grandCur = 0, grandYtd = 0;
@@ -183,7 +182,6 @@ function renderIncomeSubAnalysis() {
 
     const subRows = [...subMap.values()].filter(s => s.prev > 0 || s.cur > 0 || s.ytd > 0);
     const txYtdSum = subRows.reduce((acc, s) => acc + (Number(s.ytd) || 0), 0);
-    // If transactions exist in YTD for this category, prefer exact transaction YTD sum so subcategory & category YTD match
     if (txYtdSum > 0 && Math.abs(cYtd - txYtdSum) > 0) {
       grandYtd += (txYtdSum - cYtd);
       cYtd = txYtdSum;
@@ -203,7 +201,6 @@ function renderIncomeSubAnalysis() {
         `).join('')
       : `<div style="padding:8px 14px 8px 22px; font-size:11.5px; color:var(--text-muted);">세부 입력 내역이 없습니다. (대시보드 기준 합계 반영)</div>`;
 
-    // If 근로소득 & payroll records exist for current month, show pre-tax / deduction / net summary
     let payrollStripHtml = '';
     if (cat.name === '근로소득') {
       const curPayrolls = (state.payrollRecords || []).filter(p => p.payYM === curKey && isUserSelected(p.user || primaryUser));
