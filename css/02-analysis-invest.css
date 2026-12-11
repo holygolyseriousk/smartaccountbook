@@ -267,3 +267,43 @@
   .ticker-badge { font-size: 10px; font-weight: 800; color: var(--text-sub); background: var(--surface-3); border: 1px solid var(--border); padding: 0 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .inline-htag { font-size: 10px; font-weight: 700; color: var(--col-asset); background: var(--surface-2); border: 1px solid var(--border); padding: 0 4px; }
   .acct-badge { font-size: 10px; font-weight: 800; color: var(--text-sub); background: var(--surface-3); padding: 0 4px; }
+
+  /* v36.7 Collapsible Account Blocks in Investment Detail Modal */
+  .group-acct-head {
+    cursor: pointer;
+    user-select: none;
+  }
+  .group-acct-head:hover {
+    background: var(--surface-3);
+  }
+  .acct-head-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .acct-caret {
+    display: inline-block;
+    font-size: 10px;
+    color: var(--text-muted);
+    transition: transform 0.16s ease;
+    width: 12px;
+  }
+  .group-acct-block.collapsed .acct-caret {
+    transform: rotate(-90deg);
+  }
+  .group-acct-body {
+    display: block;
+  }
+  .group-acct-block.collapsed .group-acct-body {
+    display: none;
+  }
+  .group-inst-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pnl-pos { color: #dc2626 !important; font-weight: 800; }
+  .pnl-neg { color: #2563eb !important; font-weight: 800; }
+  .pnl-zero { color: var(--text-muted); font-weight: 700; }
