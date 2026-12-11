@@ -220,23 +220,31 @@ function recomputeSecuritiesDividendIncome() {
   const finIncCat = (state.categories.income || []).find(c => c.id === 'inc_2' || c.name === '금융소득');
   if (!finIncCat) return;
 
-  if (!finIncCat.baseHistory) {
-    finIncCat.baseHistory = JSON.parse(JSON.stringify(finIncCat.history || {}));
-  }
-
   const divByYM = getSecuritiesDividendMapByYM(null);
+  const manualFinByYM = {};
+  (state.incomeTransactions || []).forEach(tx => {
+    if (tx.cat1 !== '금융소득') return;
+    const ym = (tx.date || '').slice(0, 7);
+    if (!ym) return;
+    manualFinByYM[ym] = (manualFinByYM[ym] || 0) + (Number(tx.amount) || 0);
+  });
+
+  // Preserve baseHistory only if it was already explicitly captured; do not copy history blindly
+  const baseMap = (finIncCat.baseHistory && typeof finIncCat.baseHistory === 'object') ? finIncCat.baseHistory : {};
   const allKeys = new Set([
-    ...Object.keys(finIncCat.baseHistory || {}),
+    ...Object.keys(baseMap),
     ...Object.keys(divByYM),
+    ...Object.keys(manualFinByYM),
+    ...Object.keys(finIncCat.history || {}),
     ymKey(state.currentYear, state.currentMonth)
   ]);
 
   const nextHistory = {};
   allKeys.forEach(k => {
-    const [ky, km] = k.split('-').map(Number);
-    const baseVal = getMapValue(finIncCat.baseHistory, ky, km, false);
+    const baseVal = Number(baseMap[k]) || 0;
     const divVal = Number(divByYM[k]) || 0;
-    nextHistory[k] = baseVal + divVal;
+    const manVal = Number(manualFinByYM[k]) || 0;
+    nextHistory[k] = baseVal + divVal + manVal;
   });
   finIncCat.history = nextHistory;
 
@@ -358,19 +366,27 @@ function recomputeVirtualRentIncome() {
     });
   }
 
-  // Sync virtual book income into Dashboard '사업소득' (inc_3) without altering baseHistory cash rent
+  // Sync virtual book income into Dashboard '사업소득' (inc_3) without double-counting incomeTransactions
   const rentCat = (state.categories.income || []).find(c => c.id === 'inc_3' || c.name === '사업소득' || c.name === '임대소득');
   if (rentCat) {
-    if (!rentCat.baseHistory) {
-      rentCat.baseHistory = JSON.parse(JSON.stringify(rentCat.history || {}));
-    }
-    const allKeys = new Set([...Object.keys(rentCat.baseHistory), ...Object.keys(monthlyVirtualMap), ymKey(state.currentYear, state.currentMonth)]);
+    const baseMap = (rentCat.baseHistory && typeof rentCat.baseHistory === 'object') ? rentCat.baseHistory : {};
+    const manualBizByYM = {};
+    (state.incomeTransactions || []).forEach(tx => {
+      if (tx.cat1 !== '사업소득') return;
+      const ym = (tx.date || '').slice(0, 7);
+      if (!ym) return;
+      manualBizByYM[ym] = (manualBizByYM[ym] || 0) + (Number(tx.amount) || 0);
+    });
+    const allKeys = new Set([
+      ...Object.keys(baseMap),
+      ...Object.keys(monthlyVirtualMap),
+      ...Object.keys(manualBizByYM),
+      ...Object.keys(rentCat.history || {}),
+      ymKey(state.currentYear, state.currentMonth)
+    ]);
     const nextHistory = {};
     allKeys.forEach(k => {
-      const [ky, km] = k.split('-').map(Number);
-      const baseVal = getMapValue(rentCat.baseHistory, ky, km, false);
-      const vVal = monthlyVirtualMap[k] || 0;
-      nextHistory[k] = baseVal + vVal;
+      nextHistory[k] = (Number(baseMap[k]) || 0) + (Number(monthlyVirtualMap[k]) || 0) + (Number(manualBizByYM[k]) || 0);
     });
     rentCat.history = nextHistory;
 
@@ -498,26 +514,36 @@ function getMapValue(map, y, m, carryForward = true) {
   return found ? (Number(fallback) || 0) : 0;
 }
 
-function isFlowCategoryKey(keyOrName) {
-  return keyOrName === 'income' || keyOrName === 'expense'
-    || keyOrName === '소득현황' || keyOrName === '소비현황'
-    || String(keyOrName || '').startsWith('inc_') || String(keyOrName || '').startsWith('exp_');
+function isFlowCategoryItem(objOrSec) {
+  if (!objOrSec) return false;
+  if (typeof objOrSec === 'string') {
+    return objOrSec === 'income' || objOrSec === 'expense'
+      || objOrSec === '소득현황' || objOrSec === '소비현황'
+      || objOrSec.startsWith('inc_') || objOrSec.startsWith('exp_');
+  }
+  const id = String(objOrSec.id || '');
+  const nm = String(objOrSec.name || '');
+  return id.startsWith('inc_') || id.startsWith('exp_')
+    || nm === '소득현황' || nm === '소비현황'
+    || ['근로소득', '금융소득', '사업소득', '양도·기타소득', '연금소득', '식비', '주거/통신', '교통/차량', '여가/취미', '쇼핑', '생활/의료', '세금/납부'].includes(nm);
 }
 
 function getHistoryValue(obj, y, m) {
-  const carry = !(obj && isFlowCategoryKey(obj.id || obj.name));
-  return getMapValue(obj.history, y, m, carry);
+  const carry = !isFlowCategoryItem(obj);
+  return getMapValue(obj && obj.history, y, m, carry);
 }
-function getPerfValue(prod, y, m) { return prod.perfHistory ? getMapValue(prod.perfHistory, y, m, false) : getHistoryValue(prod, y, m); }
+function getPerfValue(prod, y, m) {
+  return prod && prod.perfHistory ? getMapValue(prod.perfHistory, y, m, false) : getHistoryValue(prod, y, m);
+}
 function getCatValue(cat, y, m) {
-  const carry = !(cat && isFlowCategoryKey(cat.id || cat.name));
-  return getMapValue(cat.history, y, m, carry);
+  const carry = !isFlowCategoryItem(cat);
+  return getMapValue(cat && cat.history, y, m, carry);
 }
 function getSectionTotal(secKey, y, m) {
-  const carry = !isFlowCategoryKey(secKey);
+  const secCarry = !isFlowCategoryItem(secKey);
   return (state.categories[secKey] || []).reduce((sum, c) => {
-    const cCarry = carry && !(c && isFlowCategoryKey(c.id || c.name));
-    return sum + getMapValue(c.history, y, m, cCarry);
+    const itemCarry = secCarry && !isFlowCategoryItem(c);
+    return sum + getMapValue(c && c.history, y, m, itemCarry);
   }, 0);
 }
 

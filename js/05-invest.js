@@ -387,7 +387,7 @@ function renderAssetDetailModal() {
         <div class="detail-stat"><div class="detail-stat-label">평가수익</div><div class="detail-stat-val ${profitClass(sumGain)}">${profitSign(sumGain)}${fmtNum(Math.abs(sumGain))}원</div></div>
         <div class="detail-stat"><div class="detail-stat-label">수익률</div><div class="detail-stat-val ${profitClass(sumRate)}">${profitSign(sumRate)}${Math.abs(sumRate).toFixed(2)}%</div></div>
       </div>
-      <div class="detail-table-wrap" style="border:1px solid var(--border);"><table class="detail-table"><thead><tr><th>종목명 / 구분</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(filtered)}</tbody></table></div>
+      <div class="detail-table-wrap" style="border:1px solid var(--border);"><table class="detail-table"><thead><tr><th>종목명 / 구분</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(filtered, group)}</tbody></table></div>
     `;
     bindHashtagButtons(body);
     return;
@@ -477,7 +477,7 @@ function renderAssetDetailModal() {
           </div>
           <div class="group-acct-body">
             ${acctItems.length ? `
-              <div class="detail-table-wrap"><table class="detail-table"><thead><tr><th>종목명 / 티커 · 테마</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(acctItems)}</tbody></table></div>
+              <div class="detail-table-wrap"><table class="detail-table"><thead><tr><th>종목명 / 티커 · 테마</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(acctItems, group)}</tbody></table></div>
             ` : `<div style="padding:8px 12px; font-size:11.5px; color:var(--text-muted);">보유 종목 없음 (예수금 ${fmtNum(acctCash)}원)</div>`}
           </div>
         </div>
@@ -539,14 +539,53 @@ function renderAssetDetailModal() {
   bindHashtagButtons(body);
 }
 
-function buildHoldingsRowsHtml(rows) {
+function updateStockHashtagsEverywhere(itemObj, newTagsRaw) {
+  const tags = normalizeHashtags(newTagsRaw);
+  itemObj.tags = tags;
+
+  // Also sync to matching baseItems so recomputeSecuritiesFromLedger preserves them
+  (state.assetDetails || []).forEach(grp => {
+    (grp.baseItems || []).forEach(b => {
+      if (b.institution === itemObj.institution && b.account === itemObj.account && b.name === itemObj.name) {
+        b.tags = tags.slice();
+      }
+    });
+    (grp.items || []).forEach(it => {
+      if (it.institution === itemObj.institution && it.account === itemObj.account && it.name === itemObj.name) {
+        it.tags = tags.slice();
+      }
+    });
+  });
+
+  // Also update matching secTransactions tags if present
+  (state.secTransactions || []).forEach(tx => {
+    if (tx.institution === itemObj.institution && tx.account === itemObj.account && tx.itemName === itemObj.name) {
+      tx.tags = tags.slice();
+    }
+  });
+
+  saveState();
+  renderAssetDetailModal();
+  showToast(tags.length ? `해시태그 적용: ${tags.join(' ')}` : '해시태그가 초기화되었습니다.');
+}
+
+function buildHoldingsRowsHtml(rows, groupObj) {
+  const allGrpItems = (groupObj && groupObj.items) || [];
   return rows.map(it => {
+    const gIdx = allGrpItems.indexOf(it);
     const cost = it.qty * it.avgPrice, ev = it.qty * it.curPrice;
     const gain = ev - cost, rate = cost > 0 ? (gain / cost) * 100 : 0;
     const cls = pnlToneClass(gain);
+    const tagsHtml = (it.tags || []).map(t => `<span class="inline-htag">${t}</span>`).join('');
+    const tagBtnHtml = (groupObj && gIdx >= 0)
+      ? `<button type="button" class="btn-mini" style="padding:1px 6px; font-size:10px;" data-edit-stock-tag="${gIdx}" title="해시태그 추가/수정">${(it.tags && it.tags.length) ? '태그수정' : '+ 태그'}</button>`
+      : '';
     return `
       <tr>
-        <td><div class="td-main">${it.name}</div><div class="td-sub">${it.ticker ? `<span class="ticker-badge">${it.ticker}</span>` : ''}${(it.tags || []).map(t => `<span class="inline-htag">${t}</span>`).join('')}</div></td>
+        <td>
+          <div class="td-main">${it.name}</div>
+          <div class="td-sub">${it.ticker ? `<span class="ticker-badge">${it.ticker}</span>` : ''}${tagsHtml}${tagBtnHtml}</div>
+        </td>
         <td>${fmtNum(it.qty)}</td>
         <td>${fmtNum(it.avgPrice)}원</td>
         <td>${fmtNum(it.curPrice)}원</td>
@@ -556,6 +595,22 @@ function buildHoldingsRowsHtml(rows) {
       </tr>
     `;
   }).join('');
+}
+
+function bindStockTagEditors(container, groupObj) {
+  if (!groupObj || !Array.isArray(groupObj.items)) return;
+  container.querySelectorAll('[data-edit-stock-tag]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.editStockTag);
+      const target = groupObj.items[idx];
+      if (!target) return;
+      const curStr = (target.tags || []).join(' ');
+      const nextRaw = prompt(`'${target.name}' 해시태그 입력 (공백·쉼표 구분, 예: #월배당 #미국배당)`, curStr);
+      if (nextRaw === null) return;
+      updateStockHashtagsEverywhere(target, nextRaw);
+    });
+  });
 }
 
 function bindHashtagButtons(container) {
