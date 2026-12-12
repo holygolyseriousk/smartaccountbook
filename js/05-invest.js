@@ -333,46 +333,75 @@ function renderAssetDetailModal() {
     const totalBuy = activeItems.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
     const totalDep = activeItems.reduce((s, it) => s + (Number(it.deposit) || 0), 0);
     const gain = totalVal - totalBuy, rate = totalBuy > 0 ? (gain / totalBuy) * 100 : 0;
+    const hasDgKey = typeof loadDataGoKrApiKey === 'function' && !!loadDataGoKrApiKey();
+
     body.innerHTML = `
+      <div class="modal-toolbar-row">
+        <span class="sync-status-text">${hasDgKey ? '국토부 실거래가 API 연동됨 · 물건별 [시세·설정]에서 시세 수정 또는 실거래가 조회' : '물건별 [시세·설정]에서 직접 시세 수정 또는 공공데이터 API 키 설정 후 실거래가 조회'}</span>
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <button type="button" class="btn-mini" id="reOpenApiCfgBtn">API 키 설정</button>
+          <button type="button" class="btn-mini accent" id="syncAllRePricesBtn">↻ 실거래가 일괄 동기화</button>
+        </div>
+      </div>
       <div class="detail-summary-strip">
         <div class="detail-stat"><div class="detail-stat-label">총 현재시세</div><div class="detail-stat-val">${fmtNum(totalVal)}원</div></div>
         <div class="detail-stat"><div class="detail-stat-label">총 매입가</div><div class="detail-stat-val">${fmtNum(totalBuy)}원</div></div>
         <div class="detail-stat"><div class="detail-stat-label">평가손익 (수익률)</div><div class="detail-stat-val ${profitClass(gain)}">${profitSign(gain)}${fmtNum(Math.abs(gain))}원 (${profitSign(rate)}${Math.abs(rate).toFixed(1)}%)</div></div>
         <div class="detail-stat"><div class="detail-stat-label">임대보증금 합계</div><div class="detail-stat-val">${fmtNum(totalDep)}원</div></div>
       </div>
+      <div id="inlineReEditorSlot"></div>
       <div class="detail-table-wrap" style="border:1px solid var(--border);">
         <table class="detail-table">
           <thead><tr><th>물건명 / 소재지</th><th>유형</th><th>매입가</th><th>현재시세</th><th>평가손익 (수익률)</th><th>보증금 / 월세</th><th>관리</th></tr></thead>
           <tbody>${items.map((it, rIdx) => {
             const isFutureRe = !!(it.acqDate && it.acqDate.slice(0, 7) > curCutoff);
-            const g = it.currentValue - it.buyPrice, r = it.buyPrice > 0 ? (g / it.buyPrice) * 100 : 0;
-            return `<tr><td><div class="td-main">${it.name}${isFutureRe ? ' <span class="future-pill">예정</span>' : ''}</div><div class="td-sub">${it.location}${it.note ? ` · ${it.note}` : ''}</div></td><td>${it.propType}</td><td>${fmtNum(it.buyPrice)}원</td><td class="td-main">${fmtNum(it.currentValue)}원</td><td class="${profitClass(g)}" style="font-weight:800;">${profitSign(g)}${fmtNum(Math.abs(g))}원 (${profitSign(r)}${Math.abs(r).toFixed(1)}%)</td><td>${fmtNum(it.deposit)}원 / 월 ${fmtNum(it.monthlyRent || 0)}원</td><td><button type="button" class="btn-danger" data-del-re-idx="${rIdx}">삭제</button></td></tr>`;
+            const g = (Number(it.currentValue) || 0) - (Number(it.buyPrice) || 0);
+            const r = (Number(it.buyPrice) || 0) > 0 ? (g / Number(it.buyPrice)) * 100 : 0;
+            const molitMeta = it.lawdCd ? ` · 코드 ${it.lawdCd}${it.areaSqm ? `/${it.areaSqm}㎡` : ''}` : '';
+            const syncTag = it.lastRealPriceDate ? `<div class="td-sub" style="color:var(--col-teal);">실거래 ${it.lastRealPriceDate}</div>` : '';
+            return `<tr>
+              <td><div class="td-main">${it.name}${isFutureRe ? ' <span class="future-pill">예정</span>' : ''}</div><div class="td-sub">${it.location || ''}${molitMeta}${it.note ? ` · ${it.note}` : ''}</div></td>
+              <td>${it.propType || '부동산'}</td>
+              <td>${fmtNum(it.buyPrice)}원</td>
+              <td class="td-main">${fmtNum(it.currentValue)}원${syncTag}</td>
+              <td class="${profitClass(g)}" style="font-weight:800;">${profitSign(g)}${fmtNum(Math.abs(g))}원 (${profitSign(r)}${Math.abs(r).toFixed(1)}%)</td>
+              <td>${fmtNum(it.deposit)}원 / 월 ${fmtNum(it.monthlyRent || 0)}원</td>
+              <td>
+                <div style="display:inline-flex; gap:4px;">
+                  <button type="button" class="btn-copy" data-edit-re-idx="${rIdx}">시세·설정</button>
+                  <button type="button" class="btn-danger" data-del-re-idx="${rIdx}">삭제</button>
+                </div>
+              </td>
+            </tr>`;
           }).join('')}</tbody>
         </table>
       </div>
     `;
+
+    const apiBtn = document.getElementById('reOpenApiCfgBtn');
+    if (apiBtn) apiBtn.addEventListener('click', () => { if (typeof openApiSettingsModal === 'function') openApiSettingsModal(); });
+    const syncAllReBtn = document.getElementById('syncAllRePricesBtn');
+    if (syncAllReBtn) syncAllReBtn.addEventListener('click', () => syncAllRealEstatePrices(group));
+
+    body.querySelectorAll('[data-edit-re-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        openInlineRealEstateEditor(body, group, Number(btn.dataset.editReIdx));
+      });
+    });
+
     body.querySelectorAll('[data-del-re-idx]').forEach(btn => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.delReIdx);
         const targetItem = group.items[idx];
         if (!targetItem) return;
         if (!confirm(`'${targetItem.name}' 부동산 항목을 삭제하시겠습니까?`)) return;
-        const deductVal = Number(targetItem.currentValue) || 0;
         group.items.splice(idx, 1);
 
-        // If linked to an assetTransaction, remove that transaction too
         if (targetItem.sourceAssetTxId) {
           state.assetTransactions = (state.assetTransactions || []).filter(t => t.id !== targetItem.sourceAssetTxId);
         }
 
-        // Deduct from categories.asset ('부동산') history
-        const reCat = (state.categories.asset || []).find(c => c.id === 'ast_re' || c.name === '부동산');
-        if (reCat && reCat.history) {
-          Object.keys(reCat.history).forEach(k => {
-            reCat.history[k] = Math.max(0, (Number(reCat.history[k]) || 0) - deductVal);
-          });
-        }
-
+        syncRealEstateCategoryTotal(group);
         saveState();
         renderAssetDetailModal();
         renderAll();
@@ -1302,5 +1331,246 @@ if (stockModalBackdrop) {
     if (e.target.id === 'stockAnalysisModal') {
       stockModalBackdrop.classList.remove('open');
     }
+  });
+}
+
+
+/* ================= REAL ESTATE PRICE EDITOR & MOLIT SYNC (v36.34) ================= */
+function syncRealEstateCategoryTotal(reGroup) {
+  if (!reGroup) return;
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const activeItems = (reGroup.items || []).filter(it => !it.acqDate || it.acqDate.slice(0, 7) <= curKey);
+  const totalVal = activeItems.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
+  const reCat = (state.categories.asset || []).find(c => c.id === 'ast_re' || c.name === '부동산');
+  if (reCat) {
+    reCat.history = reCat.history || {};
+    reCat.history[curKey] = totalVal;
+  }
+}
+
+async function syncAllRealEstatePrices(reGroup) {
+  if (!reGroup || !Array.isArray(reGroup.items)) return;
+  if (!loadDataGoKrApiKey()) {
+    showToast('먼저 설정 → API 설정에서 공공데이터포털 서비스 키를 등록하세요.');
+    if (typeof openApiSettingsModal === 'function') openApiSettingsModal();
+    return;
+  }
+  const targets = reGroup.items.filter(it => String(it.lawdCd || '').trim().length === 5);
+  if (!targets.length) {
+    showToast('지역코드가 설정된 물건이 없습니다. 각 물건의 [시세·설정]에서 지역코드와 단지명을 먼저 저장하세요.');
+    return;
+  }
+
+  const btn = document.getElementById('syncAllRePricesBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '조회 중...'; }
+  showToast(`국토부 실거래가 동기화 중... (${targets.length}건)`);
+
+  let okCnt = 0;
+  try {
+    await Promise.all(targets.map(async it => {
+      try {
+        const res = await fetchMolitRealEstateTrades({
+          propType: it.propType || '아파트',
+          lawdCd: it.lawdCd,
+          complexName: it.complexName || it.name,
+          areaSqm: Number(it.areaSqm) || 0,
+          months: 6
+        });
+        if (res && res.latestPrice > 0) {
+          it.currentValue = res.latestPrice;
+          const t0 = res.trades[0];
+          it.lastRealPriceDate = `${t0.year}.${pad2(t0.month)}.${pad2(t0.day)}`;
+          okCnt++;
+        }
+      } catch (e) {}
+    }));
+
+    if (okCnt > 0) {
+      syncRealEstateCategoryTotal(reGroup);
+      saveState();
+      renderAssetDetailModal();
+      renderAll();
+      showToast(`실거래가 동기화 완료: ${okCnt}/${targets.length}건 반영`);
+    } else {
+      showToast('최근 6개월 내 일치하는 실거래 내역을 찾지 못했습니다. [시세·설정]에서 단지명·면적을 확인하세요.');
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '↻ 실거래가 일괄 동기화'; }
+  }
+}
+
+function openInlineRealEstateEditor(container, reGroup, itemIdx) {
+  const it = reGroup && Array.isArray(reGroup.items) ? reGroup.items[itemIdx] : null;
+  const slot = container.querySelector('#inlineReEditorSlot');
+  if (!it || !slot) return;
+
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const presets = typeof LAWD_CD_PRESETS !== 'undefined' ? LAWD_CD_PRESETS : [];
+  const curType = /오피스텔/i.test(String(it.propType || it.name || '')) ? '오피스텔' : '아파트';
+  const curLawd = String(it.lawdCd || '');
+  const curComplex = String(it.complexName || it.name || '');
+  const curArea = Number(it.areaSqm) > 0 ? String(it.areaSqm) : '';
+
+  const presetOpts = `<option value="">주요 지역 선택 (또는 우측 직접입력)</option>` +
+    presets.map(p => `<option value="${p.code}" ${curLawd === p.code ? 'selected' : ''}>${p.label} (${p.code})</option>`).join('');
+
+  slot.innerHTML = `
+    <div id="inlineReEditorBox" class="cat-editor-box" style="border-left:4px solid var(--col-teal); margin-bottom:11px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+        <strong style="font-size:13px; color:var(--text);">✎ '${esc(it.name)}' 시세 수정 · 실거래가 조회</strong>
+        <button type="button" class="btn-mini" id="reEditCloseBtn">닫기</button>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:8px; margin-bottom:9px;">
+        <div class="field">
+          <label>현재시세 (원 · 직접 수정 가능)</label>
+          <input type="text" inputmode="numeric" id="reEditCurValInput" value="${fmtNum(Number(it.currentValue) || 0)}" style="text-align:right; font-weight:800; font-variant-numeric:tabular-nums;" />
+        </div>
+        <div class="field">
+          <label>월세 (원 · 선택)</label>
+          <input type="text" inputmode="numeric" id="reEditRentInput" value="${Number(it.monthlyRent) > 0 ? fmtNum(it.monthlyRent) : ''}" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+        </div>
+        <div class="field">
+          <label>부동산 유형</label>
+          <select id="reEditTypeSelect">
+            <option value="아파트" ${curType === '아파트' ? 'selected' : ''}>아파트</option>
+            <option value="오피스텔" ${curType === '오피스텔' ? 'selected' : ''}>오피스텔</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="padding:8px 9px; background:var(--surface); border:1px solid var(--border); border-radius:9px; margin-bottom:9px;">
+        <div style="font-size:11.5px; font-weight:800; color:var(--col-teal); margin-bottom:6px;">■ 국토부 실거래가 자동 조회 조건 (최근 6개월)</div>
+        <div style="display:grid; grid-template-columns:1.3fr 0.7fr; gap:6px; margin-bottom:6px;">
+          <div class="field">
+            <label>지역 빠른 선택</label>
+            <select id="reEditLawdPreset">${presetOpts}</select>
+          </div>
+          <div class="field">
+            <label>법정동코드 (5자리)</label>
+            <input type="text" inputmode="numeric" maxlength="5" id="reEditLawdInput" value="${esc(curLawd)}" placeholder="예: 41135" />
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1.3fr 0.7fr auto; gap:6px; align-items:end;">
+          <div class="field">
+            <label>단지명 / 건물명 (부분 일치)</label>
+            <input type="text" id="reEditComplexInput" value="${esc(curComplex)}" placeholder="예: 판교역효성해링턴" />
+          </div>
+          <div class="field">
+            <label>전용면적 (㎡ · 선택)</label>
+            <input type="text" inputmode="decimal" id="reEditAreaInput" value="${esc(curArea)}" placeholder="예: 84.9" style="text-align:right;" />
+          </div>
+          <button type="button" class="btn-primary" id="reFetchMolitBtn" style="height:34px; padding:0 12px; font-size:12px; background:var(--col-teal); border-color:var(--col-teal); white-space:nowrap;">실거래가 조회</button>
+        </div>
+        <div id="reMolitResultBox" style="margin-top:8px; font-size:11.5px; color:var(--text-muted);"></div>
+      </div>
+
+      <div style="display:flex; justify-content:flex-end; gap:6px;">
+        <button type="button" class="btn-outline" id="reEditCancelBtn" style="padding:7px 12px; font-size:12px;">취소</button>
+        <button type="button" class="btn-primary" id="reEditSaveBtn" style="padding:7px 14px; font-size:12px; background:var(--col-asset); border-color:var(--col-asset);">시세·설정 저장</button>
+      </div>
+    </div>
+  `;
+
+  const curValInp = slot.querySelector('#reEditCurValInput');
+  const rentInp = slot.querySelector('#reEditRentInput');
+  [curValInp, rentInp].forEach(inp => {
+    if (!inp) return;
+    inp.addEventListener('input', () => {
+      const fmt = formatCommaInputStr(inp.value, false);
+      if (inp.value !== fmt) inp.value = fmt;
+    });
+  });
+
+  const lawdPreset = slot.querySelector('#reEditLawdPreset');
+  const lawdInp = slot.querySelector('#reEditLawdInput');
+  if (lawdPreset && lawdInp) {
+    lawdPreset.addEventListener('change', () => {
+      if (lawdPreset.value) lawdInp.value = lawdPreset.value;
+    });
+  }
+
+  let fetchedLatestDate = it.lastRealPriceDate || '';
+
+  const fetchBtn = slot.querySelector('#reFetchMolitBtn');
+  const resBox = slot.querySelector('#reMolitResultBox');
+  if (fetchBtn && resBox) {
+    fetchBtn.addEventListener('click', async () => {
+      const propType = slot.querySelector('#reEditTypeSelect').value;
+      const lawdCd = (lawdInp.value || '').trim();
+      const complexName = (slot.querySelector('#reEditComplexInput').value || '').trim();
+      const areaSqm = parseNum(slot.querySelector('#reEditAreaInput').value) || 0;
+
+      fetchBtn.disabled = true;
+      fetchBtn.textContent = '조회중...';
+      resBox.innerHTML = `<span style="color:var(--col-asset); font-weight:700;">최근 6개월 국토부 실거래가를 조회하는 중...</span>`;
+      try {
+        const res = await fetchMolitRealEstateTrades({ propType, lawdCd, complexName, areaSqm, months: 6 });
+        if (!res.count) {
+          resBox.innerHTML = `<span style="color:var(--col-expense); font-weight:700;">최근 6개월 일치하는 실거래 내역이 없습니다. (지역 전체 ${res.totalInRegion}건 중 단지명·면적 조건 미일치)</span>`;
+          return;
+        }
+        const top5 = res.trades.slice(0, 5);
+        const latestStr = `${top5[0].year}.${pad2(top5[0].month)}.${pad2(top5[0].day)}`;
+        resBox.innerHTML = `
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:6px; padding:6px 8px; background:var(--surface-2); border-radius:7px;">
+            <span>일치 <strong>${res.count}건</strong> · 최근가 <strong style="color:var(--col-teal);">${fmtNum(res.latestPrice)}원</strong> · 평균 <strong>${fmtNum(res.avgPrice)}원</strong></span>
+            <div style="display:flex; gap:4px;">
+              <button type="button" class="btn-mini accent" id="reApplyLatestBtn">최근가 적용</button>
+              <button type="button" class="btn-mini" id="reApplyAvgBtn">평균가 적용</button>
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:3px; font-variant-numeric:tabular-nums;">
+            ${top5.map(t => `<div style="display:flex; justify-content:space-between; gap:8px; padding:3px 6px; background:var(--surface-2); border-radius:5px; font-size:11px;">
+              <span>${t.year}.${pad2(t.month)}.${pad2(t.day)} · <strong>${esc(t.name)}</strong> (${t.area}㎡ · ${t.floor}층)</span>
+              <strong style="color:var(--text);">${fmtNum(t.amountMan * 10000)}원</strong>
+            </div>`).join('')}
+          </div>
+        `;
+        const applyLatestBtn = resBox.querySelector('#reApplyLatestBtn');
+        if (applyLatestBtn) {
+          applyLatestBtn.addEventListener('click', () => {
+            curValInp.value = fmtNum(res.latestPrice);
+            fetchedLatestDate = latestStr;
+            showToast(`최근 실거래가 ${fmtNum(res.latestPrice)}원이 입력되었습니다. [시세·설정 저장]을 눌러 반영하세요.`);
+          });
+        }
+        const applyAvgBtn = resBox.querySelector('#reApplyAvgBtn');
+        if (applyAvgBtn) {
+          applyAvgBtn.addEventListener('click', () => {
+            curValInp.value = fmtNum(res.avgPrice);
+            fetchedLatestDate = `${latestStr}(평균)`;
+            showToast(`평균 실거래가 ${fmtNum(res.avgPrice)}원이 입력되었습니다. [시세·설정 저장]을 눌러 반영하세요.`);
+          });
+        }
+      } catch (err) {
+        resBox.innerHTML = `<span style="color:var(--col-expense); font-weight:700;">조회 실패: ${esc(err.message)}</span>`;
+      } finally {
+        fetchBtn.disabled = false;
+        fetchBtn.textContent = '실거래가 조회';
+      }
+    });
+  }
+
+  const closeEditor = () => { slot.innerHTML = ''; };
+  slot.querySelector('#reEditCloseBtn').addEventListener('click', closeEditor);
+  slot.querySelector('#reEditCancelBtn').addEventListener('click', closeEditor);
+
+  slot.querySelector('#reEditSaveBtn').addEventListener('click', () => {
+    const nextVal = parseNum(curValInp.value);
+    if (!(nextVal >= 0)) { showToast('올바른 현재시세를 입력하세요.'); return; }
+    it.currentValue = nextVal;
+    it.monthlyRent = parseNum(rentInp.value) || 0;
+    it.propType = slot.querySelector('#reEditTypeSelect').value || '부동산';
+    it.lawdCd = (lawdInp.value || '').replace(/[^0-9]/g, '').slice(0, 5);
+    it.complexName = (slot.querySelector('#reEditComplexInput').value || '').trim();
+    it.areaSqm = parseNum(slot.querySelector('#reEditAreaInput').value) || 0;
+    if (fetchedLatestDate) it.lastRealPriceDate = fetchedLatestDate;
+
+    syncRealEstateCategoryTotal(reGroup);
+    saveState();
+    renderAssetDetailModal();
+    renderAll();
+    showToast(`'${it.name}' 시세(${fmtNum(nextVal)}원) 및 설정이 저장되었습니다.`);
   });
 }

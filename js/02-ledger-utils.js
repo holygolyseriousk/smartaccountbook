@@ -1540,3 +1540,211 @@ async function syncAllTickerPrices(targetCatId = null) {
     showToast('네트워크/CORS 제한으로 실시간 시세를 가져오지 못했습니다.');
   }
 }
+
+
+/* ================= REAL ESTATE MOLIT REAL-TRANSACTION PRICE API (v36.34) ================= */
+const LAWD_CD_PRESETS = [
+  { code: '41135', label: '경기 성남시 분당구 (판교)' },
+  { code: '41131', label: '경기 성남시 수정구' },
+  { code: '41133', label: '경기 성남시 중원구' },
+  { code: '11680', label: '서울 강남구' },
+  { code: '11650', label: '서울 서초구' },
+  { code: '11710', label: '서울 송파구' },
+  { code: '11200', label: '서울 성동구' },
+  { code: '11170', label: '서울 용산구' },
+  { code: '11440', label: '서울 마포구' },
+  { code: '11560', label: '서울 영등포구' },
+  { code: '11740', label: '서울 강동구' },
+  { code: '11590', label: '서울 동작구' },
+  { code: '11470', label: '서울 양천구' },
+  { code: '11215', label: '서울 광진구' },
+  { code: '11110', label: '서울 종로구' },
+  { code: '11140', label: '서울 중구' },
+  { code: '11350', label: '서울 노원구' },
+  { code: '11500', label: '서울 강서구' },
+  { code: '41465', label: '경기 용인시 수지구' },
+  { code: '41463', label: '경기 용인시 기흥구' },
+  { code: '41117', label: '경기 수원시 영통구' },
+  { code: '41290', label: '경기 과천시' },
+  { code: '41450', label: '경기 하남시' },
+  { code: '41173', label: '경기 안양시 동안구' },
+  { code: '41590', label: '경기 화성시 (동탄)' },
+  { code: '41285', label: '경기 고양시 일산동구' },
+  { code: '41287', label: '경기 고양시 일산서구' },
+  { code: '28185', label: '인천 연수구 (송도)' },
+  { code: '26350', label: '부산 해운대구' },
+  { code: '27260', label: '대구 수성구' },
+  { code: '36110', label: '세종특별자치시' }
+];
+
+function loadDataGoKrApiKey() {
+  try {
+    return String(localStorage.getItem(DATA_GO_KR_KEY_STORAGE) || '').trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+function saveDataGoKrApiKey(key) {
+  const clean = String(key || '').trim();
+  try {
+    if (clean) localStorage.setItem(DATA_GO_KR_KEY_STORAGE, clean);
+    else localStorage.removeItem(DATA_GO_KR_KEY_STORAGE);
+  } catch (e) {}
+  return clean;
+}
+
+function formatDataGoKrServiceKey(rawKey) {
+  const k = String(rawKey || '').trim();
+  if (!k) return '';
+  return k.includes('%') ? k : encodeURIComponent(k);
+}
+
+function parseMolitXmlItems(xmlText, isOfficetel) {
+  const txt = String(xmlText || '').trim();
+  if (!txt) return { ok: false, error: '빈 응답입니다.', items: [] };
+
+  // JSON response fallback (if API returns JSON)
+  if (txt.startsWith('{')) {
+    try {
+      const j = JSON.parse(txt);
+      const header = j && j.response && j.response.header;
+      const code = header && String(header.resultCode || '');
+      if (code && code !== '00' && code !== '000') {
+        return { ok: false, error: `${header.resultMsg || 'API 오류'} (${code})`, items: [] };
+      }
+      const rawItems = j && j.response && j.response.body && j.response.body.items && j.response.body.items.item;
+      const arr = Array.isArray(rawItems) ? rawItems : (rawItems ? [rawItems] : []);
+      const mapped = arr.map(it => ({
+        name: String(it.offiNm || it.aptNm || it['단지'] || it['아파트'] || '').trim(),
+        dong: String(it.umdNm || it['법정동'] || '').trim(),
+        amountMan: Number(String(it.dealAmount || it['거래금액'] || '0').replace(/[^0-9]/g, '')) || 0,
+        area: Number(it.excluUseAr || it['전용면적'] || 0) || 0,
+        year: Number(it.dealYear || it['년'] || 0) || 0,
+        month: Number(it.dealMonth || it['월'] || 0) || 0,
+        day: Number(it.dealDay || it['일'] || 0) || 0,
+        floor: String(it.floor || it['층'] || '').trim(),
+        cancelled: String(it.cdealType || it['해제여부'] || '').trim() === 'O'
+      })).filter(x => x.amountMan > 0 && !x.cancelled);
+      return { ok: true, items: mapped };
+    } catch (e) {}
+  }
+
+  // XML response parsing
+  try {
+    const doc = new DOMParser().parseFromString(txt, 'text/xml');
+    const errMsgEl = doc.querySelector('returnAuthMsg, errMsg');
+    const codeEl = doc.querySelector('resultCode, returnReasonCode');
+    const code = codeEl ? String(codeEl.textContent || '').trim() : '';
+    if (code && code !== '00' && code !== '000') {
+      const msgEl = doc.querySelector('resultMsg, returnAuthMsg');
+      return { ok: false, error: `${msgEl ? msgEl.textContent.trim() : 'API 오류'} (${code})`, items: [] };
+    }
+    if (errMsgEl && !doc.querySelector('body')) {
+      return { ok: false, error: String(errMsgEl.textContent || '인증 오류').trim(), items: [] };
+    }
+
+    const getTag = (el, names) => {
+      for (const nm of names) {
+        const node = el.getElementsByTagName(nm)[0];
+        if (node && node.textContent !== null && node.textContent.trim() !== '') {
+          return node.textContent.trim();
+        }
+      }
+      return '';
+    };
+
+    const itemNodes = Array.from(doc.getElementsByTagName('item'));
+    const mapped = itemNodes.map(node => ({
+      name: getTag(node, isOfficetel ? ['offiNm', '단지', 'aptNm', '아파트'] : ['aptNm', '아파트', 'offiNm', '단지']),
+      dong: getTag(node, ['umdNm', '법정동']),
+      amountMan: Number(getTag(node, ['dealAmount', '거래금액']).replace(/[^0-9]/g, '')) || 0,
+      area: Number(getTag(node, ['excluUseAr', '전용면적'])) || 0,
+      year: Number(getTag(node, ['dealYear', '년'])) || 0,
+      month: Number(getTag(node, ['dealMonth', '월'])) || 0,
+      day: Number(getTag(node, ['dealDay', '일'])) || 0,
+      floor: getTag(node, ['floor', '층']),
+      cancelled: getTag(node, ['cdealType', '해제여부']) === 'O'
+    })).filter(x => x.amountMan > 0 && !x.cancelled);
+
+    return { ok: true, items: mapped };
+  } catch (e) {
+    return { ok: false, error: '응답 XML 파싱 실패', items: [] };
+  }
+}
+
+async function fetchMolitRealEstateTrades({ propType = '아파트', lawdCd = '', complexName = '', areaSqm = 0, months = 6, serviceKeyOverride = null }) {
+  const rawKey = serviceKeyOverride !== null ? serviceKeyOverride : loadDataGoKrApiKey();
+  const encKey = formatDataGoKrServiceKey(rawKey);
+  if (!encKey) throw new Error('공공데이터포털 서비스 키가 설정되지 않았습니다. (설정 → API 설정)');
+
+  const cleanLawd = String(lawdCd || '').replace(/[^0-9]/g, '').slice(0, 5);
+  if (cleanLawd.length !== 5) throw new Error('지역코드(법정동 앞 5자리)를 입력하세요. (예: 41135)');
+
+  const isOffi = /오피스텔/i.test(String(propType || ''));
+  const baseUrl = isOffi
+    ? 'https://apis.data.go.kr/1613000/RTMSDataSvcOffiTrade/getRTMSDataSvcOffiTrade'
+    : 'https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade';
+
+  const now = new Date();
+  const refY = state.currentYear || now.getFullYear();
+  const refM = state.currentMonth || (now.getMonth() + 1);
+  const ymList = getLastNMonths(refY, refM, Math.max(1, Math.min(12, Number(months) || 6)))
+    .map(mo => `${mo.y}${pad2(mo.m)}`)
+    .reverse();
+
+  let firstApiError = null;
+  const allTrades = [];
+
+  await Promise.all(ymList.map(async ym => {
+    const targetUrl = `${baseUrl}?serviceKey=${encKey}&LAWD_CD=${cleanLawd}&DEAL_YMD=${ym}&numOfRows=500&pageNo=1`;
+    const txt = await fetchTextViaProxies(targetUrl, 7500);
+    if (!txt) return;
+    const parsed = parseMolitXmlItems(txt, isOffi);
+    if (!parsed.ok) {
+      if (!firstApiError) firstApiError = parsed.error;
+      return;
+    }
+    parsed.items.forEach(it => allTrades.push(it));
+  }));
+
+  if (!allTrades.length && firstApiError) {
+    throw new Error(firstApiError);
+  }
+
+  const norm = s => String(s || '').replace(/\s+/g, '').toLowerCase();
+  const qName = norm(complexName);
+  const targetArea = Number(areaSqm) || 0;
+
+  let matched = allTrades;
+  if (qName) {
+    matched = matched.filter(t => {
+      const tn = norm(t.name);
+      return tn && (tn.includes(qName) || qName.includes(tn));
+    });
+  }
+  if (targetArea > 0) {
+    const areaMatched = matched.filter(t => Math.abs(t.area - targetArea) <= 2.5);
+    if (areaMatched.length) matched = areaMatched;
+  }
+
+  matched.sort((a, b) => {
+    const da = a.year * 10000 + a.month * 100 + a.day;
+    const db = b.year * 10000 + b.month * 100 + b.day;
+    return db - da;
+  });
+
+  const latestPrice = matched.length ? matched[0].amountMan * 10000 : 0;
+  const avgPrice = matched.length
+    ? Math.round((matched.reduce((s, t) => s + t.amountMan, 0) / matched.length) * 10000)
+    : 0;
+
+  return {
+    trades: matched,
+    totalInRegion: allTrades.length,
+    latestPrice,
+    avgPrice,
+    count: matched.length,
+    searchedMonths: ymList.length
+  };
+}

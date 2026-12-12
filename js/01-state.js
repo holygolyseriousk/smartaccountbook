@@ -3,6 +3,7 @@
 const STORAGE_KEY = 'smartview_v36_state';
 const GEMINI_API_STORAGE_KEY = 'smartview_gemini_api_cfg';
 const PROXY_URL_STORAGE_KEY = 'smartview_proxy_url';
+const DATA_GO_KR_KEY_STORAGE = 'smartview_datagokr_api_key';
 
 const SECTION_META = {
   income:  { key: 'income',  label: '소득현황', colorVar: 'var(--col-income)'  },

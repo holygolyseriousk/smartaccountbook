@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.33" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.33" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.33" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.33" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.33" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.33" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.34" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.34" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.34" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.34" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.34" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.34" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.33</span>
+      <span class="version-text">v36.34</span>
     </div>
   </header>
 
@@ -1803,23 +1803,43 @@
           </div>
           <div id="proxyUrlTestMsg" style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-top:8px;"></div>
         </div>
+
+        <div class="cat-editor-box" style="margin-top:10px; margin-bottom:0;">
+          <div style="font-size:12.5px; font-weight:800; margin-bottom:4px; color:var(--col-teal);">공공데이터포털 API 키 (국토부 실거래가)</div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:8px; line-height:1.45;">
+            아파트·오피스텔 매매 실거래가 자동 조회에 사용됩니다. (인증키 인코딩/디코딩 모두 자동 처리 · 로컬 저장)
+          </div>
+          <div class="field" style="margin-bottom:9px;">
+            <label>공공데이터포털 서비스 키 (Service Key)</label>
+            <div style="display:flex; gap:6px;">
+              <input type="text" id="dataGoKrKeyInput" class="api-key-masked" placeholder="공공데이터포털 일반 인증키 입력" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" style="flex:1;" />
+              <button type="button" class="btn-mini" id="toggleDataGoKrVisBtn">보기</button>
+            </div>
+          </div>
+          <div class="data-btn-row">
+            <button type="button" class="btn-primary" id="saveDataGoKrKeyBtn" style="background:var(--col-teal); border-color:var(--col-teal);">저장</button>
+            <button type="button" class="btn-outline" id="testDataGoKrKeyBtn">연결 테스트</button>
+            <button type="button" class="btn-danger" id="clearDataGoKrKeyBtn" style="padding:8px 12px; font-size:12px;">키 삭제</button>
+          </div>
+          <div id="dataGoKrTestMsg" style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-top:8px;"></div>
+        </div>
       </div>
     </div>
   </div>
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.33"></script>
-  <script src="js/02-ledger-utils.js?v=36.33"></script>
-  <script src="js/03-dashboard.js?v=36.33"></script>
-  <script src="js/04-analysis.js?v=36.33"></script>
-  <script src="js/05-invest.js?v=36.33"></script>
-  <script src="js/06-input-expense.js?v=36.33"></script>
-  <script src="js/07-input-income-payroll.js?v=36.33"></script>
-  <script src="js/08-input-asset-debt.js?v=36.33"></script>
-  <script src="js/09-input-securities.js?v=36.33"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.33"></script>
-  <script src="js/11-settings-user-data.js?v=36.33"></script>
-  <script src="js/12-app-init.js?v=36.33"></script>
+  <script src="js/01-state.js?v=36.34"></script>
+  <script src="js/02-ledger-utils.js?v=36.34"></script>
+  <script src="js/03-dashboard.js?v=36.34"></script>
+  <script src="js/04-analysis.js?v=36.34"></script>
+  <script src="js/05-invest.js?v=36.34"></script>
+  <script src="js/06-input-expense.js?v=36.34"></script>
+  <script src="js/07-input-income-payroll.js?v=36.34"></script>
+  <script src="js/08-input-asset-debt.js?v=36.34"></script>
+  <script src="js/09-input-securities.js?v=36.34"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.34"></script>
+  <script src="js/11-settings-user-data.js?v=36.34"></script>
+  <script src="js/12-app-init.js?v=36.34"></script>
 </body>
 </html>

@@ -264,8 +264,22 @@ function openApiSettingsModal() {
   if (proxyInp) proxyInp.value = savedProxy;
   if (proxyMsg) {
     proxyMsg.textContent = savedProxy
-      ? '저장된 개인 중계 프록시가 미국주식·배당 조회에 우선 사용됩니다.'
-      : '미설정 시 공용 프록시를 사용합니다. (미국주식 조회 실패 시 Workers URL 등록 권장)';
+      ? '저장된 개인 중계 프록시가 미국주식·배당·실거래가 조회에 우선 사용됩니다.'
+      : '미설정 시 공용 프록시를 사용합니다. (미국주식·실거래가 조회 시 Workers URL 등록 권장)';
+  }
+  const dgInp = document.getElementById('dataGoKrKeyInput');
+  const dgVis = document.getElementById('toggleDataGoKrVisBtn');
+  const dgMsg = document.getElementById('dataGoKrTestMsg');
+  const savedDgKey = loadDataGoKrApiKey();
+  if (dgInp) {
+    dgInp.value = savedDgKey;
+    dgInp.classList.add('api-key-masked');
+  }
+  if (dgVis) dgVis.textContent = '보기';
+  if (dgMsg) {
+    dgMsg.textContent = savedDgKey
+      ? '저장된 공공데이터포털 서비스 키가 있습니다.'
+      : '국토부 아파트·오피스텔 실거래가 조회 시 서비스 키를 입력하세요.';
   }
   openSettingsModal('apiSettingsModal');
 }
@@ -374,6 +388,76 @@ if (testProxyUrlBtnEl) {
       if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${err.message}</span>`;
     } finally {
       testProxyUrlBtnEl.disabled = false;
+    }
+  });
+}
+
+const toggleDataGoKrVisBtnEl = document.getElementById('toggleDataGoKrVisBtn');
+if (toggleDataGoKrVisBtnEl) {
+  toggleDataGoKrVisBtnEl.addEventListener('click', () => {
+    const inp = document.getElementById('dataGoKrKeyInput');
+    if (!inp) return;
+    const isMasked = inp.classList.toggle('api-key-masked');
+    toggleDataGoKrVisBtnEl.textContent = isMasked ? '보기' : '숨김';
+  });
+}
+
+const saveDataGoKrKeyBtnEl = document.getElementById('saveDataGoKrKeyBtn');
+if (saveDataGoKrKeyBtnEl) {
+  saveDataGoKrKeyBtnEl.addEventListener('click', () => {
+    const k = (document.getElementById('dataGoKrKeyInput').value || '').trim();
+    const saved = saveDataGoKrApiKey(k);
+    const msgEl = document.getElementById('dataGoKrTestMsg');
+    if (msgEl) {
+      msgEl.innerHTML = saved
+        ? `<span style="color:var(--col-income);">✓ 공공데이터포털 서비스 키가 브라우저 로컬에 저장되었습니다.</span>`
+        : `<span style="color:var(--text-muted);">서비스 키가 비워졌습니다.</span>`;
+    }
+    showToast(saved ? '공공데이터포털 서비스 키가 저장되었습니다.' : '서비스 키가 해제되었습니다.');
+  });
+}
+
+const clearDataGoKrKeyBtnEl = document.getElementById('clearDataGoKrKeyBtn');
+if (clearDataGoKrKeyBtnEl) {
+  clearDataGoKrKeyBtnEl.addEventListener('click', () => {
+    saveDataGoKrApiKey('');
+    const inp = document.getElementById('dataGoKrKeyInput');
+    if (inp) inp.value = '';
+    const msgEl = document.getElementById('dataGoKrTestMsg');
+    if (msgEl) msgEl.textContent = '저장된 서비스 키가 삭제되었습니다.';
+    showToast('공공데이터포털 서비스 키가 삭제되었습니다.');
+  });
+}
+
+const testDataGoKrKeyBtnEl = document.getElementById('testDataGoKrKeyBtn');
+if (testDataGoKrKeyBtnEl) {
+  testDataGoKrKeyBtnEl.addEventListener('click', async () => {
+    const k = (document.getElementById('dataGoKrKeyInput').value || '').trim();
+    const msgEl = document.getElementById('dataGoKrTestMsg');
+    if (!k) {
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">먼저 공공데이터포털 서비스 키를 입력하세요.</span>`;
+      return;
+    }
+    testDataGoKrKeyBtnEl.disabled = true;
+    if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-asset);">국토부 실거래가 API 연결 테스트 중...</span>`;
+    try {
+      const res = await fetchMolitRealEstateTrades({
+        propType: '오피스텔',
+        lawdCd: '41135',
+        complexName: '',
+        areaSqm: 0,
+        months: 2,
+        serviceKeyOverride: k
+      });
+      saveDataGoKrApiKey(k);
+      if (msgEl) {
+        msgEl.innerHTML = `<span style="color:var(--col-income);">✓ 정상 연결 및 저장 완료! (최근 2개월 분당구 오피스텔 실거래 ${res.totalInRegion}건 확인)</span>`;
+      }
+      showToast('공공데이터포털 실거래가 API 연결 성공!');
+    } catch (err) {
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${err.message}</span>`;
+    } finally {
+      testDataGoKrKeyBtnEl.disabled = false;
     }
   });
 }
