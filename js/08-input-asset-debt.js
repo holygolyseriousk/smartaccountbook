@@ -541,6 +541,68 @@ function getAssetCategoryList() {
     .map(c => c.name);
 }
 
+function setAssetDateValue(iso) {
+  const clean = iso || getTodayISO();
+  const valEl = document.getElementById('assetDateVal');
+  const dispEl = document.getElementById('assetDateDisplay');
+  if (valEl) valEl.value = clean;
+  if (dispEl) dispEl.textContent = formatCompactDateDisplay(clean);
+}
+
+function setAssetEndDateValue(iso) {
+  const valEl = document.getElementById('assetEndDateVal');
+  const dispEl = document.getElementById('assetEndDateDisplay');
+  if (!valEl || !dispEl) return;
+  if (!iso) {
+    valEl.value = '';
+    dispEl.textContent = '미지정';
+  } else {
+    valEl.value = iso;
+    dispEl.textContent = formatCompactDateDisplay(iso);
+  }
+  syncAssetCategoryMode(false);
+}
+
+function isDepositSavingsCategoryName(name) {
+  const n = String(name || '').trim();
+  if (!n) return false;
+  return /예금|적금|정기예금|정기적금|청약/.test(n);
+}
+
+function syncAssetCategoryMode(autoApplyDefaults = false, preserveEndDate = null) {
+  const catSel = document.getElementById('assetCatSelect');
+  const isNew = catSel && catSel.value === '__NEW__';
+  const inp = document.getElementById('assetNewCatInput');
+  if (inp) {
+    inp.style.display = isNew ? '' : 'none';
+    if (!isNew) inp.value = '';
+  }
+
+  const catName = isNew ? (inp ? inp.value.trim() : '') : (catSel ? catSel.value : '');
+  const isDeposit = isDepositSavingsCategoryName(catName);
+  const isDispose = (document.getElementById('assetActionType') && document.getElementById('assetActionType').value) === 'dispose';
+  const endField = document.getElementById('assetEndDateField');
+  const dateLabel = document.getElementById('assetDateLabel');
+
+  if (dateLabel) dateLabel.textContent = isDeposit && !isDispose ? '가입일 (시작일)' : '거래날짜';
+
+  const curEndVal = preserveEndDate !== null
+    ? preserveEndDate
+    : (document.getElementById('assetEndDateVal') ? document.getElementById('assetEndDateVal').value : '');
+
+  if (endField) {
+    const showEnd = !isDispose && (isDeposit || !!curEndVal);
+    endField.style.display = showEnd ? '' : 'none';
+    if (showEnd && !curEndVal && autoApplyDefaults) {
+      const startIso = (document.getElementById('assetDateVal') && document.getElementById('assetDateVal').value) || getTodayISO();
+      setAssetEndDateValue(getOneYearLaterISO(startIso));
+    } else if (!showEnd && !preserveEndDate) {
+      setAssetEndDateValue('');
+    }
+  }
+  updateAssetPreview();
+}
+
 function setAssetActionUI(action) {
   const act = action === 'dispose' ? 'dispose' : 'acquire';
   document.getElementById('assetActionType').value = act;
@@ -618,10 +680,13 @@ function updateAssetPreview() {
   const bank = document.getElementById('assetBankSelect').value || '';
 
   box.style.borderLeftColor = isDispose ? 'var(--col-expense)' : 'var(--col-teal)';
+  const startIso = (document.getElementById('assetDateVal') && document.getElementById('assetDateVal').value) || getTodayISO();
+  const endIso = !isDispose && document.getElementById('assetEndDateVal') ? document.getElementById('assetEndDateVal').value : '';
+  const periodTxt = endIso ? ` · ${startIso} ~ ${endIso} (${calcMonthsBetween(startIso, endIso)}개월)` : '';
   const rateTxt = rate > 0 ? ` · 연 ${rate.toFixed(2)}% (연 약 ${fmtNum(Math.round(amt * rate / 100))}원)` : '';
   box.innerHTML = `
     <span>자산 ${ASSET_ACTION_LABELS[action]}액: <strong style="color:${isDispose ? 'var(--col-expense)' : 'var(--col-teal)'};">${isDispose ? '-' : '+'}${fmtNum(amt)}원</strong></span>
-    <span>${catName} · ${bank}${rateTxt}</span>
+    <span>${catName} · ${bank}${periodTxt}${rateTxt}</span>
   `;
 }
 
@@ -712,6 +777,7 @@ function resetAssetEditMode() {
   document.getElementById('assetEditBanner').style.display = 'none';
   document.getElementById('assetCancelEditBtn').style.display = 'none';
   setAssetDateValue(getTodayISO());
+  setAssetEndDateValue('');
   syncUserDropdowns({ owner: (state.users && state.users[0] && state.users[0].name) || '본인' });
   document.getElementById('assetItemNameInput').value = '';
   document.getElementById('assetNewCatInput').value = '';
@@ -739,6 +805,9 @@ function populateAssetFormFromTx(tx, isEdit) {
   syncUserDropdowns({ owner: tx.owner || (state.users[0] && state.users[0].name) || '본인' });
   document.getElementById('assetItemNameInput').value = tx.itemName || '';
   refreshAssetFormDropdowns({ category: tx.category, bank: tx.bank, account: tx.account });
+  const initEnd = (tx.action || 'acquire') === 'dispose' ? '' : (tx.endDate || '');
+  setAssetEndDateValue(initEnd);
+  syncAssetCategoryMode(false, initEnd);
   setCommaVal('assetAmountInput', tx.amount || '', false);
   setCommaVal('assetRateInput', tx.rate ?? '', true);
   document.getElementById('assetMemoInput').value = tx.memo || '';
@@ -801,7 +870,7 @@ function renderAssetRecentLogs() {
           <div class="log-top-line">
             <span class="tx-badge" style="background:${isDispose ? 'var(--col-expense)' : 'var(--col-teal)'};">${ASSET_ACTION_LABELS[act]}</span>
             <span class="tx-badge" style="background:var(--col-slate);">${tx.category}</span>
-            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${(!isDispose && tx.endDate) ? `${tx.date} ~ ${tx.endDate}` : tx.date}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
             <strong>${tx.itemName || tx.category}</strong>
             <span style="font-size:11px; color:var(--text-muted);">(${tx.owner || '본인'})</span>
           </div>
@@ -855,7 +924,40 @@ function renderAssetRecentLogs() {
 document.querySelectorAll('#assetActionSeg .action-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setAssetActionUI(btn.dataset.assetAction));
 });
-document.getElementById('assetCatSelect').addEventListener('change', syncAssetNewCatUI);
+document.getElementById('assetCatSelect').addEventListener('change', () => syncAssetCategoryMode(true));
+const assetDateTodayBtnEl = document.getElementById('assetDateTodayBtn');
+if (assetDateTodayBtnEl) {
+  assetDateTodayBtnEl.addEventListener('click', () => {
+    setAssetDateValue(getTodayISO());
+    updateAssetPreview();
+  });
+}
+const assetDateBtnEl = document.getElementById('assetDateBtn');
+if (assetDateBtnEl) {
+  assetDateBtnEl.addEventListener('click', () => {
+    const cur = (document.getElementById('assetDateVal') && document.getElementById('assetDateVal').value) || getTodayISO();
+    openFullDatePicker(cur, iso => {
+      setAssetDateValue(iso);
+      updateAssetPreview();
+    });
+  });
+}
+const assetEndDateBtnEl = document.getElementById('assetEndDateBtn');
+if (assetEndDateBtnEl) {
+  assetEndDateBtnEl.addEventListener('click', () => {
+    const startIso = (document.getElementById('assetDateVal') && document.getElementById('assetDateVal').value) || getTodayISO();
+    const curEnd = (document.getElementById('assetEndDateVal') && document.getElementById('assetEndDateVal').value) || getOneYearLaterISO(startIso);
+    openFullDatePicker(curEnd, iso => {
+      setAssetEndDateValue(iso);
+    });
+  });
+}
+const assetEndDateClearBtnEl = document.getElementById('assetEndDateClearBtn');
+if (assetEndDateClearBtnEl) {
+  assetEndDateClearBtnEl.addEventListener('click', () => {
+    setAssetEndDateValue('');
+  });
+}
 document.getElementById('assetBankSelect').addEventListener('change', () => syncAssetAcctDropdown());
 function autoApplyAssetClassFromAccount() {
   const bank = document.getElementById('assetBankSelect').value;
@@ -881,7 +983,7 @@ document.getElementById('assetAcctSelect').addEventListener('change', e => {
 });
 document.getElementById('assetAmountInput').addEventListener('input', updateAssetPreview);
 document.getElementById('assetRateInput').addEventListener('input', updateAssetPreview);
-document.getElementById('assetNewCatInput').addEventListener('input', updateAssetPreview);
+document.getElementById('assetNewCatInput').addEventListener('input', () => syncAssetCategoryMode(false));
 document.querySelectorAll('.asset-quick-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const inp = document.getElementById('assetAmountInput');
@@ -920,6 +1022,7 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
     id: editingAssetTxId || `atx_${Date.now()}`,
     action,
     date: document.getElementById('assetDateVal').value || getTodayISO(),
+    endDate: action === 'dispose' ? '' : ((document.getElementById('assetEndDateVal') && document.getElementById('assetEndDateVal').value) || ''),
     owner: document.getElementById('assetOwnerSelect').value,
     itemName: document.getElementById('assetItemNameInput').value.trim(),
     category,
