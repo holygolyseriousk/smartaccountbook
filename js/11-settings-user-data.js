@@ -417,33 +417,35 @@ document.getElementById('saveRentConvRateBtn').addEventListener('click', () => {
   showToast(`기본 전월세전환율이 연 ${val}%로 저장되었습니다.`);
 });
 
-function zeroAllDataOnly(targetState) {
-  if (!targetState) return;
-  targetState.secTransactions = [];
-  targetState.expenseTransactions = [];
-  targetState.incomeTransactions = [];
-  targetState.debtTransactions = [];
-  targetState.assetTransactions = [];
-  targetState.virtualIncomeTransactions = [];
-  targetState.payrollRecords = [];
-  targetState.annualSalaryOverride = 0;
-  targetState.logs = [];
-  targetState.lastPriceSync = null;
+function getEmptyState() {
+  const empty = getDefaultState();
+  ensureCategoryHierarchy(empty);
+  empty.secTransactions = [];
+  empty.expenseTransactions = [];
+  empty.incomeTransactions = [];
+  empty.debtTransactions = [];
+  empty.assetTransactions = [];
+  empty.virtualIncomeTransactions = [];
+  empty.payrollRecords = [];
+  empty.annualSalaryOverride = 0;
+  empty.logs = [];
+  empty.lastPriceSync = null;
 
+  const curKey = ymKey(empty.currentYear, empty.currentMonth);
   ['income', 'expense', 'asset', 'debt'].forEach(sec => {
-    (targetState.categories[sec] || []).forEach(c => {
-      c.history = {};
-      if (c.baseHistory) c.baseHistory = {};
-      c.reason = '';
+    (empty.categories[sec] || []).forEach(c => {
+      c.history = { [curKey]: 0 };
+      if (c.baseHistory) c.baseHistory = { [curKey]: 0 };
+      c.reason = '데이터 초기화됨';
     });
   });
 
-  (targetState.paymentHierarchy || []).forEach(inst => {
+  (empty.paymentHierarchy || []).forEach(inst => {
     (inst.methods || []).forEach(m => {
       if (m.creditUsed !== undefined) m.creditUsed = 0;
       (m.products || []).forEach(p => {
-        p.history = {};
-        p.perfHistory = {};
+        p.history = { [curKey]: 0 };
+        p.perfHistory = { [curKey]: 0 };
         (p.benefitCategories || []).forEach(bc => {
           (bc.areas || []).forEach(a => { a.amount = 0; a.count = 0; });
         });
@@ -451,7 +453,7 @@ function zeroAllDataOnly(targetState) {
     });
   });
 
-  (targetState.accountHierarchy || []).forEach(inst => {
+  (empty.accountHierarchy || []).forEach(inst => {
     (inst.products || []).forEach(p => {
       (p.accounts || []).forEach(acc => {
         acc.baseCash = 0;
@@ -459,71 +461,21 @@ function zeroAllDataOnly(targetState) {
       });
     });
   });
+  syncAccountRegistryToApp(empty);
 
-  (targetState.assetDetails || []).forEach(grp => {
+  (empty.assetDetails || []).forEach(grp => {
     if (grp.baseItems) grp.baseItems = [];
     grp.items = [];
     if (grp.accountMeta) grp.accountMeta = {};
   });
-}
 
-function getEmptyState() {
-  const empty = getDefaultState();
-  ensureCategoryHierarchy(empty);
-  zeroAllDataOnly(empty);
-  syncAccountRegistryToApp(empty);
   return empty;
 }
 
-function clearSavedSettingsOnly(targetState) {
-  if (!targetState) return;
-  targetState.categories = {
-    income: [],
-    expense: [],
-    asset: [],
-    debt: []
-  };
-  targetState.accountHierarchy = [];
-  targetState.paymentHierarchy = [];
-  targetState.users = [];
-  targetState.rentConversionRate = 0;
-}
-
-function snapshotPresetSetup(curState) {
-  if (!curState) return null;
-  const clone = (v) => {
-    try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; }
-  };
-  return {
-    categories: clone(curState.categories),
-    accountHierarchy: clone(curState.accountHierarchy),
-    paymentHierarchy: clone(curState.paymentHierarchy),
-    users: clone(curState.users),
-    rentConvRate: curState.rentConversionRate
-  };
-}
-
-function applyPresetSetup(targetState, snap) {
-  if (!targetState || !snap) return;
-  if (snap.categories) targetState.categories = snap.categories;
-  if (snap.accountHierarchy) targetState.accountHierarchy = snap.accountHierarchy;
-  if (snap.paymentHierarchy) targetState.paymentHierarchy = snap.paymentHierarchy;
-  if (snap.users) targetState.users = snap.users;
-  if (typeof snap.rentConvRate === 'number' && !isNaN(snap.rentConvRate)) {
-    targetState.rentConvRate = snap.rentConvRate;
-  }
-}
-
 document.getElementById('clearAllDataBtn').addEventListener('click', () => {
-  if (!confirm('입력된 모든 데이터(지출·수입·증권·자산·부채·급여·잔액·이력)를 삭제하시겠습니까? (샘플 데이터는 복원되지 않습니다)')) return;
-  const keepSetup = snapshotPresetSetup(state);
+  if (!confirm('샘플 데이터를 모두 비우고 0원 상태에서 새로 시작하시겠습니까?')) return;
   state = getEmptyState();
-  applyPresetSetup(state, keepSetup);
-  zeroAllDataOnly(state);
-  ensureCategoryHierarchy(state);
-  syncAccountRegistryToApp(state);
   recomputeAllDerivedLedgers();
-  zeroAllDataOnly(state);
   saveState();
   resetExpEditMode();
   resetIncEditMode();
@@ -534,16 +486,26 @@ document.getElementById('clearAllDataBtn').addEventListener('click', () => {
   resetGenEditMode();
   renderAll();
   closeSettingsModal('dataSettingsModal');
-  showToast('입력된 모든 데이터가 삭제되었습니다.');
+  showToast('모든 샘플 데이터가 비워졌습니다 (0원 시작).');
 });
 
 document.getElementById('resetDataBtn').addEventListener('click', () => {
-  if (!confirm('저장된 모든 설정 데이터(계좌·카드·분류·사용자·임대전환율)를 삭제하시겠습니까?')) return;
-  clearSavedSettingsOnly(state);
+  if (!confirm('모든 데이터를 초기 샘플 상태로 되돌리시겠습니까?')) return;
+  state = getDefaultState();
+  ensureCategoryHierarchy(state);
+  syncAccountRegistryToApp(state);
+  recomputeAllDerivedLedgers();
   saveState();
+  resetExpEditMode();
+  resetIncEditMode();
+  resetPayrollEditMode();
+  resetDebtEditMode();
+  resetAssetEditMode();
+  resetSecEditMode();
+  resetGenEditMode();
   renderAll();
   closeSettingsModal('dataSettingsModal');
-  showToast('저장된 모든 설정 데이터가 삭제되었습니다. 백업본으로 복원하세요.');
+  showToast('초기 샘플 데이터로 복원되었습니다.');
 });
 
 /* ================= 5-C. DATA MANAGEMENT: SETTINGS TEXT BACKUP & TX .TXT EXPORT/RESTORE (v26) ================= */
@@ -612,7 +574,6 @@ function buildSettingsBackupPayload() {
     cleanCategories[sec] = (state.categories[sec] || []).map(c => ({
       id: c.id,
       name: c.name,
-      ref: Number(c.ref) || 0,
       subcategories: (c.subcategories || []).map(m => ({
         id: m.id,
         name: m.name,
@@ -749,7 +710,6 @@ function applySettingsBackupPayload(parsed) {
         const nextObj = {
           id: c.id || `${sec}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           name: c.name,
-          ref: Number(c.ref) || 0,
           history: old && old.history ? JSON.parse(JSON.stringify(old.history)) : { [curKey]: 0 },
           subcategories: Array.isArray(c.subcategories) ? JSON.parse(JSON.stringify(c.subcategories)) : [],
           reason: (old && old.reason) || '설정 백업에서 복원된 항목입니다.'

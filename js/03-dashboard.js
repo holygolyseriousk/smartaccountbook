@@ -413,10 +413,6 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
     summary = cat.reason || (delta.diff === 0 ? `${cat.name} 항목은 전월과 동일한 수준을 유지했습니다.` : `${cat.name} 항목이 전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했습니다.`);
     const ymLabel = `${y}.${pad2(m)}`;
     (state.logs || []).filter(l => l.date === ymLabel && l.section === secKey && l.category === cat.name).slice(0, 2).forEach(l => bullets.push(`기록 메모: ${l.memo} (${fmtNum(l.amount)}원)`));
-    if (cat.ref > 0) {
-      const refDiff = curVal - cat.ref;
-      bullets.push(`목표/예산(${fmtNum(cat.ref)}원): ${refDiff > 0 ? `기준 대비 +${fmtNum(refDiff)}원 초과` : `기준 대비 ${fmtNum(Math.abs(refDiff))}원 여유`}`);
-    }
   }
   bullets.push(`최근 6개월 평균(${fmtNum(avg6)}원) 대비 ${vsAvg >= 0 ? '+' : '-'}${fmtNum(Math.abs(vsAvg))}원`);
   return { summary, bullets };
