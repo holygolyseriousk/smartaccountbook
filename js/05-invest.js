@@ -616,6 +616,32 @@ function buildHoldingsRowsHtml(rows, groupObj) {
   }).join('');
 }
 
+function collectStockTagPool(currentTarget) {
+  const DEFAULT_POOL = ['#월배당', '#미국배당', '#국내배당', '#커버드콜', '#지수추종', '#채권', '#인프라', '#금현물', '#성장주'];
+  const pool = new Set(DEFAULT_POOL);
+  (state.assetDetails || []).forEach(grp => {
+    [...(grp.items || []), ...(grp.baseItems || [])].forEach(it => {
+      (it.tags || []).forEach(t => {
+        const n = safeNormalizeTags(t)[0];
+        if (n) pool.add(n);
+      });
+    });
+  });
+  (state.secTransactions || []).forEach(tx => {
+    (tx.tags || []).forEach(t => {
+      const n = safeNormalizeTags(t)[0];
+      if (n) pool.add(n);
+    });
+  });
+  if (currentTarget && Array.isArray(currentTarget.tags)) {
+    currentTarget.tags.forEach(t => {
+      const n = safeNormalizeTags(t)[0];
+      if (n) pool.add(n);
+    });
+  }
+  return [...pool];
+}
+
 function openInlineStockTagEditor(container, groupObj, itemIdx) {
   const target = groupObj && Array.isArray(groupObj.items) ? groupObj.items[itemIdx] : null;
   if (!target) return;
@@ -623,43 +649,103 @@ function openInlineStockTagEditor(container, groupObj, itemIdx) {
   const existingBox = container.querySelector('#inlineStockTagEditorBox');
   if (existingBox) existingBox.remove();
 
+  const pool = collectStockTagPool(target);
+  const selectedSet = new Set(safeNormalizeTags(target.tags || []));
+
   const box = document.createElement('div');
   box.id = 'inlineStockTagEditorBox';
-  box.style.cssText = 'margin-bottom:10px; padding:9px 11px; background:var(--surface-2); border:1px solid var(--col-asset); display:flex; flex-wrap:wrap; align-items:center; gap:6px;';
-  const curVal = (target.tags || []).join(' ').split('"').join('&quot;');
-  box.innerHTML = `
-    <span style="font-size:12px; font-weight:800; color:var(--text);">'${target.name}' 태그:</span>
-    <input type="text" id="inlineStockTagInput" value="${curVal}" placeholder="예: #월배당 #미국배당" style="flex:1; min-width:160px; height:32px; padding:4px 8px; border:1px solid var(--border-strong); background:var(--surface); color:var(--text); font-size:12px;" />
-    <button type="button" class="btn-mini accent" id="inlineStockTagSaveBtn" style="padding:6px 11px;">저장</button>
-    <button type="button" class="btn-mini" id="inlineStockTagClearBtn" style="padding:6px 9px;">비우기</button>
-    <button type="button" class="btn-mini" id="inlineStockTagCancelBtn" style="padding:6px 9px;">취소</button>
-  `;
+  box.style.cssText = 'margin-bottom:10px; padding:10px 12px; background:var(--surface-2); border:1px solid var(--col-asset); display:flex; flex-direction:column; gap:8px;';
 
+  const renderBoxInner = () => {
+    const activeList = [...selectedSet];
+    const chipsHtml = pool.map(tag => {
+      const isSel = selectedSet.has(tag);
+      const escTag = tag.split('"').join('&quot;');
+      return `<button type="button" class="htag-btn ${isSel ? 'active' : ''}" data-pool-tag="${escTag}">${tag}</button>`;
+    }).join('');
+
+    box.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+        <span style="font-size:12px; font-weight:800; color:var(--text);">'${target.name}' 태그 선택 및 풀 관리</span>
+        <span style="font-size:11px; color:var(--text-muted); font-weight:700;">태그 버튼을 눌러 토글하거나 새 태그를 풀에 추가하세요</span>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
+        ${chipsHtml || '<span style="font-size:11px; color:var(--text-muted);">등록된 태그 풀이 없습니다.</span>'}
+      </div>
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+        <input type="text" id="inlineStockTagInput" value="${activeList.join(' ').split('"').join('&quot;')}" placeholder="새 태그 입력 (예: #AI #배당성장)" style="flex:1; min-width:170px; height:32px; padding:4px 8px; border:1px solid var(--border-strong); background:var(--surface); color:var(--text); font-size:12px;" />
+        <button type="button" class="btn-mini" id="inlineStockTagAddPoolBtn" style="padding:6px 10px;">+ 풀에 추가</button>
+        <button type="button" class="btn-mini accent" id="inlineStockTagSaveBtn" style="padding:6px 11px;">저장</button>
+        <button type="button" class="btn-mini" id="inlineStockTagClearBtn" style="padding:6px 9px;">비우기</button>
+        <button type="button" class="btn-mini" id="inlineStockTagCancelBtn" style="padding:6px 9px;">취소</button>
+      </div>
+    `;
+
+    box.querySelectorAll('[data-pool-tag]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        const t = btn.dataset.poolTag;
+        if (selectedSet.has(t)) selectedSet.delete(t);
+        else selectedSet.add(t);
+        renderBoxInner();
+      });
+    });
+
+    const inp = box.querySelector('#inlineStockTagInput');
+    box.querySelector('#inlineStockTagAddPoolBtn').addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rawAdd = inp ? inp.value : '';
+      const parsed = safeNormalizeTags(rawAdd);
+      if (!parsed.length) {
+        showToast('추가할 태그를 입력하세요.');
+        if (inp) inp.focus();
+        return;
+      }
+      parsed.forEach(t => {
+        if (!pool.includes(t)) pool.push(t);
+        selectedSet.add(t);
+      });
+      renderBoxInner();
+      showToast(`태그 풀에 추가됨: ${parsed.join(' ')}`);
+    });
+
+    box.querySelector('#inlineStockTagSaveBtn').addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const typedTags = safeNormalizeTags(inp ? inp.value : '');
+      updateStockHashtagsEverywhere(target, typedTags);
+    });
+
+    box.querySelector('#inlineStockTagClearBtn').addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      updateStockHashtagsEverywhere(target, '');
+    });
+
+    box.querySelector('#inlineStockTagCancelBtn').addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      box.remove();
+    });
+
+    if (inp) {
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          updateStockHashtagsEverywhere(target, safeNormalizeTags(inp.value));
+        }
+      });
+    }
+  };
+
+  renderBoxInner();
   box.addEventListener('click', e => e.stopPropagation());
   const strip = container.querySelector('.detail-summary-strip');
   if (strip && strip.parentNode) strip.parentNode.insertBefore(box, strip);
   else container.prepend(box);
-
-  const inp = document.getElementById('inlineStockTagInput');
-  if (inp) { inp.focus(); inp.select(); }
-
-  document.getElementById('inlineStockTagSaveBtn').addEventListener('click', () => {
-    updateStockHashtagsEverywhere(target, inp ? inp.value : '');
-  });
-  document.getElementById('inlineStockTagClearBtn').addEventListener('click', () => {
-    updateStockHashtagsEverywhere(target, '');
-  });
-  document.getElementById('inlineStockTagCancelBtn').addEventListener('click', () => {
-    box.remove();
-  });
-  if (inp) {
-    inp.addEventListener('keydown', e => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        updateStockHashtagsEverywhere(target, inp.value);
-      }
-    });
-  }
 }
 
 function bindStockTagEditors(container, groupObj) {
