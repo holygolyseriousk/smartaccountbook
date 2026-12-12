@@ -428,30 +428,40 @@
     margin-top: 2px;
   }
 
-  /* v36.27 Tablet Landscape Only: Account Cumulative Trading Profit & Dividend Strip */
+  /* v36.29 Tablet Landscape Only: Inline Account Cumulative Metrics (between 예수금 and 잔고총액) */
   .acct-tablet-metrics {
     display: none;
   }
+  .acct-head-right {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
   @media (orientation: landscape) and (min-width: 820px) and (min-height: 500px) {
+    .group-acct-head {
+      flex-wrap: nowrap;
+      gap: 8px;
+    }
+    .acct-head-left {
+      flex-shrink: 1;
+      min-width: 0;
+    }
     .acct-tablet-metrics {
-      display: flex;
-      flex-basis: 100%;
+      display: inline-flex;
       align-items: center;
-      justify-content: flex-end;
-      gap: 6px;
+      justify-content: center;
+      gap: 5px;
+      flex: 1 1 auto;
+      min-width: 0;
       flex-wrap: wrap;
-      padding-top: 4px;
-      margin-top: 2px;
-      border-top: 1px dashed var(--border);
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
       font-variant-numeric: tabular-nums;
     }
     .acct-metric-pill {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 1.5px 7px;
+      gap: 4px;
+      padding: 1px 6px;
       border-radius: 6px;
       background: var(--surface);
       border: 1px solid var(--border);

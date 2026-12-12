@@ -516,19 +516,19 @@ function renderAssetDetailModal() {
               ${cashPill}
               ${acctTaxBadge}
             </div>
-            <div>
-              <span>${fmtNum(acctStockEval + acctCash)}원</span>
-              ${acctItems.length ? `<span class="${acctTone}" style="margin-left:6px;">(${profitSign(acctGain)}${fmtNum(Math.abs(acctGain))}원 · ${profitSign(acctRate)}${Math.abs(acctRate).toFixed(2)}%)</span>` : ''}
-            </div>
             <div class="acct-tablet-metrics">
               <span class="acct-metric-pill">
-                <span class="am-lbl">누적매매수익</span>
+                <span class="am-lbl">누적매매</span>
                 <span class="${realizedTone}">${realizedText}</span>
               </span>
               <span class="acct-metric-pill div-pill">
-                <span class="am-lbl">누적배당수익</span>
+                <span class="am-lbl">누적배당</span>
                 <span class="am-div-val ${acctCum.divTotal > 0 ? '' : 'zero'}">${divText}</span>
               </span>
+            </div>
+            <div class="acct-head-right">
+              <span>${fmtNum(acctStockEval + acctCash)}원</span>
+              ${acctItems.length ? `<span class="${acctTone}" style="margin-left:6px;">(${profitSign(acctGain)}${fmtNum(Math.abs(acctGain))}원 · ${profitSign(acctRate)}${Math.abs(acctRate).toFixed(2)}%)</span>` : ''}
             </div>
           </div>
           <div class="group-acct-body">
