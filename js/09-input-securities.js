@@ -496,18 +496,95 @@ function startEditSecTx(txId) {
 
   updateSecPreview();
   renderSecRecentLogs();
+  const secForm = document.getElementById('secEntryForm');
+  if (secForm) secForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function syncSecFilterDropdowns() {
+  const acctSel = document.getElementById('secFilterAcct');
+  const stockSel = document.getElementById('secFilterStock');
+  if (!acctSel || !stockSel) return;
+  const prevAcct = acctSel.value || 'ALL';
+  const prevStock = stockSel.value || 'ALL';
+
+  const acctSet = new Set();
+  const stockSet = new Set();
+  (state.secTransactions || []).forEach(tx => {
+    const aLabel = `${tx.institution || ''} · ${tx.account || ''}`.replace(/^ · | · $/g, '');
+    if (aLabel) acctSet.add(aLabel);
+    if (tx.itemName) stockSet.add(tx.itemName);
+  });
+
+  const accts = [...acctSet];
+  acctSel.innerHTML = `<option value="ALL">전체 계좌</option>` + accts.map(a => `<option value="${a}">${a}</option>`).join('');
+  if (accts.includes(prevAcct)) acctSel.value = prevAcct;
+
+  const stocks = [...stockSet];
+  stockSel.innerHTML = `<option value="ALL">전체 종목</option>` + stocks.map(s => `<option value="${s}">${s}</option>`).join('');
+  if (stocks.includes(prevStock)) stockSel.value = prevStock;
+}
+
+function bindSecFilterListenersOnce() {
+  const fType = document.getElementById('secFilterType');
+  const fAcct = document.getElementById('secFilterAcct');
+  const fStock = document.getElementById('secFilterStock');
+  const fDate = document.getElementById('secFilterDateMode');
+  const fReset = document.getElementById('secFilterResetBtn');
+  if (!fType || fType.dataset.boundFilter) return;
+  fType.dataset.boundFilter = '1';
+  [fType, fAcct, fStock, fDate].forEach(el => {
+    if (el) el.addEventListener('change', renderSecRecentLogs);
+  });
+  if (fReset) {
+    fReset.addEventListener('click', () => {
+      fType.value = 'ALL';
+      if (fAcct) fAcct.value = 'ALL';
+      if (fStock) fStock.value = 'ALL';
+      if (fDate) fDate.value = 'all';
+      renderSecRecentLogs();
+    });
+  }
 }
 
 function renderSecRecentLogs() {
   const el = document.getElementById('secRecentLogs');
-  const txs = (state.secTransactions || []).slice().sort((a, b) => {
+  if (!el) return;
+  bindSecFilterListenersOnce();
+  syncSecFilterDropdowns();
+
+  const fType = (document.getElementById('secFilterType') && document.getElementById('secFilterType').value) || 'ALL';
+  const fAcct = (document.getElementById('secFilterAcct') && document.getElementById('secFilterAcct').value) || 'ALL';
+  const fStock = (document.getElementById('secFilterStock') && document.getElementById('secFilterStock').value) || 'ALL';
+  const fDate = (document.getElementById('secFilterDateMode') && document.getElementById('secFilterDateMode').value) || 'all';
+
+  const hasFilter = fType !== 'ALL' || fAcct !== 'ALL' || fStock !== 'ALL' || fDate !== 'all';
+  const resetBtn = document.getElementById('secFilterResetBtn');
+  if (resetBtn) resetBtn.style.display = hasFilter ? '' : 'none';
+
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const curYr = String(state.currentYear);
+
+  let txs = (state.secTransactions || []).slice();
+  if (fType !== 'ALL') txs = txs.filter(tx => tx.txType === fType);
+  if (fAcct !== 'ALL') txs = txs.filter(tx => `${tx.institution || ''} · ${tx.account || ''}`.replace(/^ · | · $/g, '') === fAcct);
+  if (fStock !== 'ALL') txs = txs.filter(tx => tx.itemName === fStock);
+  if (fDate === 'month') txs = txs.filter(tx => (tx.date || '').startsWith(curYM));
+  else if (fDate === 'year') txs = txs.filter(tx => (tx.date || '').startsWith(`${curYr}-`));
+
+  txs.sort((a, b) => {
     if (a.date !== b.date) return b.date.localeCompare(a.date);
     return (b.createdAt || 0) - (a.createdAt || 0);
   });
 
+  const sumEl = document.getElementById('secFilterSummary');
+  if (sumEl) {
+    const totAmt = txs.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    sumEl.textContent = hasFilter ? `${txs.length}건 · 합계 ${fmtNum(totAmt)}원` : '목록 클릭 시 수정 · 우측 버튼으로 삭제';
+  }
+
   if (!txs.length) {
-    el.innerHTML = '<div style="color:var(--text-muted); font-size:12.5px;">기록된 증권 거래 내역이 없습니다.</div>';
+    el.innerHTML = '<div style="color:var(--text-muted); font-size:12.5px; padding:12px 4px; text-align:center;">조건에 맞는 증권 거래 내역이 없습니다.</div>';
     return;
   }
 

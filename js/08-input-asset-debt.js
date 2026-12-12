@@ -277,6 +277,9 @@ function resetDebtEditMode() {
   syncDebtCategoryMode(true);
   updateDebtPreview();
   renderDebtRecentLogs();
+  const dForm = document.getElementById('debtEntryForm');
+  if (dForm) dForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function populateDebtFormFromTx(tx, isEdit) {
@@ -720,6 +723,9 @@ function resetAssetEditMode() {
   refreshAssetFormDropdowns();
   updateAssetPreview();
   renderAssetRecentLogs();
+  const aForm = document.getElementById('assetEntryForm');
+  if (aForm) aForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function populateAssetFormFromTx(tx, isEdit) {
