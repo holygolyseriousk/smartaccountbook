@@ -1243,9 +1243,143 @@ async function lookupStockQuote(rawInput) {
   // Case 3: US / Global ticker (e.g., SCHD, QQQ, AAPL, BRK-B)
   const sym = trimmed.toUpperCase();
   const tasks = [
-    fetchYahooChartInfo(sym).then(r => { if (!r || !r.name) throw new Error('none'); return r; }),
+    fetchNaverWorldStockInfo(sym).then(r => { if (!r || !(r.price > 0)) throw new Error('none'); return r; }),
+    fetchYahooChartInfo(sym).then(r => { if (!r || (!r.name && !(r.price > 0))) throw new Error('none'); return r; }),
+    fetchStooqUsPrice(sym).then(r => { if (!r || !(r.price > 0)) throw new Error('none'); return { ...r, name: KNOWN_TICKERS[sym] || sym }; }),
     fetchYahooSearchInfo(sym, false).then(r => { if (!r || !r.name) throw new Error('none'); return r; }),
     fetchNaverAutocomplete(sym).then(r => { if (!r || !r.name) throw new Error('none'); return r; })
+  ];
+  try {
+    return await raceFirstSuccess(tasks);
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchTextViaProxies(targetUrl, timeoutMs = 5500) {
+  const enc = encodeURIComponent(targetUrl);
+  const fetchTxt = async (url, unwrapAllOrigins = false) => {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (unwrapAllOrigins) {
+        const j = await res.json();
+        if (!j || typeof j.contents !== 'string') throw new Error('empty');
+        return j.contents;
+      }
+      return await res.text();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  try {
+    return await raceFirstSuccess([
+      fetchTxt(`https://api.allorigins.win/get?url=${enc}`, true),
+      fetchTxt(`https://api.codetabs.com/v1/proxy?quest=${enc}`, false),
+      fetchTxt(`https://api.allorigins.win/raw?url=${enc}`, false),
+      fetchTxt(`https://corsproxy.io/?url=${enc}`, false)
+    ]);
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchNaverWorldStockInfo(symbol) {
+  const sym = String(symbol || '').trim().toUpperCase();
+  if (!sym) return null;
+  // Naver worldstock uses suffixes like .O (NASDAQ), .N (NYSE), .K (NYSE Arca/ETF), or bare symbol
+  const base = sym.replace(/\.(O|N|K|A|US)$/i, '');
+  const codes = [sym, `${base}.O`, `${base}.N`, `${base}.K`, base];
+  const uniqCodes = [...new Set(codes)];
+
+  const tasks = uniqCodes.map(code => {
+    const url = `https://api.stock.naver.com/stock/${encodeURIComponent(code)}/basic`;
+    return fetchJsonViaProxies(url, 5500).then(data => {
+      if (!data || (!data.closePrice && !data.nowPrice)) throw new Error('no price');
+      const rawP = String(data.closePrice || data.nowPrice || '').replace(/[^0-9.]/g, '');
+      const price = Number(rawP);
+      if (!(price > 0)) throw new Error('invalid price');
+      const name = String(data.stockNameEng || data.stockName || '').trim();
+      return {
+        ticker: base,
+        name: name || base,
+        price: Number(price.toFixed(2)),
+        currency: 'USD',
+        source: 'naver-world'
+      };
+    });
+  });
+
+  try {
+    return await raceFirstSuccess(tasks);
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchStooqUsPrice(symbol) {
+  const base = String(symbol || '').trim().toLowerCase().replace(/\.us$/i, '').replace(/\./g, '-');
+  if (!base) return null;
+  const url = `https://stooq.com/q/l/?s=${encodeURIComponent(base)}.us&f=sd2t2ohlcv&h&e=csv`;
+  const csv = await fetchTextViaProxies(url, 5500);
+  if (!csv) return null;
+  const lines = csv.trim().split(/?
+/);
+  if (lines.length < 2) return null;
+  const cols = lines[1].split(',');
+  // Symbol,Date,Time,Open,High,Low,Close,Volume -> Close is index 6
+  const closeVal = Number(cols[6]);
+  if (!(closeVal > 0)) return null;
+  return {
+    ticker: base.toUpperCase(),
+    name: '',
+    price: Number(closeVal.toFixed(2)),
+    currency: 'USD',
+    source: 'stooq'
+  };
+}
+
+let cachedUsdKrwRate = null;
+let cachedUsdKrwAt = 0;
+
+async function fetchUsdKrwRate() {
+  if (cachedUsdKrwRate > 0 && (Date.now() - cachedUsdKrwAt) < 10 * 60 * 1000) {
+    return cachedUsdKrwRate;
+  }
+  const tasks = [
+    // 1) Direct CORS-enabled free FX API (no proxy needed!)
+    fetchJsonWithTimeout('https://open.er-api.com/v6/latest/USD', 4500, false).then(d => {
+      const r = d && d.rates && Number(d.rates.KRW);
+      if (!(r > 500)) throw new Error('bad fx');
+      return Math.round(r);
+    }),
+    // 2) Yahoo KRW=X fallback
+    fetchYahooChartInfo('KRW=X').then(r => {
+      if (!r || !(r.price > 500)) throw new Error('bad fx');
+      return Math.round(r.price);
+    })
+  ];
+  try {
+    const rate = await raceFirstSuccess(tasks);
+    cachedUsdKrwRate = rate;
+    cachedUsdKrwAt = Date.now();
+    return rate;
+  } catch (e) {
+    const inp = document.getElementById('secFxRateInput');
+    const fallback = inp ? parseNum(inp.value) : 0;
+    return fallback > 500 ? fallback : 1400;
+  }
+}
+
+async function fetchUsStockQuote(symbol) {
+  const sym = String(symbol || '').trim().toUpperCase();
+  if (!sym) return null;
+  const tasks = [
+    fetchYahooChartInfo(sym).then(r => { if (!r || !(r.price > 0)) throw new Error('no price'); return r; }),
+    fetchNaverWorldStockInfo(sym).then(r => { if (!r || !(r.price > 0)) throw new Error('no price'); return r; }),
+    fetchStooqUsPrice(sym).then(r => { if (!r || !(r.price > 0)) throw new Error('no price'); return r; })
   ];
   try {
     return await raceFirstSuccess(tasks);
@@ -1270,8 +1404,8 @@ async function fetchYahooPrice(ticker) {
       return null;
     }
   }
-  const info = await fetchYahooChartInfo(String(ticker || '').trim().toUpperCase());
-  return (info && info.price > 0) ? Math.round(info.price) : null;
+  const info = await fetchUsStockQuote(ticker);
+  return (info && info.price > 0) ? Number(info.price.toFixed(2)) : null;
 }
 
 async function syncAllTickerPrices(targetCatId = null) {
@@ -1285,10 +1419,27 @@ async function syncAllTickerPrices(targetCatId = null) {
   if (!itemsWithTicker.length) { showToast('티커가 등록된 종목이 없습니다.'); return; }
 
   showToast(`웹 시세 동기화 중... (${itemsWithTicker.length}종목)`);
+
+  // Pre-fetch USD/KRW FX rate if any non-KRX (US/foreign) ticker exists
+  const hasForeignTicker = itemsWithTicker.some(({ item }) => !parseKrxCode(item.ticker.trim()));
+  const fxRatePromise = hasForeignTicker ? fetchUsdKrwRate() : Promise.resolve(1);
+
   let successCount = 0;
+  let usedFxRate = 0;
   await Promise.all(itemsWithTicker.map(async ({ item }) => {
-    const price = await fetchYahooPrice(item.ticker.trim());
-    if (price !== null) { item.curPrice = price; successCount++; }
+    const rawTicker = item.ticker.trim();
+    const isKrx = !!parseKrxCode(rawTicker);
+    const price = await fetchYahooPrice(rawTicker);
+    if (price !== null && price > 0) {
+      if (isKrx) {
+        item.curPrice = Math.round(price);
+      } else {
+        const fx = await fxRatePromise;
+        usedFxRate = fx;
+        item.curPrice = Math.round(price * fx);
+      }
+      successCount++;
+    }
   }));
 
   const key = ymKey(state.currentYear, state.currentMonth);
@@ -1300,11 +1451,12 @@ async function syncAllTickerPrices(targetCatId = null) {
   const now = new Date();
   const stamp = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
   if (successCount > 0) {
-    state.lastPriceSync = `${state.currentYear}.${pad2(state.currentMonth)} ${stamp} (${successCount}/${itemsWithTicker.length} 성공)`;
+    const fxNote = usedFxRate > 0 ? ` · 환율 ${fmtNum(usedFxRate)}원` : '';
+    state.lastPriceSync = `${state.currentYear}.${pad2(state.currentMonth)} ${stamp} (${successCount}/${itemsWithTicker.length} 성공${fxNote})`;
     saveState();
     renderAll();
     if (document.getElementById('assetDetailModal').classList.contains('open')) renderAssetDetailModal();
-    showToast(`시세 동기화 완료: ${successCount}/${itemsWithTicker.length}개 종목 반영`);
+    showToast(`시세 동기화 완료: ${successCount}/${itemsWithTicker.length}개 종목 반영${fxNote}`);
   } else {
     showToast('네트워크/CORS 제한으로 실시간 시세를 가져오지 못했습니다.');
   }
