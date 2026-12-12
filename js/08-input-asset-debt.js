@@ -913,6 +913,8 @@ function renderAssetRecentLogs() {
       if (tx) applyAssetTransactionDelta(tx, -1);
       state.assetTransactions = state.assetTransactions.filter(t => t.id !== id);
       if (editingAssetTxId === id) resetAssetEditMode();
+      recomputeNonSecAssetDetails();
+      recomputeVirtualRentIncome();
       saveState();
       renderAll();
       showToast('자산 내역이 삭제되었습니다.');
@@ -1050,6 +1052,7 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
     showToast(action === 'dispose' ? '자산 매도 내역이 반영되었습니다.' : '자산 취득 내역이 저장되었습니다.');
   }
 
+  recomputeNonSecAssetDetails();
   recomputeVirtualRentIncome();
   saveState();
   resetAssetEditMode();

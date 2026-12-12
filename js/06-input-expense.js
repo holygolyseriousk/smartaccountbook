@@ -157,6 +157,7 @@ document.querySelectorAll('.input-type-btn').forEach(btn => {
       refreshIncomeFormDropdowns();
     } else if (activeInputType === 'securities') {
       refreshSecuritiesFormDropdowns();
+      renderSecRecentLogs();
     } else if (activeInputType === 'debt') {
       refreshDebtFormDropdowns();
     } else if (activeInputType === 'asset') {
@@ -881,13 +882,27 @@ function startEditExpTx(txId) {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+const EXP_CAT_BADGE_COLORS = ['#e11d48', '#2563eb', '#d97706', '#0d9488', '#7c3aed', '#16a34a', '#475569', '#db2777', '#0284c7', '#ea580c'];
+
+function getExpenseCatBadgeColor(catName) {
+  const list = getExpenseCat1List();
+  const idx = list.indexOf(catName);
+  if (idx >= 0) return EXP_CAT_BADGE_COLORS[idx % EXP_CAT_BADGE_COLORS.length];
+  let hash = 0;
+  const s = String(catName || '');
+  for (let i = 0; i < s.length; i++) hash = ((hash << 5) - hash) + s.charCodeAt(i);
+  return EXP_CAT_BADGE_COLORS[Math.abs(hash) % EXP_CAT_BADGE_COLORS.length];
+}
+
 function syncExpFilterDropdowns() {
   const catSel = document.getElementById('expFilterCat');
   const paySel = document.getElementById('expFilterPay');
+  const userSel = document.getElementById('expFilterUser');
   if (!catSel || !paySel) return;
 
   const prevCat = catSel.value || 'ALL';
   const prevPay = paySel.value || 'ALL';
+  const prevUser = userSel ? (userSel.value || 'ALL') : 'ALL';
 
   const cats = [...new Set([...getExpenseCat1List(), ...(state.expenseTransactions || []).map(t => t.cat1)])];
   catSel.innerHTML = `<option value="ALL">전체 카테고리</option>` + cats.map(c => `<option value="${c}">${c}</option>`).join('');
@@ -905,6 +920,12 @@ function syncExpFilterDropdowns() {
   const pays = [...paySet];
   paySel.innerHTML = `<option value="ALL">전체 지불수단</option>` + pays.map(p => `<option value="${p}">${p}</option>`).join('');
   if (pays.includes(prevPay)) paySel.value = prevPay;
+
+  if (userSel) {
+    const users = [...new Set([...(state.users || []).map(u => u.name), ...(state.expenseTransactions || []).map(t => t.user)].filter(Boolean))];
+    userSel.innerHTML = `<option value="ALL">전체 사용자</option>` + users.map(u => `<option value="${u}">${u}</option>`).join('');
+    if (users.includes(prevUser)) userSel.value = prevUser;
+  }
 }
 
 function renderExpRecentLogs() {
@@ -914,6 +935,7 @@ function renderExpRecentLogs() {
 
   const fCat = document.getElementById('expFilterCat').value || 'ALL';
   const fPay = document.getElementById('expFilterPay').value || 'ALL';
+  const fUser = (document.getElementById('expFilterUser') && document.getElementById('expFilterUser').value) || 'ALL';
   const fDateMode = document.getElementById('expFilterDateMode').value || 'all';
 
   const pickBtn = document.getElementById('expFilterDatePickBtn');
@@ -922,7 +944,7 @@ function renderExpRecentLogs() {
     document.getElementById('expFilterDateText').textContent = expFilterCustomDate ? formatCompactDateDisplay(expFilterCustomDate) : '날짜 선택';
   }
 
-  const hasActiveFilter = fCat !== 'ALL' || fPay !== 'ALL' || fDateMode !== 'all';
+  const hasActiveFilter = fCat !== 'ALL' || fPay !== 'ALL' || fUser !== 'ALL' || fDateMode !== 'all';
   document.getElementById('expFilterResetBtn').style.display = hasActiveFilter ? '' : 'none';
 
   const curYM = ymKey(state.currentYear, state.currentMonth);
@@ -933,6 +955,7 @@ function renderExpRecentLogs() {
   let list = (state.expenseTransactions || []).slice();
   if (fCat !== 'ALL') list = list.filter(tx => tx.cat1 === fCat);
   if (fPay !== 'ALL') list = list.filter(tx => `${tx.payInst} · ${tx.payProd}` === fPay);
+  if (fUser !== 'ALL') list = list.filter(tx => (tx.user || '본인') === fUser);
   if (fDateMode === 'month') list = list.filter(tx => (tx.date || '').startsWith(curYM));
   else if (fDateMode === '7d') list = list.filter(tx => (tx.date || '') >= sevenIso);
   else if (fDateMode === 'custom' && expFilterCustomDate) list = list.filter(tx => tx.date === expFilterCustomDate);
@@ -956,7 +979,7 @@ function renderExpRecentLogs() {
       <div class="log-row-item ${editingExpTxId === tx.id ? 'editing-row' : ''}" data-edit-exptx="${tx.id}">
         <div class="log-left">
           <div class="log-top-line">
-            <span class="tx-badge" style="background:var(--col-expense);">${tx.cat1}</span>
+            <span class="tx-badge" data-quick-exp-cat="${tx.cat1}" style="background:${getExpenseCatBadgeColor(tx.cat1)}; cursor:pointer;" title="클릭하여 '${tx.cat1}' 카테고리만 필터">${tx.cat1}</span>
             <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>
             <strong>${tx.cat2} › ${tx.cat3}</strong>
             <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>
@@ -972,6 +995,16 @@ function renderExpRecentLogs() {
     `;
   }).join('');
 
+  el.querySelectorAll('[data-quick-exp-cat]').forEach(badge => {
+    badge.addEventListener('click', e => {
+      e.stopPropagation();
+      const catVal = badge.dataset.quickExpCat;
+      const catSel = document.getElementById('expFilterCat');
+      if (!catSel) return;
+      catSel.value = (catSel.value === catVal) ? 'ALL' : catVal;
+      renderExpRecentLogs();
+    });
+  });
   el.querySelectorAll('[data-edit-exptx]').forEach(row => {
     row.addEventListener('click', () => startEditExpTx(row.dataset.editExptx));
   });
@@ -1069,6 +1102,8 @@ document.getElementById('expCancelEditTopBtn').addEventListener('click', resetEx
 
 document.getElementById('expFilterCat').addEventListener('change', renderExpRecentLogs);
 document.getElementById('expFilterPay').addEventListener('change', renderExpRecentLogs);
+const expFilterUserEl = document.getElementById('expFilterUser');
+if (expFilterUserEl) expFilterUserEl.addEventListener('change', renderExpRecentLogs);
 document.getElementById('expFilterDateMode').addEventListener('change', e => {
   if (e.target.value === 'custom' && !expFilterCustomDate) {
     expFilterCustomDate = getTodayISO();
@@ -1084,6 +1119,7 @@ document.getElementById('expFilterDatePickBtn').addEventListener('click', () => 
 document.getElementById('expFilterResetBtn').addEventListener('click', () => {
   document.getElementById('expFilterCat').value = 'ALL';
   document.getElementById('expFilterPay').value = 'ALL';
+  if (document.getElementById('expFilterUser')) document.getElementById('expFilterUser').value = 'ALL';
   document.getElementById('expFilterDateMode').value = 'all';
   expFilterCustomDate = '';
   renderExpRecentLogs();

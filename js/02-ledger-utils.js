@@ -597,8 +597,145 @@ async function fetchLatestDividendPerShare(ticker) {
   }
 }
 
+function recomputeNonSecAssetDetails() {
+  const depGrp = (state.assetDetails || []).find(g => g.type === 'deposit' || g.catId === 'ast_dep');
+  const cashGrp = (state.assetDetails || []).find(g => g.type === 'cash' || g.catId === 'ast_cash');
+  const etcGrp = (state.assetDetails || []).find(g => g.type === 'etc' || g.catId === 'ast_etc');
+  const cutoffYM = ymKey(state.currentYear, state.currentMonth);
+
+  const classifyGroup = (catName) => {
+    const n = String(catName || '').trim();
+    if (!n || /부동산|증권|연금/.test(n)) return null;
+    if (/예금|적금|예적금|청약/.test(n)) return 'deposit';
+    if (/유동성|입출금|CMA|파킹|현금/.test(n)) return 'cash';
+    return 'etc';
+  };
+
+  const depMap = new Map();
+  const cashMap = new Map();
+  const etcMap = new Map();
+
+  const sorted = (state.assetTransactions || []).slice().sort((a, b) =>
+    (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (a.createdAt || 0) - (b.createdAt || 0))
+  );
+
+  sorted.forEach(tx => {
+    const txYM = (tx.date || '').slice(0, 7);
+    if (txYM && txYM > cutoffYM) return;
+    const gType = classifyGroup(tx.category);
+    if (!gType) return;
+
+    const dir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
+    const amt = Number(tx.amount) || 0;
+    const bank = (tx.bank || '직접입력').trim();
+    const acct = (tx.account || '기본 계좌').trim();
+    const prod = (tx.itemName || tx.category || '자산').trim();
+    const key = `${bank}|${acct}|${prod}`;
+
+    if (gType === 'deposit' || gType === 'cash') {
+      const targetMap = gType === 'deposit' ? depMap : cashMap;
+      if (!targetMap.has(key)) {
+        targetMap.set(key, {
+          institution: bank,
+          bank,
+          account: acct,
+          product: prod,
+          period: tx.endDate ? `${tx.date || ''} ~ ${tx.endDate}` : (tx.category || (gType === 'deposit' ? '예적금' : '입출금')),
+          rate: Number(tx.rate) || 0,
+          balance: 0
+        });
+      }
+      const row = targetMap.get(key);
+      row.balance += dir * amt;
+      if (dir > 0) {
+        if (Number(tx.rate) > 0) row.rate = Number(tx.rate);
+        if (tx.endDate) row.period = `${tx.date || ''} ~ ${tx.endDate}`;
+      }
+    } else {
+      if (!etcMap.has(key)) {
+        etcMap.set(key, {
+          institution: bank,
+          account: acct,
+          name: prod,
+          ticker: '',
+          tags: tx.category ? [`#${tx.category.replace(/\s+/g, '')}`] : [],
+          qty: 1,
+          avgPrice: 0,
+          curPrice: 0
+        });
+      }
+      const row = etcMap.get(key);
+      row.avgPrice = Math.max(0, row.avgPrice + dir * amt);
+      row.curPrice = row.avgPrice;
+    }
+  });
+
+  if (depGrp) depGrp.items = [...depMap.values()].filter(it => it.balance > 0);
+  if (cashGrp) cashGrp.items = [...cashMap.values()].filter(it => it.balance > 0);
+  if (etcGrp) etcGrp.items = [...etcMap.values()].filter(it => it.curPrice > 0);
+}
+
+function recomputeNationalPension() {
+  const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen' || g.type === 'pension');
+  if (!penGroup) return;
+
+  const baseObj = (state.nationalPensionBase && typeof state.nationalPensionBase === 'object')
+    ? state.nationalPensionBase
+    : { amount: 0, asOfDate: '', memo: '' };
+  const baseAmt = Math.max(0, Number(baseObj.amount) || 0);
+  const baseAsOf = String(baseObj.asOfDate || '').trim();
+  const baseMemo = String(baseObj.memo || '').trim();
+
+  const cutoffYM = ymKey(state.currentYear, state.currentMonth);
+  const npsRecords = [];
+  let payrollTotal = 0;
+
+  (state.payrollRecords || [])
+    .slice()
+    .sort((a, b) => (a.payDate !== b.payDate ? (a.payDate || '').localeCompare(b.payDate || '') : (a.payYM || '').localeCompare(b.payYM || '')))
+    .forEach(p => {
+      const empAmt = Number(p && p.deductions && p.deductions.nationalPension) || 0;
+      if (!(empAmt > 0)) return;
+      const pYM = (p.payDate || p.payYM || '').slice(0, 7);
+      if (pYM && pYM > cutoffYM) return;
+      // 기존 적립 기준일 이전(또는 같은 날) 급여분은 기존 적립금에 포함된 것으로 간주하여 중복 방지
+      if (baseAsOf && p.payDate && p.payDate <= baseAsOf) return;
+
+      const totalAmt = empAmt * 2; // 본인 50% + 회사 50%
+      payrollTotal += totalAmt;
+      npsRecords.push({
+        id: p.id,
+        payDate: p.payDate || `${p.payYM || cutoffYM}-25`,
+        payYM: p.payYM || pYM,
+        user: p.user || '본인',
+        empAmt,
+        companyAmt: empAmt,
+        totalAmt
+      });
+    });
+
+  penGroup.nationalPensionTotal = baseAmt + payrollTotal;
+  penGroup.nationalPensionMeta = {
+    baseAmt,
+    baseAsOf,
+    baseMemo,
+    payrollTotal,
+    records: npsRecords
+  };
+
+  // Sync updated pension total (including 국민연금) into Dashboard '연금' history
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const penCat = (state.categories.asset || []).find(c => c.id === penGroup.catId);
+  if (penCat) {
+    penCat.history = penCat.history || {};
+    penCat.history[curKey] = calcAssetGroupTotal(penGroup);
+  }
+}
+
 function recomputeAllDerivedLedgers() {
   recomputeSecuritiesFromLedger();
+  recomputeNationalPension();
+  recomputeNonSecAssetDetails();
   recomputeSecuritiesDividendIncome();
   recomputeSecuritiesCapitalGainIncome();
   recomputeCardInstallmentDebt();

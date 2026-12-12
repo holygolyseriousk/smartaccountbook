@@ -1175,6 +1175,7 @@ document.getElementById('payrollEntryForm').addEventListener('submit', e => {
   applyIncomeTransactionDelta(linkedTxObj, +1);
 
   recomputeVirtualRentIncome();
+  recomputeNationalPension();
   saveState();
   resetPayrollEditMode();
   renderAll();
@@ -1251,6 +1252,7 @@ function renderPayrollRecentLogs() {
       state.payrollRecords = (state.payrollRecords || []).filter(p => p.id !== id);
       if (editingPayrollId === id) resetPayrollEditMode();
       recomputeVirtualRentIncome();
+      recomputeNationalPension();
       saveState();
       renderAll();
       showToast('급여명세서와 연동 수입내역이 삭제되었습니다.');

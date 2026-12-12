@@ -496,3 +496,18 @@
       font-weight: 700;
     }
   }
+
+  /* v36.36 Invest 6-Month Trend: Landscape Only (Phone & Tablet Landscape) */
+  .trend-landscape-only {
+    display: none;
+  }
+  @media (orientation: portrait) and (min-width: 881px) {
+    .invest-top-grid {
+      grid-template-columns: 220px 1fr;
+    }
+  }
+  @media (orientation: landscape) {
+    .trend-landscape-only {
+      display: flex;
+    }
+  }

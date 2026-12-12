@@ -113,7 +113,12 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
   const gain = evalSum - costSum, rate = costSum > 0 ? (gain / costSum) * 100 : 0;
   const tags = [...new Set(items.flatMap(it => it.tags || []))].slice(0, 2);
   let taxChip = '';
-  if (group.type === 'pension') taxChip = `세액공제 잔여 ${fmtManwon(calcPensionTaxSummary(group).totalRem)}`;
+  if (group.type === 'pension') {
+    taxChip = `세액공제 잔여 ${fmtManwon(calcPensionTaxSummary(group).totalRem)}`;
+    if ((Number(group.nationalPensionTotal) || 0) > 0) {
+      tags.unshift(`국민연금 ${fmtCompact(group.nationalPensionTotal)}`);
+    }
+  }
   else if (cashSum > 0) tags.unshift(`예수금 ${fmtCompact(cashSum)}`);
   return { countText: `${items.length}종목`, profitHtml: formatPnlBadgeHtml(gain, rate, true), tags: tags.slice(0, 3), taxChip, subNote: '' };
 }
@@ -144,11 +149,11 @@ function renderInvestAnalysis() {
     return `<div class="pie-legend-item" data-open-asset="${s.id}"><div class="pie-legend-left"><span class="pie-dot" style="background:${s.color};"></span><span>${s.name}</span></div><div class="pie-legend-right"><span class="pie-legend-pct">${pct.toFixed(1)}%</span><span class="pie-legend-amt">${fmtCompact(s.value)}</span></div></div>`;
   }).join('');
 
-  const series3 = getLastNMonths(y, m, 3).map(mo => {
+  const series6 = getLastNMonths(y, m, 6).map(mo => {
     const a = getSectionTotal('asset', mo.y, mo.m), d = getSectionTotal('debt', mo.y, mo.m);
     return { label: mo.short, asset: a, net: a - d };
   });
-  const diff3m = series3[2].asset - series3[0].asset;
+  const diff6m = series6[series6.length - 1].asset - series6[0].asset;
 
   const cardsHtml = slices.map((s, idx) => {
     const sharePct = totalAsset > 0 ? (s.value / totalAsset) * 100 : 0;
@@ -192,11 +197,11 @@ function renderInvestAnalysis() {
         <div class="invest-panel-head"><span>자산 포트폴리오</span><span class="invest-panel-sub">${y}.${pad2(m)}</span></div>
         <div class="pie-wrap"><div class="pie-svg-box">${buildDonutPieSVG(slices, totalAsset)}</div><div class="pie-legend">${legendHtml}</div></div>
       </div>
-      <div class="invest-panel">
-        <div class="invest-panel-head"><span>최근 3개월 자산 변화</span><span class="invest-panel-sub ${profitClass(diff3m)}">3M ${profitSign(diff3m)}${fmtCompact(Math.abs(diff3m))}</span></div>
+      <div class="invest-panel trend-landscape-only">
+        <div class="invest-panel-head"><span>최근 6개월 자산 변화</span><span class="invest-panel-sub ${profitClass(diff6m)}">6M ${profitSign(diff6m)}${fmtCompact(Math.abs(diff6m))}</span></div>
         <div class="trend3-wrap">
           <div class="trend3-legend"><span><i class="pie-dot" style="background:var(--col-asset); display:inline-block;"></i> 총자산</span><span><i class="pie-dot" style="background:var(--col-income); display:inline-block;"></i> 순자산</span></div>
-          ${build3MonthAssetChartSVG(series3)}
+          ${build3MonthAssetChartSVG(series6)}
         </div>
       </div>
     </div>
@@ -319,7 +324,8 @@ function renderAssetDetailModal() {
   document.getElementById('assetModalTitle').textContent = cat.name;
 
   const body = document.getElementById('assetModalBody');
-  if (!group || ((!group.items || !group.items.length) && (!group.accountMeta || !Object.keys(group.accountMeta).length))) {
+  const hasNpsBlock = group && group.type === 'pension';
+  if (!group || (!hasNpsBlock && (!group.items || !group.items.length) && (!group.accountMeta || !Object.keys(group.accountMeta).length))) {
     body.innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-muted);">등록된 상세 내역이 없습니다.</div>`;
     return;
   }
@@ -471,6 +477,7 @@ function renderAssetDetailModal() {
   const sumCost = filtered.reduce((s, it) => s + it.qty * it.avgPrice, 0);
   const sumEval = filtered.reduce((s, it) => s + it.qty * it.curPrice, 0);
   const totalCash = activeHashtagFilter === 'ALL' ? Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0) : 0;
+  const npsTotal = (group.type === 'pension' && activeHashtagFilter === 'ALL') ? (Number(group.nationalPensionTotal) || 0) : 0;
   const sumGain = sumEval - sumCost, sumRate = sumCost > 0 ? (sumGain / sumCost) * 100 : 0;
 
   let pensionBannerHtml = '';
@@ -606,13 +613,18 @@ function renderAssetDetailModal() {
       ${allTags.map(t => `<button type="button" class="htag-btn ${activeHashtagFilter === t ? 'active' : ''}" data-htag="${t}">${t} (${items.filter(it => (it.tags || []).includes(t)).length})</button>`).join('')}
     </div>
     <div class="detail-summary-strip">
-      <div class="detail-stat"><div class="detail-stat-label">${activeHashtagFilter === 'ALL' ? '총 평가+예수금' : `${activeHashtagFilter} 평가금액`}</div><div class="detail-stat-val">${fmtNum(sumEval + totalCash)}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">${activeHashtagFilter === 'ALL' ? (group.type === 'pension' ? '총 평가+예수금+국민연금' : '총 평가+예수금') : `${activeHashtagFilter} 평가금액`}</div><div class="detail-stat-val">${fmtNum(sumEval + totalCash + npsTotal)}원</div></div>
       <div class="detail-stat"><div class="detail-stat-label">매입금액 (평잔합계)</div><div class="detail-stat-val">${fmtNum(sumCost)}원</div></div>
       <div class="detail-stat"><div class="detail-stat-label">평가수익</div><div class="detail-stat-val ${pnlToneClass(sumGain)}">${profitSign(sumGain)}${fmtNum(Math.abs(sumGain))}원</div></div>
       <div class="detail-stat"><div class="detail-stat-label">수익률</div><div class="detail-stat-val ${pnlToneClass(sumRate)}">${profitSign(sumRate)}${Math.abs(sumRate).toFixed(2)}%</div></div>
     </div>
+    ${group.type === 'pension' ? buildNationalPensionCardHtml(group) : ''}
     ${groupedHtml}
   `;
+
+  if (group.type === 'pension') {
+    bindNationalPensionEvents(body, group);
+  }
 
   body.querySelectorAll('.group-acct-head').forEach(hdr => {
     hdr.addEventListener('click', () => {
@@ -1572,5 +1584,128 @@ function openInlineRealEstateEditor(container, reGroup, itemIdx) {
     renderAssetDetailModal();
     renderAll();
     showToast(`'${it.name}' 시세(${fmtNum(nextVal)}원) 및 설정이 저장되었습니다.`);
+  });
+}
+
+
+/* ================= NATIONAL PENSION (국민연금) CARD & BASE EDITOR (v36.36) ================= */
+function buildNationalPensionCardHtml(penGroup) {
+  const meta = (penGroup && penGroup.nationalPensionMeta) || { baseAmt: 0, baseAsOf: '', baseMemo: '', payrollTotal: 0, records: [] };
+  const total = Number(penGroup && penGroup.nationalPensionTotal) || 0;
+  const recs = Array.isArray(meta.records) ? meta.records.slice().reverse() : [];
+  const stateKey = 'ast_pen|국민연금공단|국민연금';
+  const isExpanded = expandedAcctKeys.has(stateKey);
+
+  const rowsHtml = recs.length
+    ? recs.map(r => `
+        <tr>
+          <td style="text-align:left; font-weight:700; color:var(--text-muted);">${r.payDate}</td>
+          <td style="text-align:left;">${r.payYM} 급여 (${r.user})</td>
+          <td>${fmtNum(r.empAmt)}원</td>
+          <td>${fmtNum(r.companyAmt)}원</td>
+          <td class="td-main" style="color:var(--col-income);">+${fmtNum(r.totalAmt)}원</td>
+        </tr>
+      `).join('')
+    : `<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:10px;">급여명세서에서 자동 적립된 국민연금 내역이 없습니다.</td></tr>`;
+
+  return `
+    <div class="group-inst-card" style="border-color:color-mix(in srgb, var(--col-purple) 45%, var(--border-strong));">
+      <div class="group-inst-head">
+        <span>■ 국민연금 (공적연금)</span>
+        <div class="group-inst-actions">
+          <button type="button" class="btn-mini" id="openNpsBaseEditorBtn">기존 적립분 입력/수정</button>
+          <span style="color:var(--col-purple);">총 ${fmtNum(total)}원</span>
+        </div>
+      </div>
+      <div id="npsBaseEditorSlot"></div>
+      <div class="group-acct-block ${isExpanded ? '' : 'collapsed'}" data-acct-state-key="${stateKey}">
+        <div class="group-acct-head" title="클릭하여 월별 적립내역 펼치기/접기">
+          <div class="acct-head-left">
+            <span class="acct-caret">▼</span>
+            <span>국민연금 적립금</span>
+            <span class="cat-mgr-count">급여자동 ${recs.length}건</span>
+            <span class="acct-tax-pill">세액공제 한도 제외</span>
+          </div>
+          <div class="acct-head-right">
+            <span>기존 ${fmtCompact(meta.baseAmt)} + 급여 ${fmtCompact(meta.payrollTotal)} = <strong>${fmtNum(total)}원</strong></span>
+          </div>
+        </div>
+        <div class="group-acct-body">
+          <div style="padding:6px 11px; font-size:11px; color:var(--text-muted); background:var(--surface-2); border-bottom:1px solid var(--border); display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+            <span>기존 일괄 적립분: <strong style="color:var(--text);">${fmtNum(meta.baseAmt)}원</strong>${meta.baseAsOf ? ` (${meta.baseAsOf} 기준)` : ''}${meta.baseMemo ? ` · ${meta.baseMemo}` : ''}</span>
+            <span>급여명세서 본인 공제 × 2 (회사 50% 합산) 자동 반영</span>
+          </div>
+          <div class="detail-table-wrap">
+            <table class="detail-table" style="min-width:440px;">
+              <thead>
+                <tr>
+                  <th style="text-align:left;">지급일(적립일)</th>
+                  <th style="text-align:left;">귀속연월</th>
+                  <th>본인 부담(50%)</th>
+                  <th>회사 부담(50%)</th>
+                  <th>월 총 적립액</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function bindNationalPensionEvents(container, penGroup) {
+  const openBtn = container.querySelector('#openNpsBaseEditorBtn');
+  const slot = container.querySelector('#npsBaseEditorSlot');
+  if (!openBtn || !slot) return;
+
+  openBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    const base = (state.nationalPensionBase && typeof state.nationalPensionBase === 'object')
+      ? state.nationalPensionBase
+      : { amount: 0, asOfDate: '', memo: '' };
+    slot.innerHTML = `
+      <div class="cat-editor-box" style="margin:8px 10px; border-left:4px solid var(--col-purple);">
+        <div style="font-size:12px; font-weight:800; color:var(--col-purple); margin-bottom:7px;">✎ 국민연금 기존 적립분 일괄 입력</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:7px;">
+          <div class="field">
+            <label>기존 누적 적립 총액 (원 · 본인+회사 합산)</label>
+            <input type="text" inputmode="numeric" id="npsBaseAmtInput" value="${Number(base.amount) > 0 ? fmtNum(base.amount) : ''}" placeholder="예: 35,000,000" style="text-align:right; font-weight:800;" />
+          </div>
+          <div class="field">
+            <label>기준일 (선택 · 이 날짜 이후 급여부터 자동 합산)</label>
+            <input type="date" id="npsBaseDateInput" value="${base.asOfDate || ''}" />
+          </div>
+        </div>
+        <div class="field" style="margin-bottom:8px;">
+          <input type="text" id="npsBaseMemoInput" value="${String(base.memo || '').replace(/"/g, '&quot;')}" placeholder="메모 (예: 국민연금공단 조회 기준)" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:6px;">
+          <button type="button" class="btn-outline" id="npsBaseCancelBtn" style="padding:6px 11px; font-size:12px;">취소</button>
+          <button type="button" class="btn-primary" id="npsBaseSaveBtn" style="padding:6px 13px; font-size:12px; background:var(--col-purple); border-color:var(--col-purple);">저장</button>
+        </div>
+      </div>
+    `;
+    const amtInp = slot.querySelector('#npsBaseAmtInput');
+    if (amtInp) {
+      amtInp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(amtInp.value, false);
+        if (amtInp.value !== fmt) amtInp.value = fmt;
+      });
+    }
+    slot.querySelector('#npsBaseCancelBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+    slot.querySelector('#npsBaseSaveBtn').addEventListener('click', () => {
+      state.nationalPensionBase = {
+        amount: parseNum(amtInp.value) || 0,
+        asOfDate: (slot.querySelector('#npsBaseDateInput').value || '').trim(),
+        memo: (slot.querySelector('#npsBaseMemoInput').value || '').trim()
+      };
+      recomputeNationalPension();
+      saveState();
+      renderAssetDetailModal();
+      renderAll();
+      showToast('국민연금 기존 적립분이 반영되었습니다.');
+    });
   });
 }

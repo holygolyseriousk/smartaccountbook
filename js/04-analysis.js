@@ -793,7 +793,7 @@ function renderExpenseSubAnalysis() {
     ` : '';
 
     return `
-      <div class="inst-block" data-inst-id="${inst.id}" data-inst-idx="${instIdx}" ${reorderMode ? 'draggable="true"' : ''}>
+      <div class="inst-block collapsed" data-inst-id="${inst.id}" data-inst-idx="${instIdx}" ${reorderMode ? 'draggable="true"' : ''}>
         <div class="inst-header">
           <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge">총합계</span>${instOrdBtns}</div>
           <div class="num-cell prev">${fmtNum(instPrev)}원</div>
