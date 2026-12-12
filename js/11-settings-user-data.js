@@ -417,35 +417,33 @@ document.getElementById('saveRentConvRateBtn').addEventListener('click', () => {
   showToast(`기본 전월세전환율이 연 ${val}%로 저장되었습니다.`);
 });
 
-function getEmptyState() {
-  const empty = getDefaultState();
-  ensureCategoryHierarchy(empty);
-  empty.secTransactions = [];
-  empty.expenseTransactions = [];
-  empty.incomeTransactions = [];
-  empty.debtTransactions = [];
-  empty.assetTransactions = [];
-  empty.virtualIncomeTransactions = [];
-  empty.payrollRecords = [];
-  empty.annualSalaryOverride = 0;
-  empty.logs = [];
-  empty.lastPriceSync = null;
+function zeroAllDataOnly(targetState) {
+  if (!targetState) return;
+  targetState.secTransactions = [];
+  targetState.expenseTransactions = [];
+  targetState.incomeTransactions = [];
+  targetState.debtTransactions = [];
+  targetState.assetTransactions = [];
+  targetState.virtualIncomeTransactions = [];
+  targetState.payrollRecords = [];
+  targetState.annualSalaryOverride = 0;
+  targetState.logs = [];
+  targetState.lastPriceSync = null;
 
-  const curKey = ymKey(empty.currentYear, empty.currentMonth);
   ['income', 'expense', 'asset', 'debt'].forEach(sec => {
-    (empty.categories[sec] || []).forEach(c => {
-      c.history = { [curKey]: 0 };
-      if (c.baseHistory) c.baseHistory = { [curKey]: 0 };
-      c.reason = '데이터 초기화됨';
+    (targetState.categories[sec] || []).forEach(c => {
+      c.history = {};
+      if (c.baseHistory) c.baseHistory = {};
+      c.reason = '';
     });
   });
 
-  (empty.paymentHierarchy || []).forEach(inst => {
+  (targetState.paymentHierarchy || []).forEach(inst => {
     (inst.methods || []).forEach(m => {
       if (m.creditUsed !== undefined) m.creditUsed = 0;
       (m.products || []).forEach(p => {
-        p.history = { [curKey]: 0 };
-        p.perfHistory = { [curKey]: 0 };
+        p.history = {};
+        p.perfHistory = {};
         (p.benefitCategories || []).forEach(bc => {
           (bc.areas || []).forEach(a => { a.amount = 0; a.count = 0; });
         });
@@ -453,7 +451,7 @@ function getEmptyState() {
     });
   });
 
-  (empty.accountHierarchy || []).forEach(inst => {
+  (targetState.accountHierarchy || []).forEach(inst => {
     (inst.products || []).forEach(p => {
       (p.accounts || []).forEach(acc => {
         acc.baseCash = 0;
@@ -461,15 +459,34 @@ function getEmptyState() {
       });
     });
   });
-  syncAccountRegistryToApp(empty);
 
-  (empty.assetDetails || []).forEach(grp => {
+  (targetState.assetDetails || []).forEach(grp => {
     if (grp.baseItems) grp.baseItems = [];
     grp.items = [];
     if (grp.accountMeta) grp.accountMeta = {};
   });
+}
 
+function getEmptyState() {
+  const empty = getDefaultState();
+  ensureCategoryHierarchy(empty);
+  zeroAllDataOnly(empty);
+  syncAccountRegistryToApp(empty);
   return empty;
+}
+
+function clearSavedSettingsOnly(targetState) {
+  if (!targetState) return;
+  targetState.categories = {
+    income: [],
+    expense: [],
+    asset: [],
+    debt: []
+  };
+  targetState.accountHierarchy = [];
+  targetState.paymentHierarchy = [];
+  targetState.users = [];
+  targetState.rentConversionRate = 0;
 }
 
 function snapshotPresetSetup(curState) {
@@ -482,7 +499,7 @@ function snapshotPresetSetup(curState) {
     accountHierarchy: clone(curState.accountHierarchy),
     paymentHierarchy: clone(curState.paymentHierarchy),
     users: clone(curState.users),
-    rentConvRate: curState.rentConvRate
+    rentConvRate: curState.rentConversionRate
   };
 }
 
@@ -498,13 +515,15 @@ function applyPresetSetup(targetState, snap) {
 }
 
 document.getElementById('clearAllDataBtn').addEventListener('click', () => {
-  if (!confirm('거래·잔액 데이터만 0원으로 비우고, 현재 등록된 계좌·분류·사용자 설정은 유지하시겠습니까?')) return;
+  if (!confirm('입력된 모든 데이터(지출·수입·증권·자산·부채·급여·잔액·이력)를 삭제하시겠습니까? (샘플 데이터는 복원되지 않습니다)')) return;
   const keepSetup = snapshotPresetSetup(state);
   state = getEmptyState();
   applyPresetSetup(state, keepSetup);
+  zeroAllDataOnly(state);
   ensureCategoryHierarchy(state);
   syncAccountRegistryToApp(state);
   recomputeAllDerivedLedgers();
+  zeroAllDataOnly(state);
   saveState();
   resetExpEditMode();
   resetIncEditMode();
@@ -515,28 +534,16 @@ document.getElementById('clearAllDataBtn').addEventListener('click', () => {
   resetGenEditMode();
   renderAll();
   closeSettingsModal('dataSettingsModal');
-  showToast('거래 데이터가 0원으로 초기화되었습니다. (계좌·분류 설정 유지)');
+  showToast('입력된 모든 데이터가 삭제되었습니다.');
 });
 
 document.getElementById('resetDataBtn').addEventListener('click', () => {
-  if (!confirm('샘플 데이터로 되돌리시겠습니까? (현재 등록된 계좌·분류·사용자 설정은 유지됩니다)')) return;
-  const keepSetup = snapshotPresetSetup(state);
-  state = getDefaultState();
-  applyPresetSetup(state, keepSetup);
-  ensureCategoryHierarchy(state);
-  syncAccountRegistryToApp(state);
-  recomputeAllDerivedLedgers();
+  if (!confirm('저장된 모든 설정 데이터(계좌·카드·분류·사용자·임대전환율)를 삭제하시겠습니까?')) return;
+  clearSavedSettingsOnly(state);
   saveState();
-  resetExpEditMode();
-  resetIncEditMode();
-  resetPayrollEditMode();
-  resetDebtEditMode();
-  resetAssetEditMode();
-  resetSecEditMode();
-  resetGenEditMode();
   renderAll();
   closeSettingsModal('dataSettingsModal');
-  showToast('샘플 데이터로 복원되었습니다. (계좌·분류 설정 유지)');
+  showToast('저장된 모든 설정 데이터가 삭제되었습니다. 백업본으로 복원하세요.');
 });
 
 /* ================= 5-C. DATA MANAGEMENT: SETTINGS TEXT BACKUP & TX .TXT EXPORT/RESTORE (v26) ================= */

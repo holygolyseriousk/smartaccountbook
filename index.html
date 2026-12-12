@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.19" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.19" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.19" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.19" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.19" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.19" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.20" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.20" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.20" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.20" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.20" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.20" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.19</span>
+      <span class="version-text">v36.20</span>
     </div>
   </header>
 
@@ -1611,22 +1611,22 @@
           </div>
         </div>
 
-        <!-- 4-3. 초기화 -->
+        <!-- 4-3. 초기화 (데이터 초기화 / 설정 초기화 분리, 샘플 미복원) -->
         <div id="data-sub-reset" class="data-subpanel">
           <div class="cat-editor-box" style="margin-bottom:0;">
-            <div style="font-size:13px; font-weight:800; margin-bottom:4px;">빈 데이터 초기화 (0원 시작)</div>
+            <div style="font-size:13px; font-weight:800; margin-bottom:4px;">데이터 초기화</div>
             <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px;">
-              등록된 분류·계좌 틀은 유지하면서 모든 샘플 금액과 거래 내역을 0원으로 비웁니다.
+              입력된 모든 거래·잔액·급여·장부 데이터를 삭제하고 0원으로 비웁니다. (등록된 설정값 유지 · 샘플 미복원)
             </div>
-            <button type="button" id="clearAllDataBtn" class="btn-primary" style="width:100%; background:var(--col-slate); border-color:var(--col-slate);">빈 데이터 초기화 (0원 시작)</button>
+            <button type="button" id="clearAllDataBtn" class="btn-danger" style="width:100%; padding:9px 12px; font-size:12.5px;">데이터 초기화 (입력데이터 전체 삭제)</button>
           </div>
 
           <div class="cat-editor-box" style="margin-bottom:0;">
-            <div style="font-size:13px; font-weight:800; margin-bottom:4px;">샘플 데이터 초기화</div>
+            <div style="font-size:13px; font-weight:800; margin-bottom:4px;">설정 초기화</div>
             <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px;">
-              모든 분류와 거래 내역을 앱 최초 샘플 상태로 되돌립니다.
+              저장된 계좌·카드·분류·사용자·임대전환율 설정 데이터를 모두 삭제(초기화)합니다. 백업본으로 다시 복원할 때 사용하세요.
             </div>
-            <button type="button" id="resetDataBtn" class="btn-danger" style="width:100%; padding:9px 12px; font-size:12.5px;">샘플 데이터 초기화</button>
+            <button type="button" id="resetDataBtn" class="btn-primary" style="width:100%; background:var(--col-slate); border-color:var(--col-slate);">설정 초기화 (저장된 설정 모두 삭제)</button>
           </div>
         </div>
       </div>
@@ -1734,17 +1734,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.19"></script>
-  <script src="js/02-ledger-utils.js?v=36.19"></script>
-  <script src="js/03-dashboard.js?v=36.19"></script>
-  <script src="js/04-analysis.js?v=36.19"></script>
-  <script src="js/05-invest.js?v=36.19"></script>
-  <script src="js/06-input-expense.js?v=36.19"></script>
-  <script src="js/07-input-income-payroll.js?v=36.19"></script>
-  <script src="js/08-input-asset-debt.js?v=36.19"></script>
-  <script src="js/09-input-securities.js?v=36.19"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.19"></script>
-  <script src="js/11-settings-user-data.js?v=36.19"></script>
-  <script src="js/12-app-init.js?v=36.19"></script>
+  <script src="js/01-state.js?v=36.20"></script>
+  <script src="js/02-ledger-utils.js?v=36.20"></script>
+  <script src="js/03-dashboard.js?v=36.20"></script>
+  <script src="js/04-analysis.js?v=36.20"></script>
+  <script src="js/05-invest.js?v=36.20"></script>
+  <script src="js/06-input-expense.js?v=36.20"></script>
+  <script src="js/07-input-income-payroll.js?v=36.20"></script>
+  <script src="js/08-input-asset-debt.js?v=36.20"></script>
+  <script src="js/09-input-securities.js?v=36.20"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.20"></script>
+  <script src="js/11-settings-user-data.js?v=36.20"></script>
+  <script src="js/12-app-init.js?v=36.20"></script>
 </body>
 </html>
