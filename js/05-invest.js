@@ -390,6 +390,7 @@ function renderAssetDetailModal() {
       <div class="detail-table-wrap" style="border:1px solid var(--border);"><table class="detail-table"><thead><tr><th>종목명 / 구분</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(filtered, group)}</tbody></table></div>
     `;
     bindHashtagButtons(body);
+    bindStockTagEditors(body, group);
     return;
   }
 
@@ -539,11 +540,22 @@ function renderAssetDetailModal() {
   bindHashtagButtons(body);
 }
 
+function safeNormalizeTags(raw) {
+  if (typeof normalizeHashtags === 'function') return normalizeHashtags(raw);
+  const parts = String(raw || '').split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+  const out = [];
+  parts.forEach(p => {
+    const tag = p.startsWith('#') ? p : `#${p}`;
+    if (tag.length > 1 && !out.includes(tag)) out.push(tag);
+  });
+  return out;
+}
+
 function updateStockHashtagsEverywhere(itemObj, newTagsRaw) {
-  const tags = normalizeHashtags(newTagsRaw);
+  if (!itemObj) return;
+  const tags = safeNormalizeTags(newTagsRaw);
   itemObj.tags = tags;
 
-  // Also sync to matching baseItems so recomputeSecuritiesFromLedger preserves them
   (state.assetDetails || []).forEach(grp => {
     (grp.baseItems || []).forEach(b => {
       if (b.institution === itemObj.institution && b.account === itemObj.account && b.name === itemObj.name) {
@@ -557,7 +569,6 @@ function updateStockHashtagsEverywhere(itemObj, newTagsRaw) {
     });
   });
 
-  // Also update matching secTransactions tags if present
   (state.secTransactions || []).forEach(tx => {
     if (tx.institution === itemObj.institution && tx.account === itemObj.account && tx.itemName === itemObj.name) {
       tx.tags = tags.slice();
@@ -572,13 +583,20 @@ function updateStockHashtagsEverywhere(itemObj, newTagsRaw) {
 function buildHoldingsRowsHtml(rows, groupObj) {
   const allGrpItems = (groupObj && groupObj.items) || [];
   return rows.map(it => {
-    const gIdx = allGrpItems.indexOf(it);
+    let gIdx = allGrpItems.indexOf(it);
+    if (gIdx < 0 && allGrpItems.length) {
+      gIdx = allGrpItems.findIndex(x =>
+        (x.name || '') === (it.name || '') &&
+        (x.institution || '') === (it.institution || '') &&
+        (x.account || '') === (it.account || '')
+      );
+    }
     const cost = it.qty * it.avgPrice, ev = it.qty * it.curPrice;
     const gain = ev - cost, rate = cost > 0 ? (gain / cost) * 100 : 0;
     const cls = pnlToneClass(gain);
     const tagsHtml = (it.tags || []).map(t => `<span class="inline-htag">${t}</span>`).join('');
     const tagBtnHtml = (groupObj && gIdx >= 0)
-      ? `<button type="button" class="btn-mini" style="padding:1px 6px; font-size:10px;" data-edit-stock-tag="${gIdx}" title="해시태그 추가/수정">${(it.tags && it.tags.length) ? '태그수정' : '+ 태그'}</button>`
+      ? `<button type="button" class="btn-mini" style="padding:2px 7px; font-size:10.5px;" data-edit-stock-tag="${gIdx}" title="해시태그 추가/수정">${(it.tags && it.tags.length) ? '태그수정' : '+ 태그'}</button>`
       : '';
     return `
       <tr>
@@ -597,18 +615,59 @@ function buildHoldingsRowsHtml(rows, groupObj) {
   }).join('');
 }
 
+function openInlineStockTagEditor(container, groupObj, itemIdx) {
+  const target = groupObj && Array.isArray(groupObj.items) ? groupObj.items[itemIdx] : null;
+  if (!target) return;
+
+  const existingBox = container.querySelector('#inlineStockTagEditorBox');
+  if (existingBox) existingBox.remove();
+
+  const box = document.createElement('div');
+  box.id = 'inlineStockTagEditorBox';
+  box.style.cssText = 'margin-bottom:10px; padding:9px 11px; background:var(--surface-2); border:1px solid var(--col-asset); display:flex; flex-wrap:wrap; align-items:center; gap:6px;';
+  const curVal = (target.tags || []).join(' ').split('"').join('&quot;');
+  box.innerHTML = `
+    <span style="font-size:12px; font-weight:800; color:var(--text);">'${target.name}' 태그:</span>
+    <input type="text" id="inlineStockTagInput" value="${curVal}" placeholder="예: #월배당 #미국배당" style="flex:1; min-width:160px; height:32px; padding:4px 8px; border:1px solid var(--border-strong); background:var(--surface); color:var(--text); font-size:12px;" />
+    <button type="button" class="btn-mini accent" id="inlineStockTagSaveBtn" style="padding:6px 11px;">저장</button>
+    <button type="button" class="btn-mini" id="inlineStockTagClearBtn" style="padding:6px 9px;">비우기</button>
+    <button type="button" class="btn-mini" id="inlineStockTagCancelBtn" style="padding:6px 9px;">취소</button>
+  `;
+
+  const strip = container.querySelector('.detail-summary-strip');
+  if (strip && strip.parentNode) strip.parentNode.insertBefore(box, strip);
+  else container.prepend(box);
+
+  const inp = document.getElementById('inlineStockTagInput');
+  if (inp) { inp.focus(); inp.select(); }
+
+  document.getElementById('inlineStockTagSaveBtn').addEventListener('click', () => {
+    updateStockHashtagsEverywhere(target, inp ? inp.value : '');
+  });
+  document.getElementById('inlineStockTagClearBtn').addEventListener('click', () => {
+    updateStockHashtagsEverywhere(target, '');
+  });
+  document.getElementById('inlineStockTagCancelBtn').addEventListener('click', () => {
+    box.remove();
+  });
+  if (inp) {
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        updateStockHashtagsEverywhere(target, inp.value);
+      }
+    });
+  }
+}
+
 function bindStockTagEditors(container, groupObj) {
   if (!groupObj || !Array.isArray(groupObj.items)) return;
   container.querySelectorAll('[data-edit-stock-tag]').forEach(btn => {
     btn.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
       const idx = Number(btn.dataset.editStockTag);
-      const target = groupObj.items[idx];
-      if (!target) return;
-      const curStr = (target.tags || []).join(' ');
-      const nextRaw = prompt(`'${target.name}' 해시태그 입력 (공백·쉼표 구분, 예: #월배당 #미국배당)`, curStr);
-      if (nextRaw === null) return;
-      updateStockHashtagsEverywhere(target, nextRaw);
+      openInlineStockTagEditor(container, groupObj, idx);
     });
   });
 }
