@@ -237,10 +237,14 @@ function renderInvestAnalysis() {
 }
 
 /* ================= ASSET DETAIL MODAL ================= */
-let activeAssetModalId = null, activeHashtagFilter = 'ALL';
+let activeAssetModalId = null, activeHashtagFilter = 'ALL', expandedAcctKeys = new Set();
 
 function openAssetDetailModal(catId) {
-  activeAssetModalId = catId; activeHashtagFilter = 'ALL';
+  if (activeAssetModalId !== catId) {
+    expandedAcctKeys = new Set();
+  }
+  activeAssetModalId = catId;
+  activeHashtagFilter = 'ALL';
   renderAssetDetailModal();
   document.getElementById('assetDetailModal').classList.add('open');
 }
@@ -461,8 +465,10 @@ function renderAssetDetailModal() {
       const cashPill = (activeHashtagFilter === 'ALL' && mInfo) ? `<span class="acct-cash-pill">예수금 ${fmtNum(acctCash)}원</span>` : '';
       const cntBadge = `<span class="cat-mgr-count">${acctItems.length}종목</span>`;
 
+      const acctStateKey = `${activeAssetModalId}|${instName}|${acctName}`;
+      const isExpanded = expandedAcctKeys.has(acctStateKey);
       acctsHtml += `
-        <div class="group-acct-block collapsed">
+        <div class="group-acct-block ${isExpanded ? '' : 'collapsed'}" data-acct-state-key="${acctStateKey.split('"').join('&quot;')}">
           <div class="group-acct-head" title="클릭하여 종목 펼치기/접기">
             <div class="acct-head-left">
               <span class="acct-caret">▼</span>
@@ -525,16 +531,33 @@ function renderAssetDetailModal() {
 
   body.querySelectorAll('.group-acct-head').forEach(hdr => {
     hdr.addEventListener('click', () => {
-      if (hdr.parentElement) hdr.parentElement.classList.toggle('collapsed');
+      const blk = hdr.parentElement;
+      if (!blk) return;
+      const nowCollapsed = blk.classList.toggle('collapsed');
+      const k = blk.dataset.acctStateKey;
+      if (k) {
+        if (nowCollapsed) expandedAcctKeys.delete(k);
+        else expandedAcctKeys.add(k);
+      }
     });
   });
   const expAcctsBtn = document.getElementById('modalExpandAcctsBtn');
   if (expAcctsBtn) {
-    expAcctsBtn.addEventListener('click', () => body.querySelectorAll('.group-acct-block').forEach(b => b.classList.remove('collapsed')));
+    expAcctsBtn.addEventListener('click', () => {
+      body.querySelectorAll('.group-acct-block').forEach(b => {
+        b.classList.remove('collapsed');
+        if (b.dataset.acctStateKey) expandedAcctKeys.add(b.dataset.acctStateKey);
+      });
+    });
   }
   const colAcctsBtn = document.getElementById('modalCollapseAcctsBtn');
   if (colAcctsBtn) {
-    colAcctsBtn.addEventListener('click', () => body.querySelectorAll('.group-acct-block').forEach(b => b.classList.add('collapsed')));
+    colAcctsBtn.addEventListener('click', () => {
+      body.querySelectorAll('.group-acct-block').forEach(b => {
+        b.classList.add('collapsed');
+        if (b.dataset.acctStateKey) expandedAcctKeys.delete(b.dataset.acctStateKey);
+      });
+    });
   }
   document.getElementById('modalSyncTickerBtn').addEventListener('click', () => syncAllTickerPrices(group.catId));
   bindHashtagButtons(body);

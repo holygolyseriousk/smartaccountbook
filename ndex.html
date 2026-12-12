@@ -1,0 +1,1750 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="자산관리" />
+  <title>가계자산관리앱 v36</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.18" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.18" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.18" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.18" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.18" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.18" />
+</head>
+<body>
+  <!-- TOP HEADER -->
+  <header class="app-header">
+    <div class="header-left">
+      <button id="globalReorderBtn" class="reorder-toggle-btn" type="button" title="카드/항목 순서 편집">순서편집</button>
+    </div>
+    <div class="header-title">가계자산관리앱</div>
+    <div class="header-right">
+      <button id="todayMonthBtn" class="today-month-btn" type="button" title="오늘 날짜의 월로 이동">당월</button>
+      <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
+        <span id="headerDateLabel">2026.12</span>
+      </button>
+      <span class="version-text">v36.18</span>
+    </div>
+  </header>
+
+  <!-- MAIN CONTENT -->
+  <main class="app-main">
+
+    <!-- 1. 대시보드 -->
+    <section id="tab-dashboard" class="tab-panel active">
+      <div id="dashUserFilterBar" class="user-filter-bar"></div>
+      <div id="dashboardContainer" class="dashboard-stack"></div>
+    </section>
+
+    <!-- 2. 수지분석 (지출 / 수입 / 연말정산) -->
+    <section id="tab-expense" class="tab-panel">
+      <div id="expUserFilterBar" class="user-filter-bar"></div>
+      <div id="analysisSubTabs" class="analysis-sub-bar">
+        <button type="button" class="analysis-sub-btn active" data-asub="expense" style="--sub-accent: var(--col-expense);">지출 분석</button>
+        <button type="button" class="analysis-sub-btn" data-asub="income" style="--sub-accent: var(--col-income);">수입 분석</button>
+        <button type="button" class="analysis-sub-btn" data-asub="tax" style="--sub-accent: var(--col-purple);">연말정산</button>
+      </div>
+      <div id="expenseAnalysisContainer"></div>
+    </section>
+
+    <!-- 3. 투자분석 -->
+    <section id="tab-invest" class="tab-panel">
+      <div id="investAnalysisContainer"></div>
+    </section>
+
+    <!-- 4. 입력 (4종류: 지출 / 수입 / 증권 / 자산·부채) -->
+    <section id="tab-input" class="tab-panel">
+      <div class="input-type-bar">
+        <button type="button" class="input-type-btn active" data-input-type="expense" style="--btn-accent: var(--col-expense);">지출</button>
+        <button type="button" class="input-type-btn" data-input-type="income"  style="--btn-accent: var(--col-income);">수입</button>
+        <button type="button" class="input-type-btn" data-input-type="securities" style="--btn-accent: var(--col-asset);">증권</button>
+        <button type="button" class="input-type-btn" data-input-type="asset" style="--btn-accent: var(--col-teal);">자산</button>
+        <button type="button" class="input-type-btn" data-input-type="debt" style="--btn-accent: var(--col-debt);">부채</button>
+      </div>
+
+      <!-- 4-0. 지출 입력 패널 (v14 Ultra-Compact Modern Layout) -->
+      <div id="input-sub-expense" class="input-subpanel active">
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-expense);">
+            <span>지출 내역 입력</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">대시보드·소비분석·카드실적 자동반영</span>
+          </div>
+
+          <div id="expEditBanner" class="edit-mode-banner" style="display:none;">
+            <span>✎ 선택한 지출 내역을 수정 중입니다.</span>
+            <button type="button" class="btn-mini" id="expCancelEditTopBtn">수정 취소</button>
+          </div>
+
+          <form id="expEntryForm">
+            <!-- 상단: 왼쪽(좁은 1x2: 날짜/사용자) | 오른쪽(1x2: 카테고리 3단 / 지불수단 3단) 같은 행 배치 -->
+            <div class="exp-top-split">
+              <div class="exp-col-stack">
+                <div class="field">
+                  <div class="field-label-row">
+                    <label>날짜</label>
+                    <button type="button" id="expTodayBtn" class="mini-today-pill">오늘</button>
+                  </div>
+                  <button type="button" id="expDateBtn" class="date-wheel-btn compact-date">
+                    <span id="expDateDisplay">26.12.10(목)</span>
+                  </button>
+                  <input type="hidden" id="expDateVal" />
+                </div>
+
+                <div class="field">
+                  <label>사용자</label>
+                  <select id="expUserSelect">
+                    <option value="본인">본인</option>
+                    <option value="가족/공동">가족/공동</option>
+                    <option value="회사/경비">회사/경비</option>
+                    <option value="기타">기타</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="exp-col-stack">
+                <div class="field">
+                  <label>카테고리 (대 › 중 › 소)</label>
+                  <div class="tier3-grid">
+                    <select id="expCat1"></select>
+                    <select id="expCat2"></select>
+                    <select id="expCat3"></select>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label>결제수단 (유형 › 금융사 › 상품)</label>
+                  <div class="tier3-grid">
+                    <select id="expPayType"></select>
+                    <select id="expPayInst"></select>
+                    <select id="expPayProd"></select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 중단 1행 통합: 금액 | 할부개월(+-제거 휠터치) | 혜택 | 추가할인 -->
+            <div class="exp-quad-row">
+              <!-- 1. 금액 + 빠른버튼 -->
+              <div class="exp-sub-card">
+                <div class="field">
+                  <label>금액 (원)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="expAmountInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums; font-size:14.5px; font-weight:800;" required />
+                </div>
+                <div class="quick-amt-row">
+                  <button type="button" class="quick-amt-btn" data-add-amt="10000">+1만</button>
+                  <button type="button" class="quick-amt-btn" data-add-amt="50000">+5만</button>
+                  <button type="button" class="quick-amt-btn" data-add-amt="100000">+10만</button>
+                </div>
+              </div>
+
+              <!-- 2. 할부개월(+-없이 휠선택) + 무이자할부 색버튼 -->
+              <div class="exp-sub-card">
+                <div class="field">
+                  <label id="expInstLabel">할부</label>
+                  <button type="button" class="inst-wheel-trigger" id="expInstDisplay" title="터치하여 할부개월 선택">일시불</button>
+                  <input type="hidden" id="expInstVal" value="1" />
+                </div>
+                <button type="button" id="expInstFreeBtn" class="color-toggle-btn off" disabled>무이자</button>
+              </div>
+
+              <!-- 3. 혜택금액 + 자동/수동 색버튼 -->
+              <div class="exp-sub-card">
+                <div class="field">
+                  <label id="expBenefitLabel">혜택 (0%)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="expBenefitInput" value="0" readonly style="text-align:right; font-variant-numeric:tabular-nums;" />
+                </div>
+                <button type="button" id="expBenefitAutoBtn" class="color-toggle-btn on" title="클릭하여 자동/수동 전환">자동</button>
+              </div>
+
+              <!-- 4. 추가할인 금액 + 적용/미적용 색버튼 -->
+              <div class="exp-sub-card">
+                <div class="field">
+                  <label>추가할인 (원)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="expDiscountInput" placeholder="0" disabled style="text-align:right; font-variant-numeric:tabular-nums;" />
+                </div>
+                <button type="button" id="expDiscountToggleBtn" class="color-toggle-btn off" title="추가 할인 적용/해제">미적용</button>
+              </div>
+            </div>
+
+            <!-- 하단 옵션(체크박스 대신 색버튼) + 메모 -->
+            <div class="exp-options-row">
+              <div class="exp-check-group">
+                <button type="button" id="expPerfBtn" class="color-toggle-btn on opt-pill-btn">카드 실적 포함</button>
+                <button type="button" id="expTaxBtn" class="color-toggle-btn on opt-pill-btn">연말정산 포함</button>
+              </div>
+              <div class="field" style="flex:1; min-width:160px;">
+                <input type="text" id="expMemoInput" placeholder="메모 입력 후 Enter 시 저장" />
+              </div>
+            </div>
+
+            <!-- 미리보기 바 -->
+            <div id="expPreviewBox" class="sec-preview-box" style="border-left-color:var(--col-expense); margin-bottom:10px;"></div>
+
+            <!-- 저장 버튼 -->
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+              <button type="button" class="btn-outline" id="expCancelEditBtn" style="display:none;">취소</button>
+              <button type="submit" class="btn-primary" id="expSubmitBtn" style="min-width:140px; background:var(--col-expense); border-color:var(--col-expense);">내역 저장하기</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-expense);">
+            <span>최근 지출 입력 목록</span>
+            <span id="expFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+          </div>
+
+          <div class="exp-filter-bar">
+            <select id="expFilterCat" title="카테고리별 필터"></select>
+            <select id="expFilterPay" title="지불수단별 필터"></select>
+            <select id="expFilterDateMode" title="날짜별 필터">
+              <option value="all">전체 날짜</option>
+              <option value="month">당월</option>
+              <option value="7d">최근 7일</option>
+              <option value="custom">특정 날짜 선택</option>
+            </select>
+            <button type="button" id="expFilterDatePickBtn" class="date-wheel-btn filter-date-btn" style="display:none;">
+              <span id="expFilterDateText">날짜 선택</span>
+            </button>
+            <button type="button" id="expFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
+          </div>
+
+          <div id="expRecentLogs"></div>
+        </div>
+      </div>
+
+      <!-- 4-1. 수입 입력 패널 (v36: 일반 수입 + 급여명세서 Gemini 스캔) -->
+      <div id="input-sub-income" class="input-subpanel">
+        <div class="inc-mode-bar" id="incModeBar">
+          <button type="button" class="inc-mode-btn active" data-inc-mode="general">일반 수입 입력</button>
+          <button type="button" class="inc-mode-btn payroll-mode" data-inc-mode="payroll">급여명세서 (스캔)</button>
+        </div>
+
+        <div id="incGeneralModeWrap">
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-income);">
+            <span>수입 내역 입력</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">대시보드 소득현황 자동반영</span>
+          </div>
+
+          <div id="incEditBanner" class="edit-mode-banner" style="display:none;">
+            <span>✎ 선택한 수입 내역을 수정 중입니다.</span>
+            <button type="button" class="btn-mini" id="incCancelEditTopBtn">수정 취소</button>
+          </div>
+
+          <form id="incEntryForm">
+            <!-- 상단: 왼쪽(1x2: 날짜/사용자) | 오른쪽(1x2: 수입 카테고리 / 입금계좌) -->
+            <div class="exp-top-split">
+              <div class="exp-col-stack">
+                <div class="field">
+                  <div class="field-label-row">
+                    <label>날짜</label>
+                    <button type="button" id="incTodayBtn" class="mini-today-pill">오늘</button>
+                  </div>
+                  <button type="button" id="incDateBtn" class="date-wheel-btn compact-date">
+                    <span id="incDateDisplay">26.12.10(목)</span>
+                  </button>
+                  <input type="hidden" id="incDateVal" />
+                </div>
+
+                <div class="field">
+                  <label>사용자</label>
+                  <select id="incUserSelect">
+                    <option value="본인">본인</option>
+                    <option value="가족/공동">가족/공동</option>
+                    <option value="기타">기타</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="exp-col-stack">
+                <div class="field">
+                  <label>수입 카테고리 (대분류 › 중분류)</label>
+                  <div class="tier2-grid">
+                    <select id="incCat1"></select>
+                    <select id="incCat2"></select>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label>입금계좌 (금융사 › 계좌)</label>
+                  <div class="tier2-grid">
+                    <select id="incBankSelect"></select>
+                    <select id="incAcctSelect"></select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 중단: 금액(+1만/+5만/+10만/+50만) | 옵션(연말정산 색버튼) + 메모 -->
+            <div class="inc-mid-grid">
+              <div class="exp-sub-card">
+                <div class="field">
+                  <label>수입 금액 (원)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="incAmountInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums; font-size:15px; font-weight:800;" required />
+                </div>
+                <div class="quick-amt-row quad">
+                  <button type="button" class="quick-amt-btn inc-quick-btn" data-inc-add="10000">+1만</button>
+                  <button type="button" class="quick-amt-btn inc-quick-btn" data-inc-add="50000">+5만</button>
+                  <button type="button" class="quick-amt-btn inc-quick-btn" data-inc-add="100000">+10만</button>
+                  <button type="button" class="quick-amt-btn inc-quick-btn" data-inc-add="500000">+50만</button>
+                </div>
+              </div>
+
+              <div class="exp-sub-card">
+                <div class="field">
+                  <label>메모</label>
+                  <input type="text" id="incMemoInput" placeholder="예: 12월 급여, 배당금, 월세 입금" />
+                </div>
+                <div class="exp-check-group">
+                  <button type="button" id="incTaxBtn" class="color-toggle-btn on opt-pill-btn">연말정산 포함</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 미리보기 바 -->
+            <div id="incPreviewBox" class="sec-preview-box" style="border-left-color:var(--col-income); margin-bottom:10px;"></div>
+
+            <!-- 저장 버튼 -->
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+              <button type="button" class="btn-outline" id="incCancelEditBtn" style="display:none;">취소</button>
+              <button type="submit" class="btn-primary" id="incSubmitBtn" style="min-width:140px; background:var(--col-income); border-color:var(--col-income);">수입 저장하기</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-income);">
+            <span>최근 수입 입력 목록</span>
+            <span id="incFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+          </div>
+
+          <div class="exp-filter-bar">
+            <select id="incFilterKind" title="수익구분 필터">
+              <option value="ALL">전체 수익</option>
+              <option value="cash">실제 현금수입</option>
+              <option value="virtual">가상수익 (장부)</option>
+            </select>
+            <select id="incFilterCat" title="카테고리별 필터"></select>
+            <select id="incFilterAcct" title="입금계좌별 필터"></select>
+            <select id="incFilterDateMode" title="날짜별 필터">
+              <option value="all">전체 날짜</option>
+              <option value="month">당월</option>
+              <option value="7d">최근 7일</option>
+              <option value="custom">특정 날짜 선택</option>
+            </select>
+            <button type="button" id="incFilterDatePickBtn" class="date-wheel-btn filter-date-btn" style="display:none;">
+              <span id="incFilterDateText">날짜 선택</span>
+            </button>
+            <button type="button" id="incFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
+          </div>
+
+          <div id="incRecentLogs"></div>
+        </div>
+        </div><!-- /#incGeneralModeWrap -->
+
+        <!-- 4-1B. 급여명세서 입력기 (Gemini API 이미지 스캔 + 세후 수입 자동등록 + 공제항목 저장) -->
+        <div id="incPayrollModeWrap" style="display:none;">
+          <div class="sharp-box">
+            <div class="box-title" style="border-left-color: var(--col-purple);">
+              <span>급여명세서 입력 · 스캔</span>
+              <span style="font-size:11px; color:var(--text-muted); font-weight:600;">세후 실수령액 수입 자동등록 · 공제항목 연말정산 연동</span>
+            </div>
+
+            <div id="payEditBanner" class="edit-mode-banner" style="display:none;">
+              <span>✎ 선택한 급여명세서를 수정 중입니다. (연동된 수입내역도 함께 수정됨)</span>
+              <button type="button" class="btn-mini" id="payCancelEditTopBtn">수정 취소</button>
+            </div>
+
+            <!-- Gemini API 스캔 / 전월 급여 복사 영역 -->
+            <div class="payroll-scan-box">
+              <div class="payroll-scan-top">
+                <span style="font-size:12px; font-weight:800; color:var(--col-purple);">✦ 급여명세서 이미지 자동 스캔 (Gemini API)</span>
+                <span id="payApiStatusPill" class="cat-level-pill">API 키 미설정</span>
+              </div>
+              <div class="payroll-scan-actions">
+                <input type="file" id="payScanCameraInput" accept="image/*" capture="environment" style="display:none;" />
+                <input type="file" id="payScanFileInput" accept="image/*" style="display:none;" />
+                <button type="button" id="payScanCameraBtn" class="btn-primary" style="padding:7px 11px; font-size:12px; background:var(--col-purple); border-color:var(--col-purple);">📷 카메라 촬영</button>
+                <button type="button" id="payScanTriggerBtn" class="btn-outline" style="padding:7px 11px; font-size:12px; border-color:var(--col-purple); color:var(--col-purple);">🖼️ 앨범/파일</button>
+                <button type="button" id="payCopyPrevBtn" class="btn-outline" style="padding:7px 10px; font-size:12px;">전월 급여</button>
+                <button type="button" id="payOpenApiCfgBtn" class="btn-mini" style="margin-left:auto;">API 키 설정</button>
+              </div>
+              <div id="payScanStatusMsg" style="font-size:11px; font-weight:600; color:var(--text-muted);">
+                명세서 사진/캡처를 업로드하면 지급항목(과세·비과세)과 4대보험·세금 공제를 자동 인식합니다.
+              </div>
+            </div>
+
+            <form id="payrollEntryForm">
+              <!-- 기본정보: 지급일 / 귀속연월 / 사용자 / 수입카테고리 / 입금계좌 -->
+              <div class="exp-top-split">
+                <div class="exp-col-stack">
+                  <div class="field">
+                    <div class="field-label-row">
+                      <label>지급일</label>
+                      <button type="button" id="payDateTodayBtn" class="mini-today-pill">오늘</button>
+                    </div>
+                    <button type="button" id="payDateBtn" class="date-wheel-btn compact-date">
+                      <span id="payDateDisplay">26.12.25(금)</span>
+                    </button>
+                    <input type="hidden" id="payDateVal" />
+                  </div>
+
+                  <div class="field">
+                    <label>귀속연월</label>
+                    <input type="month" id="payYMInput" style="height:34px; font-size:12.5px; font-weight:700;" />
+                  </div>
+
+                  <div class="field">
+                    <label>사용자</label>
+                    <select id="payUserSelect"></select>
+                  </div>
+                </div>
+
+                <div class="exp-col-stack">
+                  <div class="field">
+                    <label>수입 카테고리 (대분류 › 중분류)</label>
+                    <div class="tier2-grid">
+                      <select id="payCat1"></select>
+                      <select id="payCat2"></select>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label>실수령 입금계좌 (금융사 › 계좌)</label>
+                    <div class="tier2-grid">
+                      <select id="payBankSelect"></select>
+                      <select id="payAcctSelect"></select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 지급 항목 (과세 / 비과세 동적 행) -->
+              <div class="payroll-section-card">
+                <div class="payroll-sec-head">
+                  <span>■ 지급 항목 <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(과세/비과세 버튼으로 구분)</span></span>
+                  <button type="button" class="btn-mini accent" id="payAddEarningBtn">+ 지급항목 추가</button>
+                </div>
+                <div id="payEarningsList"></div>
+                <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:4px;">
+                  <button type="button" class="btn-mini" data-pay-preset-earn="기본급|1">+ 기본급</button>
+                  <button type="button" class="btn-mini" data-pay-preset-earn="식대|0">+ 식대(비과세)</button>
+                  <button type="button" class="btn-mini" data-pay-preset-earn="직무/직책수당|1">+ 직무수당</button>
+                  <button type="button" class="btn-mini" data-pay-preset-earn="상여금|1">+ 상여금</button>
+                  <button type="button" class="btn-mini" data-pay-preset-earn="차량유지비|0">+ 차량유지비(비과세)</button>
+                </div>
+              </div>
+
+              <!-- 공제 항목 (연말정산 핵심 6종 + 기타공제) -->
+              <div class="payroll-section-card">
+                <div class="payroll-sec-head">
+                  <span>■ 공제 항목 <span style="font-size:10.5px; color:var(--col-purple); font-weight:700;">(연말정산 자동연동)</span></span>
+                  <button type="button" class="btn-mini" id="payAddOtherDedBtn">+ 기타공제 추가</button>
+                </div>
+                <div class="payroll-ded-grid">
+                  <div class="field">
+                    <label>소득세 (기납부)</label>
+                    <input type="text" inputmode="numeric" data-comma-input="int" id="payDedIncomeTax" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                  </div>
+                  <div class="field">
+                    <label>지방소득세 (기납부)</label>
+                    <input type="text" inputmode="numeric" data-comma-input="int" id="payDedLocalTax" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                  </div>
+                  <div class="field">
+                    <label>국민연금</label>
+                    <input type="text" inputmode="numeric" data-comma-input="int" id="payDedPension" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                  </div>
+                  <div class="field">
+                    <label>건강보험</label>
+                    <input type="text" inputmode="numeric" data-comma-input="int" id="payDedHealth" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                  </div>
+                  <div class="field">
+                    <label>장기요양보험</label>
+                    <input type="text" inputmode="numeric" data-comma-input="int" id="payDedLongCare" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                  </div>
+                  <div class="field">
+                    <label>고용보험</label>
+                    <input type="text" inputmode="numeric" data-comma-input="int" id="payDedEmployment" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                  </div>
+                </div>
+                <div id="payOtherDedsList"></div>
+              </div>
+
+              <!-- 메모 -->
+              <div class="field" style="margin-bottom:10px;">
+                <input type="text" id="payMemoInput" placeholder="메모 (예: 12월 정기급여, 연말 성과급 포함 등)" />
+              </div>
+
+              <!-- 세전 / 공제 / 세후 실수령 요약 -->
+              <div id="paySummaryGrid" class="payroll-summary-grid"></div>
+
+              <!-- 저장 버튼 -->
+              <div style="display:flex; justify-content:flex-end; gap:8px;">
+                <button type="button" class="btn-outline" id="payCancelEditBtn" style="display:none;">취소</button>
+                <button type="submit" class="btn-primary" id="paySubmitBtn" style="min-width:160px; background:var(--col-purple); border-color:var(--col-purple);">급여 저장 · 수입 자동등록</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="sharp-box">
+            <div class="box-title" style="border-left-color: var(--col-purple);">
+              <span>등록된 급여명세서 목록</span>
+              <span id="payLogsSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+            </div>
+            <div id="payrollRecentLogs"></div>
+          </div>
+        </div><!-- /#incPayrollModeWrap -->
+      </div>
+
+      <!-- 4-A. 증권 입력 패널 -->
+      <div id="input-sub-securities" class="input-subpanel">
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-asset);">
+            <span>증권 거래 입력</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">평단가·예수금·연말정산 한도 자동반영</span>
+          </div>
+
+          <div id="secEditBanner" class="edit-mode-banner" style="display:none;">
+            <span>✎ 선택한 거래 내역을 수정 중입니다.</span>
+            <button type="button" class="btn-mini" id="secCancelEditTopBtn">수정 취소</button>
+          </div>
+
+          <form id="secEntryForm" class="form-grid two-col">
+            <!-- 1행: 거래종류 | 거래날짜 -->
+            <div class="field">
+              <label>거래종류</label>
+              <div class="tx-type-seg" id="secTxTypeSeg">
+                <button type="button" class="tx-seg-btn active" data-tx="buy">매수</button>
+                <button type="button" class="tx-seg-btn" data-tx="sell">매도</button>
+                <button type="button" class="tx-seg-btn" data-tx="deposit">입금</button>
+                <button type="button" class="tx-seg-btn" data-tx="withdraw">출금</button>
+                <button type="button" class="tx-seg-btn" data-tx="dividend">배당입금</button>
+              </div>
+              <input type="hidden" id="secTxType" value="buy" />
+            </div>
+
+            <div class="field">
+              <label>거래날짜</label>
+              <div class="date-field-row">
+                <button type="button" id="secDateBtn" class="date-wheel-btn">
+                  <span id="secDateDisplay">2026. 12. 10. (목)</span>
+                </button>
+                <button type="button" id="secTodayBtn" class="today-inline-btn">오늘</button>
+              </div>
+              <input type="hidden" id="secTxDate" />
+            </div>
+
+            <!-- 2행: 금융사 › 상품 › 투자계좌 (3단 선택) -->
+            <div class="field" style="grid-column: 1 / -1;">
+              <label>투자 계좌 (금융사 › 상품 › 투자계좌)</label>
+              <div class="tier3-grid">
+                <select id="secInstSelect" title="금융사"></select>
+                <select id="secProdSelect" title="상품"></select>
+                <select id="secAcctSelect" title="투자계좌"></select>
+              </div>
+            </div>
+
+            <!-- 3행 (매수/매도/배당입금): 종목명 | 티커 -->
+            <div class="field sec-stock-row">
+              <label>종목명</label>
+              <select id="secStockSelect"></select>
+            </div>
+
+            <div class="field sec-trade-only">
+              <label>티커 (신규종목 시 입력 후 조회)</label>
+              <div class="ticker-input-row">
+                <input type="text" id="secTickerInput" placeholder="예: 005930, SCHD 또는 종목명" readonly />
+                <button type="button" id="secTickerLookupBtn" class="ticker-lookup-btn" style="display:none;">조회</button>
+              </div>
+            </div>
+
+            <!-- 3행-추가 (신규종목 선택 시) -->
+            <div class="field sec-new-stock-only" style="display:none;">
+              <label>신규 종목명</label>
+              <input type="text" id="secNewStockName" placeholder="티커 조회 시 자동입력 또는 직접입력" />
+            </div>
+
+            <div class="field sec-new-stock-only" style="display:none;">
+              <label>테마 해시태그 (선택, 공백 구분)</label>
+              <input type="text" id="secNewStockTags" placeholder="예: #국내배당 #반도체" />
+            </div>
+
+            <!-- 4행 (매수/매도): 거래수량 | 거래단가 -->
+            <div class="field sec-trade-only">
+              <label>거래수량 (주)</label>
+              <input type="text" inputmode="decimal" data-comma-input="dec" id="secQtyInput" placeholder="예: 100" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
+
+            <div class="field sec-trade-only">
+              <label id="secPriceLabel">거래단가 (원)</label>
+              <input type="text" inputmode="decimal" data-comma-input="dec" id="secPriceInput" placeholder="예: 15,000" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
+
+            <!-- 5행 (매수/매도): 수수료 | 매도 제세금 (자동계산 후 수정 가능) -->
+            <div class="field sec-trade-only">
+              <label id="secFeeLabel">수수료 (자동계산 · 원)</label>
+              <input type="text" inputmode="decimal" data-comma-input="dec" id="secFeeInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
+
+            <div class="field sec-sell-only" style="display:none;">
+              <label id="secTaxLabel">제세금/거래세 (자동계산 · 원)</label>
+              <input type="text" inputmode="decimal" data-comma-input="dec" id="secTaxInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
+
+            <!-- 입금/출금/배당입금: 거래금액 | 메모 -->
+            <div class="field sec-cash-only" style="display:none;">
+              <label id="secCashAmountLabel">거래금액 (원)</label>
+              <input type="text" inputmode="decimal" data-comma-input="dec" id="secCashAmountInput" placeholder="예: 1,000,000" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
+
+            <div class="field sec-cash-only" style="display:none;">
+              <label>메모 (선택)</label>
+              <input type="text" id="secCashMemoInput" placeholder="예: 연말정산 추가납입, 분기 배당금 등" />
+            </div>
+
+            <!-- 해외계좌 전용: 환율 입력 -->
+            <div class="field sec-fx-only" style="display:none;">
+              <label>적용 환율 (원 / USD)</label>
+              <input type="text" inputmode="decimal" data-comma-input="dec" id="secFxRateInput" value="1,400" placeholder="예: 1,400" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
+
+            <!-- 미리보기 바 -->
+            <div style="grid-column: 1 / -1;">
+              <div id="secPreviewBox" class="sec-preview-box"></div>
+            </div>
+
+            <!-- 맨 아래 입력 버튼 -->
+            <div style="grid-column: 1 / -1; display:flex; justify-content:flex-end; gap:8px;">
+              <button type="button" class="btn-outline" id="secCancelEditBtn" style="display:none;">취소</button>
+              <button type="submit" class="btn-primary" id="secSubmitBtn" style="min-width:120px;">입력</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-asset);">
+            <span>최근 증권 입력 목록</span>
+            <span id="secFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;">목록 클릭 시 수정 · 우측 버튼으로 삭제</span>
+          </div>
+
+          <div class="exp-filter-bar">
+            <select id="secFilterType" title="거래종류별 필터">
+              <option value="ALL">전체 종류</option>
+              <option value="buy">매수</option>
+              <option value="sell">매도</option>
+              <option value="deposit">입금</option>
+              <option value="withdraw">출금</option>
+              <option value="dividend">배당입금</option>
+            </select>
+            <select id="secFilterAcct" title="계좌별 필터"></select>
+            <select id="secFilterStock" title="종목별 필터"></select>
+            <select id="secFilterDateMode" title="기간별 필터">
+              <option value="all">전체 기간</option>
+              <option value="month">당월</option>
+              <option value="year">올해</option>
+            </select>
+            <button type="button" id="secFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
+          </div>
+
+          <div id="secRecentLogs"></div>
+        </div>
+      </div>
+
+      <!-- 4-2. 부채 입력 패널 (v17 Income-based Modern Compact Layout) -->
+      <div id="input-sub-debt" class="input-subpanel">
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-debt);">
+            <span>부채 내역 입력</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">대시보드 부채현황·월 이자/상환액 자동계산</span>
+          </div>
+
+          <div id="debtEditBanner" class="edit-mode-banner" style="display:none;">
+            <span>✎ 선택한 부채 내역을 수정 중입니다.</span>
+            <button type="button" class="btn-mini" id="debtCancelEditTopBtn">수정 취소</button>
+          </div>
+
+          <form id="debtEntryForm">
+            <!-- 구분: 시작 / 상환 -->
+            <div class="action-seg-bar" id="debtActionSeg">
+              <button type="button" class="action-seg-btn active" data-debt-action="start">부채 시작 (+)</button>
+              <button type="button" class="action-seg-btn" data-debt-action="repay">부채 상환 (-)</button>
+            </div>
+            <input type="hidden" id="debtActionType" value="start" />
+
+            <!-- 상단: 왼쪽(1x2: 시작/상환날짜 / 종료날짜) | 오른쪽(1x2: 채무자·채권자 / 부채종류·계좌) -->
+            <div class="exp-top-split">
+              <div class="exp-col-stack">
+                <div class="field">
+                  <div class="field-label-row">
+                    <label id="debtStartDateLabel">시작날짜</label>
+                    <button type="button" id="debtStartTodayBtn" class="mini-today-pill">오늘</button>
+                  </div>
+                  <button type="button" id="debtStartDateBtn" class="date-wheel-btn compact-date">
+                    <span id="debtStartDateDisplay">26.12.11(금)</span>
+                  </button>
+                  <input type="hidden" id="debtStartDateVal" />
+                </div>
+
+                <div class="field" id="debtEndDateField">
+                  <label>종료날짜</label>
+                  <button type="button" id="debtEndDateBtn" class="date-wheel-btn compact-date">
+                    <span id="debtEndDateDisplay">27.12.11(토)</span>
+                  </button>
+                  <input type="hidden" id="debtEndDateVal" />
+                </div>
+              </div>
+
+              <div class="exp-col-stack">
+                <div class="field">
+                  <label>채무자 / 채권자</label>
+                  <div class="tier2-grid">
+                    <select id="debtorSelect" title="채무자">
+                      <option value="본인">본인</option>
+                      <option value="가족/공동">가족/공동</option>
+                      <option value="기타">기타</option>
+                    </select>
+                    <input type="text" id="creditorInput" placeholder="채권자 입력 (예: 신한은행, 홍길동)" />
+                  </div>
+                </div>
+
+                <div class="debt-cat-acct-row">
+                  <div class="field">
+                    <label>부채종류 <span style="font-size:10px; color:var(--text-muted); font-weight:600;">(카드할부 자동계산)</span></label>
+                    <select id="debtCatSelect"></select>
+                    <input type="text" id="debtNewCatInput" placeholder="신규 부채종류명 입력" style="display:none; margin-top:5px;" />
+                    <div id="debtPropertyWrap" style="display:none; margin-top:5px;">
+                      <select id="debtPropertySelect" title="임대 물건 선택"></select>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label>계좌 (금융사 › 계좌)</label>
+                    <div class="tier2-grid">
+                      <select id="debtBankSelect"></select>
+                      <select id="debtAcctSelect"></select>
+                    </div>
+                    <input type="text" id="debtCustomAcctInput" placeholder="거래 계좌/내용 직접입력 (선택)" style="display:none; margin-top:5px;" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 중단: 왼쪽(부채금액 + 빠른버튼) | 오른쪽(이율 + 상환방식: 만기일시/원리금) -->
+            <div class="debt-mid-grid">
+              <div class="exp-sub-card">
+                <div class="field">
+                  <label id="debtAmountLabel">부채 금액 (원)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="debtAmountInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums; font-size:15px; font-weight:800;" required />
+                </div>
+                <div class="quick-amt-row quad">
+                  <button type="button" class="quick-amt-btn debt-quick-btn" data-debt-add="100000">+10만</button>
+                  <button type="button" class="quick-amt-btn debt-quick-btn" data-debt-add="500000">+50만</button>
+                  <button type="button" class="quick-amt-btn debt-quick-btn" data-debt-add="1000000">+100만</button>
+                  <button type="button" class="quick-amt-btn debt-quick-btn" data-debt-add="5000000">+500만</button>
+                </div>
+              </div>
+
+              <div class="exp-sub-card">
+                <div class="debt-rate-repay-row" id="debtRateRepayRow">
+                  <div class="field">
+                    <label id="debtRateLabel">이율 (연 %)</label>
+                    <input type="text" inputmode="decimal" data-comma-input="dec" id="debtRateInput" placeholder="예: 4.5" style="text-align:right; font-variant-numeric:tabular-nums; height:36px;" />
+                  </div>
+
+                  <div class="field">
+                    <label>상환방식</label>
+                    <div class="repay-seg" id="debtRepaySeg">
+                      <button type="button" class="repay-seg-btn active" data-repay="bullet">만기일시</button>
+                      <button type="button" class="repay-seg-btn" data-repay="equal">원리금</button>
+                    </div>
+                    <input type="hidden" id="debtRepayType" value="bullet" />
+                  </div>
+                </div>
+
+                <div class="field">
+                  <input type="text" id="debtMemoInput" placeholder="메모 입력 (예: 전세자금대출, 지인 차용 등)" />
+                </div>
+              </div>
+            </div>
+
+            <!-- 미리보기 바 -->
+            <div id="debtPreviewBox" class="sec-preview-box" style="border-left-color:var(--col-debt); margin-bottom:10px;"></div>
+
+            <!-- 저장 버튼 -->
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+              <button type="button" class="btn-outline" id="debtCancelEditBtn" style="display:none;">취소</button>
+              <button type="submit" class="btn-primary" id="debtSubmitBtn" style="min-width:140px; background:var(--col-debt); border-color:var(--col-debt);">부채 저장하기</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-debt);">
+            <span>최근 부채 입력 목록</span>
+            <span id="debtFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+          </div>
+
+          <div class="exp-filter-bar">
+            <select id="debtFilterAction" title="구분별 필터">
+              <option value="ALL">전체 구분</option>
+              <option value="start">시작</option>
+              <option value="repay">상환</option>
+            </select>
+            <select id="debtFilterCat" title="부채종류별 필터"></select>
+            <select id="debtFilterBank" title="금융사별 필터"></select>
+            <select id="debtFilterRepay" title="상환방식별 필터">
+              <option value="ALL">전체 상환방식</option>
+              <option value="bullet">만기일시</option>
+              <option value="equal">원리금</option>
+            </select>
+            <button type="button" id="debtFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
+          </div>
+
+          <div id="debtRecentLogs"></div>
+        </div>
+      </div>
+
+      <!-- 4-3. 자산 입력 패널 (v19 취득/매도, 거래날짜만, 증권·연금 제외) -->
+      <div id="input-sub-asset" class="input-subpanel">
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-teal);">
+            <span>자산 내역 입력</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">증권·연금은 증권 탭에서 별도 입력</span>
+          </div>
+
+          <div id="assetEditBanner" class="edit-mode-banner" style="display:none;">
+            <span>✎ 선택한 자산 내역을 수정 중입니다.</span>
+            <button type="button" class="btn-mini" id="assetCancelEditTopBtn">수정 취소</button>
+          </div>
+
+          <form id="assetEntryForm">
+            <!-- 구분: 취득 / 매도 -->
+            <div class="action-seg-bar" id="assetActionSeg">
+              <button type="button" class="action-seg-btn active" data-asset-action="acquire">자산 취득 (+)</button>
+              <button type="button" class="action-seg-btn" data-asset-action="dispose">자산 매도 (-)</button>
+            </div>
+            <input type="hidden" id="assetActionType" value="acquire" />
+
+            <!-- 상단: 왼쪽(1x2: 거래날짜 / 소유자) | 오른쪽(1x2: 자산명 / 자산종류·계좌) -->
+            <div class="exp-top-split">
+              <div class="exp-col-stack">
+                <div class="field">
+                  <div class="field-label-row">
+                    <label>거래날짜</label>
+                    <button type="button" id="assetDateTodayBtn" class="mini-today-pill">오늘</button>
+                  </div>
+                  <button type="button" id="assetDateBtn" class="date-wheel-btn compact-date">
+                    <span id="assetDateDisplay">26.12.11(금)</span>
+                  </button>
+                  <input type="hidden" id="assetDateVal" />
+                </div>
+
+                <div class="field">
+                  <label>소유자</label>
+                  <select id="assetOwnerSelect">
+                    <option value="본인">본인</option>
+                    <option value="가족/공동">가족/공동</option>
+                    <option value="기타">기타</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="exp-col-stack">
+                <div class="field">
+                  <label>자산명 / 물건명</label>
+                  <input type="text" id="assetItemNameInput" placeholder="예: 판교 오피스텔, 정기예금 1호, KRX 금현물" />
+                </div>
+
+                <div class="debt-cat-acct-row">
+                  <div class="field">
+                    <label>자산종류 <span style="font-size:10px; color:var(--text-muted); font-weight:600;">(증권·연금 제외)</span></label>
+                    <select id="assetCatSelect"></select>
+                    <input type="text" id="assetNewCatInput" placeholder="신규 자산종류명 입력" style="display:none; margin-top:5px;" />
+                  </div>
+
+                  <div class="field">
+                    <label>계좌 (금융사 › 계좌)</label>
+                    <div class="tier2-grid">
+                      <select id="assetBankSelect"></select>
+                      <select id="assetAcctSelect"></select>
+                    </div>
+                    <input type="text" id="assetCustomAcctInput" placeholder="계좌/보관처 직접입력 (선택)" style="display:none; margin-top:5px;" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 중단: 왼쪽(거래금액 + 빠른버튼) | 오른쪽(이율/수익률 + 메모) -->
+            <div class="debt-mid-grid">
+              <div class="exp-sub-card">
+                <div class="field">
+                  <label id="assetAmountLabel">취득 금액 (원)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="assetAmountInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums; font-size:15px; font-weight:800;" required />
+                </div>
+                <div class="quick-amt-row quad">
+                  <button type="button" class="quick-amt-btn asset-quick-btn" data-asset-add="100000">+10만</button>
+                  <button type="button" class="quick-amt-btn asset-quick-btn" data-asset-add="500000">+50만</button>
+                  <button type="button" class="quick-amt-btn asset-quick-btn" data-asset-add="1000000">+100만</button>
+                  <button type="button" class="quick-amt-btn asset-quick-btn" data-asset-add="5000000">+500만</button>
+                </div>
+              </div>
+
+              <div class="exp-sub-card">
+                <div class="field">
+                  <label>이율 / 기대수익률 (선택, 연 %)</label>
+                  <input type="text" inputmode="decimal" data-comma-input="dec" id="assetRateInput" placeholder="예: 3.5" style="text-align:right; font-variant-numeric:tabular-nums; height:36px;" />
+                </div>
+                <div class="field">
+                  <input type="text" id="assetMemoInput" placeholder="메모 입력 (예: 예금 가입, 금현물 추가매수, 만기 해지 등)" />
+                </div>
+              </div>
+            </div>
+
+            <!-- 미리보기 바 -->
+            <div id="assetPreviewBox" class="sec-preview-box" style="border-left-color:var(--col-teal); margin-bottom:10px;"></div>
+
+            <!-- 저장 버튼 -->
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+              <button type="button" class="btn-outline" id="assetCancelEditBtn" style="display:none;">취소</button>
+              <button type="submit" class="btn-primary" id="assetSubmitBtn" style="min-width:140px; background:var(--col-teal); border-color:var(--col-teal);">취득 저장하기</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="sharp-box">
+          <div class="box-title" style="border-left-color: var(--col-teal);">
+            <span>최근 자산 입력 목록</span>
+            <span id="assetFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+          </div>
+
+          <div class="exp-filter-bar">
+            <select id="assetFilterAction" title="구분별 필터">
+              <option value="ALL">전체 구분</option>
+              <option value="acquire">취득</option>
+              <option value="dispose">매도</option>
+            </select>
+            <select id="assetFilterCat" title="자산종류별 필터"></select>
+            <select id="assetFilterBank" title="금융사별 필터"></select>
+            <button type="button" id="assetFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
+          </div>
+
+          <div id="assetRecentLogs"></div>
+        </div>
+      </div>
+
+      <!-- 4-B. 일반 입력 패널 (지출 / 수입 / 자산·부채 공용) -->
+      <div id="input-sub-general" class="input-subpanel">
+        <div class="sharp-box">
+          <div class="box-title" id="genInputBoxTitle">지출 내역 입력 (<span id="inputMonthLabel">2026.12</span>)</div>
+          <form id="entryForm" class="form-grid two-col">
+            <div class="field" id="genSectionField">
+              <label>섹션 구분</label>
+              <select id="inputSection">
+                <option value="expense" selected>소비현황</option>
+                <option value="income">소득현황</option>
+                <option value="asset">자산현황</option>
+                <option value="debt">부채현황</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>대분류 항목</label>
+              <select id="inputCategory"></select>
+            </div>
+            <div class="field">
+              <label>금액 (원)</label>
+              <input type="text" inputmode="numeric" data-comma-input="int" id="inputAmount" placeholder="예: 150,000" style="text-align:right; font-variant-numeric:tabular-nums;" required />
+            </div>
+            <div class="field">
+              <label>반영 방식</label>
+              <select id="inputMode">
+                <option value="add">기존 금액에 더하기 (+)</option>
+                <option value="set">해당 금액으로 덮어쓰기 (=)</option>
+              </select>
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label>변동 원인 / 메모 (상세분석에 반영)</label>
+              <input type="text" id="inputMemo" placeholder="예: 성과급 수령, 연말 모임 지출, 예금 만기 등" />
+            </div>
+            <div style="grid-column: 1 / -1; display:flex; justify-content:flex-end; gap:8px;">
+              <button type="button" class="btn-outline" id="genCancelEditBtn" style="display:none;">취소</button>
+              <button type="submit" class="btn-primary" id="genSubmitBtn">입력</button>
+            </div>
+          </form>
+        </div>
+        <div class="sharp-box">
+          <div class="box-title">
+            <span>최근 입력 목록</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">목록 클릭 시 수정 · 우측 버튼으로 삭제</span>
+          </div>
+          <div id="recentLogs"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. 설정 (v31 3열 컴팩트 아이콘 허브 + 사용자 관리) -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="settings-group-title">■ 기본 · 관리 설정</div>
+      <div class="settings-icon-grid">
+        <button type="button" class="settings-tile" id="openCatSettingsBtn" style="--tile-accent: var(--col-asset);">
+          <div class="settings-tile-icon">
+            <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+          </div>
+          <div class="settings-tile-body">
+            <div class="settings-tile-title">분류 설정</div>
+            <div class="settings-tile-desc">대·중·소분류 및 순서</div>
+            <span class="settings-tile-badge" id="tileCatSummary">대분류 16</span>
+          </div>
+        </button>
+
+        <button type="button" class="settings-tile" id="openAcctSettingsBtn" style="--tile-accent: var(--col-income);">
+          <div class="settings-tile-icon">
+            <svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/><line x1="6" y1="15" x2="10" y2="15"/></svg>
+          </div>
+          <div class="settings-tile-body">
+            <div class="settings-tile-title">계좌 관리</div>
+            <div class="settings-tile-desc">금융사·계좌·카드혜택</div>
+            <span class="settings-tile-badge" id="tileAcctSummary">금융사 9</span>
+          </div>
+        </button>
+
+        <button type="button" class="settings-tile" id="openUserSettingsBtn" style="--tile-accent: var(--col-teal);">
+          <div class="settings-tile-icon">
+            <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </div>
+          <div class="settings-tile-body">
+            <div class="settings-tile-title">사용자 관리</div>
+            <div class="settings-tile-desc">사용자 등록·수정·순서</div>
+            <span class="settings-tile-badge" id="tileUserSummary">사용자 4명</span>
+          </div>
+        </button>
+
+        <button type="button" class="settings-tile" id="openRentSettingsBtn" style="--tile-accent: var(--col-purple);">
+          <div class="settings-tile-icon">
+            <svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+          </div>
+          <div class="settings-tile-body">
+            <div class="settings-tile-title">임대 전환율</div>
+            <div class="settings-tile-desc">보증금 전월세전환율</div>
+            <span class="settings-tile-badge" id="tileRentSummary">연 4.5%</span>
+          </div>
+        </button>
+
+        <button type="button" class="settings-tile" id="openDataSettingsBtn" style="--tile-accent: var(--col-slate);">
+          <div class="settings-tile-icon">
+            <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+          </div>
+          <div class="settings-tile-body">
+            <div class="settings-tile-title">데이터 관리</div>
+            <div class="settings-tile-desc">백업 · 복원 · 초기화</div>
+            <span class="settings-tile-badge">백업/초기화</span>
+          </div>
+        </button>
+
+        <button type="button" class="settings-tile" id="openApiSettingsBtn" style="--tile-accent: var(--col-expense);">
+          <div class="settings-tile-icon">
+            <svg viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          </div>
+          <div class="settings-tile-body">
+            <div class="settings-tile-title">API 설정</div>
+            <div class="settings-tile-desc">Gemini 급여 스캔 키</div>
+            <span class="settings-tile-badge" id="tileApiSummary">미설정</span>
+          </div>
+        </button>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- BOTTOM NAVIGATION -->
+  <nav class="bottom-nav">
+    <button class="nav-btn active" data-tab="dashboard" type="button">
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+      <span>대시보드</span>
+    </button>
+    <button class="nav-btn" data-tab="expense" type="button">
+      <svg viewBox="0 0 24 24"><path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M12 3a9 9 0 0 1 9 9h-9z"/></svg>
+      <span>수지분석</span>
+    </button>
+    <button class="nav-btn" data-tab="invest" type="button">
+      <svg viewBox="0 0 24 24"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+      <span>투자분석</span>
+    </button>
+    <button class="nav-btn" data-tab="input" type="button">
+      <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      <span>입력</span>
+    </button>
+    <button class="nav-btn" data-tab="settings" type="button">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>설정</span>
+    </button>
+  </nav>
+
+  <!-- DASHBOARD CARD DETAIL MODAL -->
+  <div id="detailModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-window detail-modal" id="detailModalWindow">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span id="detailSectionTag" class="modal-tag">소득현황</span>
+          <span id="detailTitle" class="modal-title">근로소득</span>
+        </div>
+        <button type="button" class="modal-close" id="closeDetailModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="detail-summary-strip">
+          <div class="detail-stat">
+            <div class="detail-stat-label" id="detailMonthTitle">2026.12 금액</div>
+            <div class="detail-stat-val" id="detailCurrentVal">0원</div>
+          </div>
+          <div class="detail-stat">
+            <div class="detail-stat-label">전월 대비 증감</div>
+            <div class="detail-stat-val" id="detailDeltaVal">0원 (0%)</div>
+          </div>
+          <div class="detail-stat">
+            <div class="detail-stat-label">섹션 내 비중</div>
+            <div class="detail-stat-val" id="detailPctVal">100.0%</div>
+          </div>
+        </div>
+
+        <div class="detail-body-grid">
+          <div class="chart-panel">
+            <div class="chart-panel-title">
+              <span>최근 6개월 추이</span>
+              <span id="detailChartRange" style="color:var(--text-muted); font-weight:600;"></span>
+            </div>
+            <div id="detailChartContainer"></div>
+          </div>
+
+          <div class="analysis-panel">
+            <h4>전월 대비 증감 원인 분석</h4>
+            <div id="detailAnalysisText" class="analysis-main-text"></div>
+            <ul id="detailAnalysisBullets" class="analysis-bullets"></ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ASSET DETAIL MODAL -->
+  <div id="assetDetailModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-window asset-modal" id="assetModalWindow">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span id="assetModalTag" class="modal-tag">자산상세</span>
+          <span id="assetModalTitle" class="modal-title">증권</span>
+        </div>
+        <button type="button" class="modal-close" id="closeAssetModal">&times;</button>
+      </div>
+      <div class="modal-body" id="assetModalBody"></div>
+    </div>
+  </div>
+
+  <!-- CLEAN ONE-UI STYLE WHEEL DATE PICKER MODAL -->
+  <div id="dialModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="picker-modal-window">
+      <div class="picker-header">
+        <div class="picker-subtitle">기준 연월 선택</div>
+        <div class="picker-preview-pill" id="pickerPreviewPill">2026년 12월</div>
+      </div>
+
+      <div class="picker-stage">
+        <div class="picker-wheel" id="yearDialList"></div>
+        <div class="picker-separator">.</div>
+        <div class="picker-wheel" id="monthDialList"></div>
+      </div>
+
+      <div class="picker-footer">
+        <button type="button" class="picker-action-btn cancel" id="cancelDialBtn">취소</button>
+        <button type="button" class="picker-action-btn confirm" id="confirmDialBtn">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CLEAN ONE-UI STYLE 3-WHEEL FULL DATE PICKER MODAL (YYYY.MM.DD) -->
+  <div id="fullDateModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="picker-modal-window full-date-picker">
+      <div class="picker-header">
+        <div class="picker-subtitle">날짜 선택</div>
+        <div class="picker-preview-pill" id="fullDatePreviewPill">2026. 12. 10. (목)</div>
+      </div>
+
+      <div class="picker-stage three-col">
+        <div class="picker-wheel" id="fdYearList"></div>
+        <div class="picker-separator">.</div>
+        <div class="picker-wheel" id="fdMonthList"></div>
+        <div class="picker-separator">.</div>
+        <div class="picker-wheel" id="fdDayList"></div>
+      </div>
+
+      <div class="picker-footer">
+        <button type="button" class="picker-action-btn cancel" id="cancelFullDateBtn">취소</button>
+        <button type="button" class="picker-action-btn confirm" id="confirmFullDateBtn">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CLEAN ONE-UI STYLE INSTALLMENT WHEEL PICKER MODAL -->
+  <div id="instWheelModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="picker-modal-window" style="max-width:270px;">
+      <div class="picker-header">
+        <div class="picker-subtitle">할부개월 선택</div>
+        <div class="picker-preview-pill" id="instWheelPreviewPill">일시불 (1개월)</div>
+      </div>
+
+      <div class="picker-stage" style="grid-template-columns: 1fr; padding: 6px 26px 14px 26px;">
+        <div class="picker-wheel" id="instWheelList"></div>
+      </div>
+
+      <div class="picker-footer">
+        <button type="button" class="picker-action-btn cancel" id="cancelInstWheelBtn">취소</button>
+        <button type="button" class="picker-action-btn confirm" id="confirmInstWheelBtn">적용</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL 1: 3-TIER CATEGORY MANAGER (대분류 → 중분류 → 소분류) -->
+  <div id="catSettingsModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-window cat-modal" id="catSettingsModalWindow">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span class="modal-tag" id="catModalTag">분류 설정</span>
+          <span class="modal-title" id="catModalTitle">대·중·소분류 관리</span>
+        </div>
+        <button type="button" class="modal-close" id="closeCatSettingsModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <!-- 섹션 선택 탭 -->
+        <div class="cat-sec-tabs" id="catSecTabs">
+          <button type="button" class="cat-sec-tab" data-cat-sec="income"  style="--tab-col: var(--col-income);">소득현황</button>
+          <button type="button" class="cat-sec-tab active" data-cat-sec="expense" style="--tab-col: var(--col-expense);">소비현황</button>
+          <button type="button" class="cat-sec-tab" data-cat-sec="asset"   style="--tab-col: var(--col-asset);">자산현황</button>
+          <button type="button" class="cat-sec-tab" data-cat-sec="debt"    style="--tab-col: var(--col-debt);">부채현황</button>
+        </div>
+
+        <!-- 현재 위치 브레드크럼 + 상위 이동 -->
+        <div class="cat-breadcrumb-bar">
+          <div class="cat-breadcrumb-trail" id="catBreadcrumbTrail"></div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span class="cat-level-pill" id="catLevelPill">대분류</span>
+            <button type="button" class="btn-mini" id="catBackLevelBtn" style="display:none;">← 상위</button>
+          </div>
+        </div>
+
+        <!-- 수정 모드 배너 -->
+        <div id="catModalEditBanner" class="edit-mode-banner" style="display:none;">
+          <span id="catModalEditBannerText">✎ 항목을 수정 중입니다.</span>
+          <button type="button" class="btn-mini" id="catModalCancelEditTopBtn">수정 취소</button>
+        </div>
+
+        <!-- 등록 / 수정 입력 폼 -->
+        <form id="catModalForm" class="cat-editor-box">
+          <div class="cat-editor-row">
+            <div class="field">
+              <label id="catModalNameLabel">대분류명</label>
+              <input type="text" id="catModalNameInput" placeholder="분류명 입력" required />
+            </div>
+            <div class="cat-submit-wrap">
+              <button type="button" class="btn-outline" id="catModalCancelEditBtn" style="display:none; padding:8px 11px; font-size:12.5px;">취소</button>
+              <button type="submit" class="btn-primary" id="catModalSubmitBtn" style="padding:8px 14px; font-size:12.5px;">등록</button>
+            </div>
+          </div>
+        </form>
+
+        <!-- 항목 목록 -->
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:7px; padding:0 2px;">
+          <span id="catModalListCaption" style="font-size:11.5px; font-weight:800; color:var(--text-muted);">항목을 누르면 하위 분류로 이동합니다.</span>
+          <span id="catModalListCount" style="font-size:11.5px; font-weight:800; color:var(--text-sub); white-space:nowrap; flex-shrink:0; margin-left:8px;"></span>
+        </div>
+        <div id="catModalList" class="cat-mgr-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL 2: 3-TIER ACCOUNT MANAGER (금융사 → 상품(#중분류) → 계좌 + 증권 수수료) -->
+  <div id="acctSettingsModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-window acct-modal" id="acctSettingsModalWindow" style="--modal-accent: var(--col-income);">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span class="modal-tag">계좌 관리</span>
+          <span class="modal-title">금융사 · 상품 · 계좌 관리</span>
+        </div>
+        <button type="button" class="modal-close" id="closeAcctSettingsModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <!-- 현재 위치 브레드크럼 + 상위 이동 -->
+        <div class="cat-breadcrumb-bar">
+          <div class="cat-breadcrumb-trail" id="acctBreadcrumbTrail"></div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span class="cat-level-pill" id="acctLevelPill">금융사</span>
+            <button type="button" class="btn-mini" id="acctBackLevelBtn" style="display:none;">← 상위</button>
+          </div>
+        </div>
+
+        <!-- 수정 모드 배너 -->
+        <div id="acctModalEditBanner" class="edit-mode-banner" style="display:none;">
+          <span id="acctModalEditBannerText">✎ 항목을 수정 중입니다.</span>
+          <button type="button" class="btn-mini" id="acctModalCancelEditTopBtn">수정 취소</button>
+        </div>
+
+        <!-- 등록 / 수정 입력 폼 -->
+        <form id="acctModalForm" class="cat-editor-box">
+          <div class="cat-editor-row">
+            <div class="field">
+              <label id="acctModalNameLabel">금융사명</label>
+              <input type="text" id="acctModalNameInput" placeholder="예: 신한투자증권, 신한은행, 신한카드" required />
+            </div>
+            <div class="field" id="acctModalNoWrap" style="display:none;">
+              <label>계좌번호 (선택)</label>
+              <input type="text" id="acctModalNoInput" placeholder="예: 110-123-456789" />
+            </div>
+            <div class="cat-submit-wrap">
+              <button type="button" class="btn-outline" id="acctModalCancelEditBtn" style="display:none; padding:8px 11px; font-size:12.5px;">취소</button>
+              <button type="submit" class="btn-primary" id="acctModalSubmitBtn" style="padding:8px 14px; font-size:12.5px; background:var(--col-income); border-color:var(--col-income);">등록</button>
+            </div>
+          </div>
+
+          <!-- Level 1(금융사) 전용: 카드사 구분 + 카드사 통합 한도 설정 -->
+          <div id="acctInstCardArea" style="display:none;">
+            <div class="acct-toggle-row">
+              <button type="button" id="acctIsCardCoToggleBtn" class="color-toggle-btn off opt-pill-btn" style="height:30px; font-size:11.5px;">카드사로 등록</button>
+            </div>
+            <div id="acctCardLimitBox" class="acct-card-opts-box" style="display:none;">
+              <div class="field">
+                <label>카드사 신용카드 통합 한도 (원)</label>
+                <input type="text" inputmode="numeric" data-comma-input="int" id="acctCardLimitInput" placeholder="예: 6,000,000" style="text-align:right; font-variant-numeric:tabular-nums;" />
+              </div>
+              <div style="font-size:11px; color:var(--text-muted); font-weight:600;">
+                카드사로 등록하면 하위에서 <strong>카드 상품</strong>과 상품별 <strong>할인 서비스 카테고리</strong>를 관리할 수 있습니다.
+              </div>
+            </div>
+          </div>
+
+          <!-- Level 2(일반 금융사 상품) 전용: 자산·부채 중분류 해시태그 자동분류 -->
+          <div id="acctProductTagArea" style="display:none; margin-top:8px;">
+            <div class="field">
+              <label>자산·부채 중분류 해시태그 (터치 선택 또는 직접 입력 → 자동 분류)</label>
+              <input type="text" id="acctProdTagsInput" placeholder="예: #ISA 또는 #정기예금 또는 #신용대출" />
+            </div>
+            <div id="acctProdAutoPreview" class="auto-class-banner"></div>
+            <div class="acct-tag-picker-wrap" id="acctTagChipPicker"></div>
+          </div>
+
+          <!-- Level 2(카드사 상품) 전용: 신용/체크 유형 + 혜택 유형(할인/적립) + 전월실적 구간 -->
+          <div id="acctCardProdArea" class="acct-card-opts-box" style="display:none;">
+            <div class="acct-sec-opts-grid">
+              <div class="field">
+                <label>카드 유형</label>
+                <select id="acctCardTypeSelect">
+                  <option value="신용카드">신용카드</option>
+                  <option value="체크카드">체크카드</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>기본 혜택 유형</label>
+                <div class="svc-seg" id="acctCardBenefitTypeSeg">
+                  <button type="button" class="svc-seg-btn active" data-card-btype="discount">할인형</button>
+                  <button type="button" class="svc-seg-btn" data-card-btype="point">적립형</button>
+                </div>
+                <input type="hidden" id="acctCardBenefitTypeVal" value="discount" />
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
+                <label>금월 혜택 실적 기준</label>
+                <div class="svc-seg" id="acctCardPerfBasisSeg">
+                  <button type="button" class="svc-seg-btn active" data-card-pbasis="prev_perf">전월실적 기준</button>
+                  <button type="button" class="svc-seg-btn" data-card-pbasis="cur_bill">금월 회수금액 기준</button>
+                </div>
+                <input type="hidden" id="acctCardPerfBasisVal" value="prev_perf" />
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
+                <label id="acctCardPerfLabel">전월실적 구간 (만원, 쉼표구분 · <strong>0 또는 비움 = 무실적 카드</strong>)</label>
+                <input type="text" id="acctCardPerfInput" placeholder="예: 30, 50, 100 (무실적 카드는 0 또는 비움)" />
+                <div id="acctCardTierLimitsBox" class="tier-editor-box" style="display:none;"></div>
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
+                <div class="perf-excl-head-bar">
+                  <label style="margin-bottom:0;">실적제외 카테고리 (지출 입력 시 자동 실적제외)</label>
+                  <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                    <button type="button" class="btn-mini" id="acctCardPerfExclPresetBtn" title="상품권·세금·관리비·연회비 등 기본 실적제외 항목 선택">기본제외 자동선택</button>
+                    <button type="button" class="btn-mini" id="acctCardPerfExclClearBtn">전체해제</button>
+                    <button type="button" class="btn-mini accent" id="acctCardPerfExclToggleBtn">선택 열기</button>
+                  </div>
+                </div>
+                <div id="acctCardPerfExclSummary" class="perf-excl-summary"></div>
+                <div id="acctCardPerfExclPicker" class="exp-cat-picker-box" style="display:none; margin-top:6px;"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Level 3(일반 계좌) 전용: 세액공제 한도 포함 여부 · 증권계좌 수수료·제세금·해외 설정 -->
+          <div id="acctLevel3OptsArea" style="display:none;">
+            <div class="acct-toggle-row">
+              <button type="button" id="acctTaxCreditToggleBtn" class="color-toggle-btn on opt-pill-btn" style="height:30px; font-size:11.5px; display:none;">세액공제 한도 포함</button>
+              <button type="button" id="acctIsSecToggleBtn" class="color-toggle-btn off opt-pill-btn" style="height:30px; font-size:11.5px;">증권계좌 수수료 설정</button>
+              <button type="button" id="acctIsForeignToggleBtn" class="color-toggle-btn off opt-pill-btn" style="height:30px; font-size:11.5px; display:none;">해외계좌 (USD)</button>
+            </div>
+            <div id="acctTaxCreditNoteBox" style="display:none; font-size:11px; color:var(--text-muted); font-weight:700; margin-top:5px;">
+              연금저축·IRP 세액공제 한도(연 600만 / 합산 900만) 집계에 이 계좌 납입액을 포함할지 선택합니다. (과세제외·퇴직금 계좌는 제외)
+            </div>
+
+            <div id="acctSecOptsBox" class="acct-sec-opts-box" style="display:none;">
+              <div style="font-size:11px; color:var(--text-muted); font-weight:700;">
+                ETF 매도 시 거래세는 0% 자동 적용되며, 일반 주식 매도 시 아래 제세금율이 적용됩니다.
+              </div>
+              <div class="acct-sec-opts-grid">
+                <div class="field">
+                  <label>기본 수수료율 (%)</label>
+                  <input type="number" step="0.001" min="0" id="acctFeeRateInput" placeholder="0.015" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                </div>
+                <div class="field">
+                  <label>매도 제세금율 (%)</label>
+                  <input type="number" step="0.001" min="0" id="acctSellTaxRateInput" placeholder="0.15" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                </div>
+                <div class="field" id="acctTaxLimitWrap" style="display:none; grid-column: 1 / -1;">
+                  <label>연간 연말정산 세액공제 한도 (원 · 연금계좌 선택)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="acctTaxLimitInput" placeholder="예: 6,000,000 (연금저축) / 3,000,000 (IRP)" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Level 3(카드 상품 › 혜택 서비스 카테고리) 전용: 할인/적립 · 비율/정액 · 한도 · 지출 카테고리 -->
+          <div id="acctCardSvcArea" class="acct-card-opts-box" style="display:none;">
+            <div class="acct-sec-opts-grid">
+              <div class="field">
+                <label>혜택 방식</label>
+                <div class="svc-seg" id="acctSvcBenefitTypeSeg">
+                  <button type="button" class="svc-seg-btn active" data-svc-btype="discount">할인</button>
+                  <button type="button" class="svc-seg-btn" data-svc-btype="point">적립</button>
+                </div>
+                <input type="hidden" id="acctSvcBenefitTypeVal" value="discount" />
+              </div>
+              <div class="field">
+                <label>혜택 계산 기준</label>
+                <div class="svc-seg" id="acctSvcCalcModeSeg">
+                  <button type="button" class="svc-seg-btn active" data-svc-cmode="rate">비율 (%)</button>
+                  <button type="button" class="svc-seg-btn" data-svc-cmode="fixed">정액 (원)</button>
+                </div>
+                <input type="hidden" id="acctSvcCalcModeVal" value="rate" />
+              </div>
+              <div class="field" id="acctSvcTierToggleWrap" style="grid-column: 1 / -1; display:none;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                  <button type="button" id="acctSvcTierDiffToggleBtn" class="color-toggle-btn off opt-pill-btn" style="height:30px; font-size:11.5px;">실적 구간별 한도·비율 차등 설정</button>
+                  <span id="acctSvcTierHint" style="font-size:10.5px; font-weight:700; color:var(--text-muted);">전월실적 1단계 미달 시 혜택 0원 자동 처리</span>
+                </div>
+              </div>
+              <div class="field" id="acctSvcLimitWrap">
+                <label id="acctSvcLimitLabel">월 통합 할인한도 (원 · 0=무제한)</label>
+                <input type="text" inputmode="numeric" data-comma-input="int" id="acctSvcLimitInput" placeholder="예: 10,000" style="text-align:right; font-variant-numeric:tabular-nums;" />
+              </div>
+              <div class="field" id="acctSvcRateWrap">
+                <label id="acctSvcRateLabel">기본 할인율 (%)</label>
+                <input type="number" step="0.1" min="0" max="100" id="acctSvcRateInput" placeholder="예: 10" style="text-align:right; font-variant-numeric:tabular-nums;" />
+              </div>
+              <div class="field" id="acctSvcFixedWrap" style="display:none;">
+                <label id="acctSvcFixedLabel">1회 정액 할인액 (원)</label>
+                <input type="text" inputmode="numeric" data-comma-input="int" id="acctSvcFixedAmtInput" placeholder="예: 2,000" style="text-align:right; font-variant-numeric:tabular-nums;" />
+              </div>
+              <div id="acctSvcTierRulesBox" class="tier-editor-box" style="grid-column: 1 / -1; display:none;"></div>
+            </div>
+
+            <div class="field">
+              <label>적용 지출 카테고리 선택 · 1회 한도 · 1일 횟수제한</label>
+              <div id="acctSvcSelectedSummary" class="auto-class-banner" style="margin-top:0; margin-bottom:6px; border-left-color:var(--col-expense);"></div>
+              <div id="acctExpCatPicker" class="exp-cat-picker-box"></div>
+              <div id="acctSvcTargetLimitsBox" class="svc-target-limits-box" style="display:none;"></div>
+            </div>
+          </div>
+        </form>
+
+        <!-- 항목 목록 -->
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:7px; padding:0 2px;">
+          <span id="acctModalListCaption" style="font-size:11.5px; font-weight:800; color:var(--text-muted);">금융사를 누르면 등록된 상품으로 이동합니다.</span>
+          <span id="acctModalListCount" style="font-size:11.5px; font-weight:800; color:var(--text-sub); white-space:nowrap; flex-shrink:0; margin-left:8px;"></span>
+        </div>
+        <div id="acctModalList" class="cat-mgr-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL 3: RENT CONVERSION RATE -->
+  <div id="rentRateSettingsModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-window" style="max-width:460px;">
+      <div class="modal-header" style="--modal-accent: var(--col-purple);">
+        <div class="modal-title-wrap">
+          <span class="modal-tag">임대 설정</span>
+          <span class="modal-title">임대보증금 전월세전환율</span>
+        </div>
+        <button type="button" class="modal-close" id="closeRentSettingsModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:12px; color:var(--text-sub); margin-bottom:12px; line-height:1.45;">
+          부채 탭에서 <strong>임대보증금</strong>을 입력할 때 자동 적용되는 기본 전월세전환율입니다.<br/>
+          계산된 전환금은 매달 계약일에 <strong>장부상 가상 임대수익</strong>으로 자동 반영됩니다.
+        </div>
+        <div class="fee-setting-row" style="grid-template-columns: 1.4fr 1fr auto;">
+          <div class="fee-acct-name">
+            <strong>기본 전월세전환율 (연 %)</strong>
+          </div>
+          <div>
+            <input type="number" step="0.1" min="0" id="setRentConvRateInput" value="4.5" />
+          </div>
+          <div class="fee-save-wrap">
+            <button type="button" class="btn-mini accent" id="saveRentConvRateBtn">저장</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL 4: DATA MANAGEMENT (v26 설정 텍스트 백업 + 입력데이터 .txt 백업/복원 + 초기화) -->
+  <div id="dataSettingsModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-window data-modal">
+      <div class="modal-header" style="--modal-accent: var(--col-slate);">
+        <div class="modal-title-wrap">
+          <span class="modal-tag">데이터 관리</span>
+          <span class="modal-title">백업 · 복원 · 초기화</span>
+        </div>
+        <button type="button" class="modal-close" id="closeDataSettingsModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <!-- 서브 탭 -->
+        <div class="data-sub-tabs" id="dataSubTabs">
+          <button type="button" class="data-sub-tab active" data-dsub="settings">설정 텍스트 백업</button>
+          <button type="button" class="data-sub-tab" data-dsub="txdata">입력데이터 .txt</button>
+          <button type="button" class="data-sub-tab" data-dsub="reset">초기화</button>
+        </div>
+
+        <!-- 4-1. 설정 세팅값 텍스트 백업/복원 -->
+        <div id="data-sub-settings" class="data-subpanel active">
+          <div class="cat-editor-box" style="margin-bottom:0;">
+            <div style="font-size:13px; font-weight:800; margin-bottom:4px;">현재 설정 세팅값 텍스트 백업 / 복원</div>
+            <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:9px; line-height:1.4;">
+              분류(대·중·소분류), 계좌 관리(금융사·상품·#해시태그·수수료율), 결제수단, 임대 전환율 등 <strong>현재 설정값</strong>을 텍스트로 복사하거나 붙여넣어 복원합니다.
+            </div>
+            <div class="data-btn-row" style="margin-bottom:8px;">
+              <button type="button" id="genSettingsTextBtn" class="btn-primary" style="background:var(--col-asset); border-color:var(--col-asset);">설정 텍스트 생성</button>
+              <button type="button" id="copySettingsTextBtn" class="btn-outline">텍스트 복사</button>
+              <button type="button" id="downloadSettingsTxtBtn" class="btn-outline">.txt 저장</button>
+            </div>
+            <textarea id="settingsBackupTextarea" class="backup-textarea" placeholder="'설정 텍스트 생성'을 누르면 백업 텍스트가 표시됩니다. 복원할 때는 백업 텍스트를 여기에 붙여넣은 뒤 아래 '텍스트로 설정 복원'을 누르세요."></textarea>
+            <div class="data-btn-row" style="margin-top:8px;">
+              <input type="file" id="uploadSettingsTxtInput" accept=".txt,.json,text/plain" style="display:none;" />
+              <button type="button" id="uploadSettingsTxtBtn" class="btn-outline" style="flex:0 1 auto;">.txt 불러오기</button>
+              <button type="button" id="restoreSettingsTextBtn" class="btn-primary" style="background:var(--col-income); border-color:var(--col-income);">텍스트로 설정 복원</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4-2. 입력데이터값 분류별·기간별 .txt 내보내기 / 복원 -->
+        <div id="data-sub-txdata" class="data-subpanel">
+          <!-- 내보내기 -->
+          <div class="cat-editor-box" style="margin-bottom:0;">
+            <div style="font-size:13px; font-weight:800; margin-bottom:4px;">입력데이터 .txt 내보내기</div>
+            <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:8px;">
+              원하는 입력분류와 기간을 선택해 <code>.txt</code> 파일로 저장합니다.
+            </div>
+
+            <div class="field" style="margin-bottom:8px;">
+              <label>입력분류 선택</label>
+              <div class="data-cat-pills" id="dataExportCatPills">
+                <button type="button" class="data-cat-pill active" data-excat="all"        style="--pill-col: var(--col-slate);">전체</button>
+                <button type="button" class="data-cat-pill active" data-excat="expense"    style="--pill-col: var(--col-expense);">지출</button>
+                <button type="button" class="data-cat-pill active" data-excat="income"     style="--pill-col: var(--col-income);">수입</button>
+                <button type="button" class="data-cat-pill active" data-excat="securities" style="--pill-col: var(--col-asset);">증권</button>
+                <button type="button" class="data-cat-pill active" data-excat="asset"      style="--pill-col: var(--col-teal);">자산</button>
+                <button type="button" class="data-cat-pill active" data-excat="debt"       style="--pill-col: var(--col-debt);">부채</button>
+                <button type="button" class="data-cat-pill active" data-excat="payroll"    style="--pill-col: var(--col-purple);">급여명세서</button>
+              </div>
+            </div>
+
+            <div class="field" style="margin-bottom:8px;">
+              <label>기간 선택</label>
+              <select id="dataExpPeriodMode">
+                <option value="all">전체 기간</option>
+                <option value="month">당월 기준</option>
+                <option value="year">올해 전체</option>
+                <option value="custom">기간 직접 선택</option>
+              </select>
+              <div id="dataExpCustomRange" class="data-period-range" style="display:none;">
+                <button type="button" id="dataExpStartBtn" class="date-wheel-btn compact-date">
+                  <span id="dataExpStartDisp">26.12.01(화)</span>
+                </button>
+                <span style="font-weight:800; color:var(--text-muted);">~</span>
+                <button type="button" id="dataExpEndBtn" class="date-wheel-btn compact-date">
+                  <span id="dataExpEndDisp">26.12.31(목)</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="dataExpMatchSummary" class="auto-class-banner" style="margin-top:0; margin-bottom:9px; border-left-color:var(--col-asset);"></div>
+            <button type="button" id="exportTxTxtBtn" class="btn-primary" style="width:100%;">선택한 입력데이터 .txt 내보내기</button>
+          </div>
+
+          <!-- 복원 -->
+          <div class="cat-editor-box" style="margin-bottom:0;">
+            <div style="font-size:13px; font-weight:800; margin-bottom:4px;">입력데이터 .txt 복원</div>
+            <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:8px;">
+              내보낸 입력데이터 <code>.txt</code> 파일을 불러와 병합하거나 분류별로 덮어씁니다.
+            </div>
+
+            <div class="data-file-drop" style="margin-bottom:8px;">
+              <input type="file" id="importTxFileInput" accept=".txt,.json,text/plain" style="display:none;" />
+              <div id="importTxFileInfo" class="data-file-info">선택된 파일 없음 (.txt 파일을 선택하세요)</div>
+              <button type="button" id="pickImportTxFileBtn" class="btn-mini accent">.txt 파일 선택</button>
+            </div>
+
+            <div class="field" style="margin-bottom:8px;">
+              <label>복원 방식</label>
+              <select id="dataImportMode">
+                <option value="merge">병합 복원 (기존 내역 유지 · 중복 제외 추가)</option>
+                <option value="replace">분류별 덮어쓰기 (파일에 포함된 분류만 교체)</option>
+              </select>
+            </div>
+
+            <button type="button" id="confirmImportTxBtn" class="btn-primary" style="width:100%; background:var(--col-income); border-color:var(--col-income);" disabled>선택한 .txt 파일로 데이터 복원</button>
+          </div>
+        </div>
+
+        <!-- 4-3. 초기화 -->
+        <div id="data-sub-reset" class="data-subpanel">
+          <div class="cat-editor-box" style="margin-bottom:0;">
+            <div style="font-size:13px; font-weight:800; margin-bottom:4px;">빈 데이터 초기화 (0원 시작)</div>
+            <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px;">
+              등록된 분류·계좌 틀은 유지하면서 모든 샘플 금액과 거래 내역을 0원으로 비웁니다.
+            </div>
+            <button type="button" id="clearAllDataBtn" class="btn-primary" style="width:100%; background:var(--col-slate); border-color:var(--col-slate);">빈 데이터 초기화 (0원 시작)</button>
+          </div>
+
+          <div class="cat-editor-box" style="margin-bottom:0;">
+            <div style="font-size:13px; font-weight:800; margin-bottom:4px;">샘플 데이터 초기화</div>
+            <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px;">
+              모든 분류와 거래 내역을 앱 최초 샘플 상태로 되돌립니다.
+            </div>
+            <button type="button" id="resetDataBtn" class="btn-danger" style="width:100%; padding:9px 12px; font-size:12.5px;">샘플 데이터 초기화</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL 5: USER MANAGEMENT (사용자 등록 · 수정 · 삭제 · 순서변경) -->
+  <div id="userSettingsModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-window cat-modal" id="userSettingsModalWindow" style="--modal-accent: var(--col-teal);">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span class="modal-tag">사용자 관리</span>
+          <span class="modal-title">사용자 등록 · 수정</span>
+        </div>
+        <button type="button" class="modal-close" id="closeUserSettingsModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="userModalEditBanner" class="edit-mode-banner" style="display:none;">
+          <span id="userModalEditBannerText">✎ 사용자를 수정 중입니다.</span>
+          <button type="button" class="btn-mini" id="userModalCancelEditTopBtn">수정 취소</button>
+        </div>
+
+        <form id="userModalForm" class="cat-editor-box">
+          <div class="cat-editor-row">
+            <div class="field">
+              <label>사용자명</label>
+              <input type="text" id="userModalNameInput" placeholder="예: 본인, 배우자, 가족/공동, 회사/경비" required />
+            </div>
+            <div class="field">
+              <label>설명 (선택)</label>
+              <input type="text" id="userModalNoteInput" placeholder="예: 개인 생활비, 공동 지출" />
+            </div>
+            <div class="cat-submit-wrap">
+              <button type="button" class="btn-outline" id="userModalCancelEditBtn" style="display:none; padding:8px 11px; font-size:12.5px;">취소</button>
+              <button type="submit" class="btn-primary" id="userModalSubmitBtn" style="padding:8px 14px; font-size:12.5px; background:var(--col-teal); border-color:var(--col-teal);">등록</button>
+            </div>
+          </div>
+
+          <div style="margin-top:8px;">
+            <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); margin-bottom:2px;">구분 색상 (사용자별 소비분석 그래프에 반영)</label>
+            <div id="userColorPicker" class="user-color-picker"></div>
+          </div>
+        </form>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:7px; padding:0 2px;">
+          <span style="font-size:11.5px; font-weight:800; color:var(--text-muted);">등록된 사용자는 지출·수입·자산·부채 입력과 사용자별 소비분석에 반영됩니다.</span>
+          <span id="userModalListCount" style="font-size:11.5px; font-weight:800; color:var(--text-sub); white-space:nowrap; flex-shrink:0; margin-left:8px;"></span>
+        </div>
+        <div id="userModalList" class="cat-mgr-list"></div>
+      </div>
+    </div>
+  </div>
+
+  
+  <!-- SETTINGS MODAL 6: GEMINI API KEY SETTINGS (v36) -->
+  <div id="apiSettingsModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-window" style="max-width:480px;">
+      <div class="modal-header" style="--modal-accent: var(--col-purple);">
+        <div class="modal-title-wrap">
+          <span class="modal-tag">API 설정</span>
+          <span class="modal-title">Gemini API 키 관리</span>
+        </div>
+        <button type="button" class="modal-close" id="closeApiSettingsModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:12px; color:var(--text-sub); margin-bottom:12px; line-height:1.5;">
+          급여명세서 이미지 스캔에 사용할 <strong>Google Gemini API 키</strong>를 입력합니다.<br/>
+          API 키는 <strong>이 브라우저의 로컬 저장소에만 보관</strong>되며, 설정 백업 텍스트/파일에는 보안상 절대 포함되지 않습니다.
+        </div>
+
+        <div class="cat-editor-box" style="margin-bottom:10px;">
+          <div class="field" style="margin-bottom:9px;">
+            <label>Gemini API Key</label>
+            <div style="display:flex; gap:6px;">
+              <input type="text" id="geminiApiKeyInput" class="api-key-masked" placeholder="AIzaSy..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" style="flex:1;" />
+              <button type="button" class="btn-mini" id="toggleApiKeyVisBtn">보기</button>
+            </div>
+          </div>
+
+          <div class="field" style="margin-bottom:10px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+              <label style="margin-bottom:0;">사용 모델</label>
+              <button type="button" class="btn-mini" id="refreshApiModelsBtn">사용 가능 모델 조회</button>
+            </div>
+            <select id="geminiApiModelSelect">
+              <option value="auto">자동 선택 (권장 · 사용 가능 최신 모델 자동 매칭)</option>
+              <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+              <option value="gemini-3.1-flash-lite-preview">gemini-3.1-flash-lite-preview</option>
+              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+            </select>
+          </div>
+
+          <div class="data-btn-row">
+            <button type="button" class="btn-primary" id="saveApiCfgBtn" style="background:var(--col-purple); border-color:var(--col-purple);">저장</button>
+            <button type="button" class="btn-outline" id="testApiCfgBtn">연결 테스트</button>
+            <button type="button" class="btn-danger" id="clearApiCfgBtn" style="padding:8px 12px; font-size:12px;">키 삭제</button>
+          </div>
+          <div id="apiCfgTestMsg" style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-top:8px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="js/01-state.js?v=36.18"></script>
+  <script src="js/02-ledger-utils.js?v=36.18"></script>
+  <script src="js/03-dashboard.js?v=36.18"></script>
+  <script src="js/04-analysis.js?v=36.18"></script>
+  <script src="js/05-invest.js?v=36.18"></script>
+  <script src="js/06-input-expense.js?v=36.18"></script>
+  <script src="js/07-input-income-payroll.js?v=36.18"></script>
+  <script src="js/08-input-asset-debt.js?v=36.18"></script>
+  <script src="js/09-input-securities.js?v=36.18"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.18"></script>
+  <script src="js/11-settings-user-data.js?v=36.18"></script>
+  <script src="js/12-app-init.js?v=36.18"></script>
+</body>
+</html>
