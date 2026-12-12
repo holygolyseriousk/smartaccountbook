@@ -242,6 +242,44 @@ function openAssetDetailModal(catId) {
   document.getElementById('assetDetailModal').classList.add('open');
 }
 
+function computeAccountCumulativeStats(instName, acctName, allowedItemNames = null) {
+  const cutoffYM = ymKey(state.currentYear, state.currentMonth);
+  let realizedGain = 0;
+  let realizedCost = 0;
+  let sellCount = 0;
+  let divTotal = 0;
+  let divCount = 0;
+
+  (state.secTransactions || []).forEach(tx => {
+    if (tx.institution !== instName || tx.account !== acctName) return;
+    const txYM = (tx.date || '').slice(0, 7);
+    if (txYM && txYM > cutoffYM) return;
+    if (allowedItemNames && tx.itemName && !allowedItemNames.has(tx.itemName)) return;
+
+    if (tx.txType === 'sell') {
+      realizedGain += Number(tx._realizedGain) || 0;
+      realizedCost += Number(tx._costBasis) || 0;
+      sellCount += 1;
+    } else if (tx.txType === 'dividend') {
+      const amt = Number(tx.amount) || 0;
+      if (amt > 0) {
+        divTotal += amt;
+        divCount += 1;
+      }
+    }
+  });
+
+  const realizedRate = realizedCost > 0 ? (realizedGain / realizedCost) * 100 : 0;
+  return {
+    realizedGain: Math.round(realizedGain),
+    realizedCost: Math.round(realizedCost),
+    realizedRate,
+    sellCount,
+    divTotal: Math.round(divTotal),
+    divCount
+  };
+}
+
 function groupByInstAndAcct(items, accountMeta) {
   const instMap = new Map();
   // Seed accounts from accountMeta even if 0 holdings (so cash/예수금-only accounts appear)
@@ -458,6 +496,14 @@ function renderAssetDetailModal() {
       const cashPill = (activeHashtagFilter === 'ALL' && mInfo) ? `<span class="acct-cash-pill">예수금 ${fmtNum(acctCash)}원</span>` : '';
       const cntBadge = `<span class="cat-mgr-count">${acctItems.length}종목</span>`;
 
+      const allowedNames = activeHashtagFilter === 'ALL' ? null : new Set(acctItems.map(it => it.name));
+      const acctCum = computeAccountCumulativeStats(instName, acctName, allowedNames);
+      const realizedTone = pnlToneClass(acctCum.realizedGain);
+      const realizedText = acctCum.sellCount > 0
+        ? `${profitSign(acctCum.realizedGain)}${fmtNum(Math.abs(acctCum.realizedGain))}원 (${profitSign(acctCum.realizedRate)}${Math.abs(acctCum.realizedRate).toFixed(2)}%)`
+        : '0원 (0.00%)';
+      const divText = acctCum.divTotal > 0 ? `+${fmtNum(acctCum.divTotal)}원` : '0원';
+
       const acctStateKey = `${activeAssetModalId}|${instName}|${acctName}`;
       const isExpanded = expandedAcctKeys.has(acctStateKey);
       acctsHtml += `
@@ -473,6 +519,16 @@ function renderAssetDetailModal() {
             <div>
               <span>${fmtNum(acctStockEval + acctCash)}원</span>
               ${acctItems.length ? `<span class="${acctTone}" style="margin-left:6px;">(${profitSign(acctGain)}${fmtNum(Math.abs(acctGain))}원 · ${profitSign(acctRate)}${Math.abs(acctRate).toFixed(2)}%)</span>` : ''}
+            </div>
+            <div class="acct-tablet-metrics">
+              <span class="acct-metric-pill">
+                <span class="am-lbl">누적매매수익</span>
+                <span class="${realizedTone}">${realizedText}</span>
+              </span>
+              <span class="acct-metric-pill div-pill">
+                <span class="am-lbl">누적배당수익</span>
+                <span class="am-div-val ${acctCum.divTotal > 0 ? '' : 'zero'}">${divText}</span>
+              </span>
             </div>
           </div>
           <div class="group-acct-body">

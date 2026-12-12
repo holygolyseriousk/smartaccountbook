@@ -1325,8 +1325,7 @@ async function fetchStooqUsPrice(symbol) {
   const url = `https://stooq.com/q/l/?s=${encodeURIComponent(base)}.us&f=sd2t2ohlcv&h&e=csv`;
   const csv = await fetchTextViaProxies(url, 5500);
   if (!csv) return null;
-  const lines = csv.trim().split(/?
-/);
+  const lines = csv.trim().split(/\r?\n/);
   if (lines.length < 2) return null;
   const cols = lines[1].split(',');
   // Symbol,Date,Time,Open,High,Low,Close,Volume -> Close is index 6
