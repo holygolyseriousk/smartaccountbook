@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.24" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.24" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.24" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.24" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.24" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.24" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.25" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.25" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.25" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.25" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.25" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.25" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.24</span>
+      <span class="version-text">v36.25</span>
     </div>
   </header>
 
@@ -1189,6 +1189,20 @@
     </div>
   </div>
 
+  <!-- STOCK DETAIL ANALYSIS MODAL (v36.25) -->
+  <div id="stockAnalysisModal" class="modal-backdrop" role="dialog" aria-modal="true" style="z-index: 340;">
+    <div class="modal-window stock-analysis-modal" id="stockAnalysisModalWindow">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span id="stockModalTag" class="modal-tag">종목분석</span>
+          <span id="stockModalTitle" class="modal-title">종목명</span>
+        </div>
+        <button type="button" class="modal-close" id="closeStockAnalysisModal">&times;</button>
+      </div>
+      <div class="modal-body" id="stockAnalysisModalBody"></div>
+    </div>
+  </div>
+
   <!-- CLEAN ONE-UI STYLE WHEEL DATE PICKER MODAL -->
   <div id="dialModal" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="picker-modal-window">
@@ -1778,17 +1792,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.24"></script>
-  <script src="js/02-ledger-utils.js?v=36.24"></script>
-  <script src="js/03-dashboard.js?v=36.24"></script>
-  <script src="js/04-analysis.js?v=36.24"></script>
-  <script src="js/05-invest.js?v=36.24"></script>
-  <script src="js/06-input-expense.js?v=36.24"></script>
-  <script src="js/07-input-income-payroll.js?v=36.24"></script>
-  <script src="js/08-input-asset-debt.js?v=36.24"></script>
-  <script src="js/09-input-securities.js?v=36.24"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.24"></script>
-  <script src="js/11-settings-user-data.js?v=36.24"></script>
-  <script src="js/12-app-init.js?v=36.24"></script>
+  <script src="js/01-state.js?v=36.25"></script>
+  <script src="js/02-ledger-utils.js?v=36.25"></script>
+  <script src="js/03-dashboard.js?v=36.25"></script>
+  <script src="js/04-analysis.js?v=36.25"></script>
+  <script src="js/05-invest.js?v=36.25"></script>
+  <script src="js/06-input-expense.js?v=36.25"></script>
+  <script src="js/07-input-income-payroll.js?v=36.25"></script>
+  <script src="js/08-input-asset-debt.js?v=36.25"></script>
+  <script src="js/09-input-securities.js?v=36.25"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.25"></script>
+  <script src="js/11-settings-user-data.js?v=36.25"></script>
+  <script src="js/12-app-init.js?v=36.25"></script>
 </body>
 </html>

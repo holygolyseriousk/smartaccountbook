@@ -95,13 +95,6 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
     const gain = valSum - buySum, rate = buySum > 0 ? (gain / buySum) * 100 : 0;
     return { countText: `${actRe.length}건`, profitHtml: formatPnlBadgeHtml(gain, rate, true), tags: [`보증금 ${fmtCompact(depSum)}`], taxChip: '', subNote: '' };
   }
-  if (false) {
-    const buySum = items.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
-    const valSum = items.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
-    const depSum = items.reduce((s, it) => s + (Number(it.deposit) || 0), 0);
-    const gain = valSum - buySum, rate = buySum > 0 ? (gain / buySum) * 100 : 0;
-    return { countText: `${items.length}건`, profitHtml: `<span class="${profitClass(gain)}">${profitSign(gain)}${fmtCompact(Math.abs(gain))} (${profitSign(rate)}${Math.abs(rate).toFixed(1)}%)</span>`, tags: [`보증금 ${fmtCompact(depSum)}`], taxChip: '', subNote: '' };
-  }
   if (group.type === 'deposit' || group.type === 'cash') {
     const balSum = items.reduce((s, it) => s + (Number(it.balance) || 0), 0);
     const weightedRate = balSum > 0 ? items.reduce((s, it) => s + (Number(it.balance) || 0) * (Number(it.rate) || 0), 0) / balSum : 0;
@@ -562,6 +555,7 @@ function renderAssetDetailModal() {
   document.getElementById('modalSyncTickerBtn').addEventListener('click', () => syncAllTickerPrices(group.catId));
   bindHashtagButtons(body);
   bindStockTagEditors(body, group);
+  bindStockRowClickers(body, group);
 }
 
 function safeNormalizeTags(raw) {
@@ -646,10 +640,11 @@ function buildHoldingsRowsHtml(rows, groupObj) {
     const tagBtnHtml = (groupObj && gIdx >= 0)
       ? `<button type="button" class="btn-mini" style="padding:2px 7px; font-size:10.5px;" data-edit-stock-tag="${gIdx}" title="해시태그 추가/수정">${(it.tags && it.tags.length) ? '태그수정' : '+ 태그'}</button>`
       : '';
+    const canAnalyze = !!(groupObj && (groupObj.type === 'securities' || groupObj.type === 'pension') && gIdx >= 0);
     return `
-      <tr>
+      <tr${canAnalyze ? ` class="stock-row-clickable" data-open-stock-idx="${gIdx}" title="클릭하여 종목 상세분석 보기"` : ''}>
         <td>
-          <div class="td-main">${it.name}</div>
+          <div class="td-main">${it.name}${canAnalyze ? ' <span style="font-size:10px; color:var(--col-asset); font-weight:700;">분석▸</span>' : ''}</div>
           <div class="td-sub">${it.ticker ? `<span class="ticker-badge">${it.ticker}</span>` : ''}${tagsHtml}${tagBtnHtml}</div>
         </td>
         <td>${fmtNum(it.qty)}</td>
@@ -815,3 +810,434 @@ function bindHashtagButtons(container) {
 
 document.getElementById('closeAssetModal').addEventListener('click', () => document.getElementById('assetDetailModal').classList.remove('open'));
 document.getElementById('assetDetailModal').addEventListener('click', e => { if (e.target.id === 'assetDetailModal') e.target.classList.remove('open'); });
+
+
+/* ================= STOCK DETAIL ANALYSIS MODAL (v36.25: FIFO 연환산·누적수익·최근5회·배당분석) ================= */
+let activeStockModalTarget = null;
+
+function parseIsoDateMs(iso) {
+  if (!iso) return NaN;
+  const parts = String(iso).split('-').map(Number);
+  if (parts.length < 3 || !parts[0] || !parts[1] || !parts[2]) return NaN;
+  return new Date(parts[0], parts[1] - 1, parts[2]).getTime();
+}
+
+function diffDaysSafe(startIso, endIso) {
+  const s = parseIsoDateMs(startIso);
+  const e = parseIsoDateMs(endIso);
+  if (!Number.isFinite(s) || !Number.isFinite(e)) return 1;
+  return Math.max(1, Math.round((e - s) / 86400000));
+}
+
+function computeStockFifoAnalysis(itemObj, groupObj) {
+  const inst = itemObj.institution || '';
+  const acct = itemObj.account || '';
+  const name = itemObj.name || '';
+  const curPrice = Number(itemObj.curPrice) || 0;
+  const curQty = Number(itemObj.qty) || 0;
+  const curAvg = Number(itemObj.avgPrice) || 0;
+
+  const cutoffYM = ymKey(state.currentYear, state.currentMonth);
+  const todayIso = getTodayISO();
+  const monthEndIso = `${state.currentYear}-${pad2(state.currentMonth)}-${pad2(daysInMonth(state.currentYear, state.currentMonth))}`;
+  const refDateIso = todayIso.slice(0, 7) === cutoffYM ? todayIso : monthEndIso;
+
+  // All transactions for this exact account + stock up to cutoffYM
+  const allStockTxs = (state.secTransactions || [])
+    .filter(tx => tx.institution === inst && tx.account === acct && tx.itemName === name
+      && (tx.txType === 'buy' || tx.txType === 'sell' || tx.txType === 'dividend')
+      && (!(tx.date || '') || (tx.date || '').slice(0, 7) <= cutoffYM))
+    .slice()
+    .sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (a.createdAt || 0) - (b.createdAt || 0)));
+
+  // Check if there are baseItems for this stock
+  const baseHolding = ((groupObj && groupObj.baseItems) || []).find(
+    b => b.institution === inst && b.account === acct && b.name === name
+  );
+
+  // FIFO lot queue: [{ date, qty, unitCost }]
+  const lots = [];
+  let firstInvestDate = '';
+  let totalBuyAmount = 0;
+  let totalRealizedGain = 0;
+  let totalDividend = 0;
+  let weightedCapitalYears = 0; // sum(lotCost * (holdDays / 365))
+  let totalWeightedDaysNum = 0;
+  let totalWeightedCostDen = 0;
+
+  if (baseHolding && Number(baseHolding.qty) > 0) {
+    const bQty = Number(baseHolding.qty) || 0;
+    const bAvg = Number(baseHolding.avgPrice) || 0;
+    const bDate = (allStockTxs[0] && allStockTxs[0].date) || `${state.currentYear}-01-01`;
+    lots.push({ date: bDate, qty: bQty, unitCost: bAvg });
+    totalBuyAmount += Math.round(bQty * bAvg);
+    firstInvestDate = bDate;
+  }
+
+  // Dividend aggregations
+  const divByYear = new Map(); // year -> { total, count }
+  const curYearStr = String(state.currentYear);
+  const curYearQuarters = [
+    { q: 1, label: '1분기 (1~3월)', total: 0, units: [], count: 0 },
+    { q: 2, label: '2분기 (4~6월)', total: 0, units: [], count: 0 },
+    { q: 3, label: '3분기 (7~9월)', total: 0, units: [], count: 0 },
+    { q: 4, label: '4분기 (10~12월)', total: 0, units: [], count: 0 }
+  ];
+
+  allStockTxs.forEach(tx => {
+    const d = tx.date || refDateIso;
+    if (tx.txType === 'buy') {
+      if (!firstInvestDate || d < firstInvestDate) firstInvestDate = d;
+      const qty = Number(tx.qty) || 0;
+      const tradeAmt = Number(tx.amount) || Math.round(qty * (Number(tx.price) || 0));
+      const fee = Number(tx.fee) || 0;
+      const buyTotal = tradeAmt + fee;
+      const unitCost = qty > 0 ? (buyTotal / qty) : 0;
+      if (qty > 0) {
+        lots.push({ date: d, qty, unitCost });
+        totalBuyAmount += buyTotal;
+      }
+    } else if (tx.txType === 'sell') {
+      let remToSell = Number(tx.qty) || 0;
+      const tradeAmt = Number(tx.amount) || Math.round(remToSell * (Number(tx.price) || 0));
+      const fee = Number(tx.fee) || 0;
+      const tax = Number(tx.tax) || 0;
+      const netProceeds = Math.max(0, tradeAmt - fee - tax);
+      const netUnitSell = remToSell > 0 ? (netProceeds / remToSell) : 0;
+
+      while (remToSell > 0 && lots.length > 0) {
+        const lot = lots[0];
+        const take = Math.min(remToSell, lot.qty);
+        const lotCost = take * lot.unitCost;
+        const lotProceeds = take * netUnitSell;
+        totalRealizedGain += (lotProceeds - lotCost);
+
+        const holdDays = diffDaysSafe(lot.date, d);
+        weightedCapitalYears += lotCost * (holdDays / 365);
+        totalWeightedDaysNum += lotCost * holdDays;
+        totalWeightedCostDen += lotCost;
+
+        lot.qty -= take;
+        remToSell -= take;
+        if (lot.qty <= 1e-9) lots.shift();
+      }
+    } else if (tx.txType === 'dividend') {
+      const amt = Number(tx.amount) || 0;
+      if (amt > 0) {
+        totalDividend += amt;
+        const yr = d.slice(0, 4);
+        if (yr) {
+          const prevY = divByYear.get(yr) || { year: yr, total: 0, count: 0 };
+          prevY.total += amt;
+          prevY.count += 1;
+          divByYear.set(yr, prevY);
+        }
+        if (yr === curYearStr) {
+          const mo = Number(d.slice(5, 7)) || 1;
+          const qIdx = Math.min(3, Math.max(0, Math.floor((mo - 1) / 3)));
+          const qObj = curYearQuarters[qIdx];
+          qObj.total += amt;
+          qObj.count += 1;
+          // Unit dividend per share (use divUnit if stored, else compute from divQty)
+          let unitVal = Number(tx.divUnit) || 0;
+          if (!(unitVal > 0) && Number(tx.divQty) > 0) {
+            unitVal = tx.isForeign
+              ? Number((Number(tx.rawAmount || 0) / Number(tx.divQty)).toFixed(4))
+              : Math.round(amt / Number(tx.divQty));
+          }
+          if (unitVal > 0) {
+            qObj.units.push({ val: unitVal, isForeign: !!tx.isForeign });
+          }
+        }
+      }
+    }
+  });
+
+  // Remaining open FIFO lots -> unrealized cost & holding period up to refDateIso
+  let openCostFifo = 0;
+  let openQtyFifo = 0;
+  lots.forEach(lot => {
+    const lotCost = lot.qty * lot.unitCost;
+    openCostFifo += lotCost;
+    openQtyFifo += lot.qty;
+    const holdDays = diffDaysSafe(lot.date, refDateIso);
+    weightedCapitalYears += lotCost * (holdDays / 365);
+    totalWeightedDaysNum += lotCost * holdDays;
+    totalWeightedCostDen += lotCost;
+  });
+
+  const curEval = Math.round(curQty * curPrice);
+  const curCost = Math.round(curQty * curAvg);
+  const unrealizedGain = curEval - curCost;
+  const unrealizedRate = curCost > 0 ? (unrealizedGain / curCost) * 100 : 0;
+
+  const totalCumulativeGain = Math.round(unrealizedGain + totalRealizedGain + totalDividend);
+  const denomCost = totalBuyAmount > 0 ? totalBuyAmount : curCost;
+  const totalCumulativeRate = denomCost > 0 ? (totalCumulativeGain / denomCost) * 100 : 0;
+
+  // FIFO Capital-Time Weighted Annualized Return
+  const avgHoldDays = totalWeightedCostDen > 0 ? Math.round(totalWeightedDaysNum / totalWeightedCostDen) : 0;
+  const fifoAnnualizedRate = weightedCapitalYears > 0
+    ? (totalCumulativeGain / weightedCapitalYears) * 100
+    : 0;
+
+  const totalElapsedDays = firstInvestDate ? diffDaysSafe(firstInvestDate, refDateIso) : 0;
+
+  // Recent 5 transactions (newest first)
+  const recent5 = allStockTxs.slice().reverse().slice(0, 5);
+
+  // Yearly dividend list (newest year first)
+  const yearlyDividends = [...divByYear.values()].sort((a, b) => b.year.localeCompare(a.year));
+
+  return {
+    firstInvestDate,
+    totalElapsedDays,
+    refDateIso,
+    curQty,
+    curAvg,
+    curPrice,
+    curCost,
+    curEval,
+    unrealizedGain,
+    unrealizedRate,
+    totalRealizedGain: Math.round(totalRealizedGain),
+    totalDividend: Math.round(totalDividend),
+    totalCumulativeGain,
+    totalCumulativeRate,
+    fifoAnnualizedRate,
+    avgHoldDays,
+    totalBuyAmount: Math.round(totalBuyAmount),
+    recent5,
+    yearlyDividends,
+    curYearQuarters,
+    hasDividends: totalDividend > 0
+  };
+}
+
+function openStockAnalysisModal(groupObj, itemIdx) {
+  const item = groupObj && Array.isArray(groupObj.items) ? groupObj.items[itemIdx] : null;
+  if (!item) return;
+  activeStockModalTarget = { group: groupObj, item };
+  renderStockAnalysisModal();
+  const modal = document.getElementById('stockAnalysisModal');
+  if (modal) modal.classList.add('open');
+}
+
+function renderStockAnalysisModal() {
+  if (!activeStockModalTarget) return;
+  const { group, item } = activeStockModalTarget;
+  const data = computeStockFifoAnalysis(item, group);
+  const accent = (group && group.color) || 'var(--col-asset)';
+
+  const win = document.getElementById('stockAnalysisModalWindow');
+  if (win) win.style.setProperty('--modal-accent', accent);
+  const tagEl = document.getElementById('stockModalTag');
+  if (tagEl) tagEl.textContent = group.type === 'pension' ? '연금 종목분석' : '증권 종목분석';
+  const titleEl = document.getElementById('stockModalTitle');
+  if (titleEl) titleEl.textContent = `${item.name}${item.ticker ? ` (${item.ticker})` : ''}`;
+
+  const body = document.getElementById('stockAnalysisModalBody');
+  if (!body) return;
+
+  const tagsHtml = (item.tags || []).map(t => `<span class="inline-htag">${t}</span>`).join(' ');
+  const firstDateTxt = data.firstInvestDate
+    ? `${data.firstInvestDate}`
+    : '기록 없음';
+  const elapsedTxt = data.totalElapsedDays > 0
+    ? `투자 ${fmtNum(data.totalElapsedDays)}일 (${(data.totalElapsedDays / 365).toFixed(1)}년)`
+    : '최초 매수일 미기록';
+
+  const cumTone = pnlToneClass(data.totalCumulativeGain);
+  const cumSign = profitSign(data.totalCumulativeGain);
+  const annTone = pnlToneClass(data.fifoAnnualizedRate);
+  const annSign = profitSign(data.fifoAnnualizedRate);
+  const evalTone = pnlToneClass(data.unrealizedGain);
+  const evalSign = profitSign(data.unrealizedGain);
+
+  // Recent 5 transactions table
+  const recentRowsHtml = data.recent5.length
+    ? data.recent5.map(tx => {
+        const isTrade = tx.txType === 'buy' || tx.txType === 'sell';
+        let detailTxt = '';
+        if (isTrade) {
+          detailTxt = `${fmtNum(tx.qty)}주 × ${tx.isForeign ? `$${tx.rawPrice}` : `${fmtNum(tx.price)}원`}`;
+          if (tx.txType === 'sell' && typeof tx._realizedGain === 'number') {
+            const g = tx._realizedGain;
+            const r = Number(tx._realizedRate) || 0;
+            detailTxt += ` <span class="${pnlToneClass(g)}">(${profitSign(g)}${fmtNum(Math.abs(g))}원 · ${profitSign(r)}${Math.abs(r).toFixed(1)}%)</span>`;
+          }
+        } else {
+          const parts = [];
+          if (tx.recordDate) parts.push(`기준 ${tx.recordDate}`);
+          if (tx.divQty > 0 && tx.divUnit > 0) {
+            parts.push(`${fmtNum(tx.divQty)}주 × ${tx.isForeign ? `$${tx.divUnit}` : `${fmtNum(tx.divUnit)}원`}`);
+          }
+          detailTxt = parts.length ? parts.join(' · ') : (tx.memo || '배당 입금');
+        }
+        return `
+          <tr>
+            <td><span class="tx-badge ${tx.txType}">${TX_LABELS[tx.txType] || tx.txType}</span></td>
+            <td style="text-align:left; color:var(--text-muted); font-weight:700;">${tx.date || '-'}</td>
+            <td style="text-align:left;">${detailTxt}</td>
+            <td class="td-main">${fmtNum(tx.amount)}원</td>
+          </tr>
+        `;
+      }).join('')
+    : `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:12px;">기록된 거래 내역이 없습니다.</td></tr>`;
+
+  // Dividend section (only if hasDividends)
+  let dividendSectionHtml = '';
+  if (data.hasDividends) {
+    const baseCostForYield = data.curCost > 0 ? data.curCost : data.totalBuyAmount;
+    const yearlyRowsHtml = data.yearlyDividends.map(yItem => {
+      const yCostYield = baseCostForYield > 0 ? (yItem.total / baseCostForYield) * 100 : 0;
+      const yEvalYield = data.curEval > 0 ? (yItem.total / data.curEval) * 100 : 0;
+      return `
+        <tr>
+          <td class="td-main">${yItem.year}년</td>
+          <td>${yItem.count}회</td>
+          <td class="td-main" style="color:var(--col-purple);">+${fmtNum(yItem.total)}원</td>
+          <td style="color:var(--col-income); font-weight:800;">${yCostYield.toFixed(2)}%</td>
+          <td style="color:var(--text-sub);">${yEvalYield.toFixed(2)}%</td>
+        </tr>
+      `;
+    }).join('');
+
+    const qCardsHtml = data.curYearQuarters.map(q => {
+      let unitStr = '-';
+      if (q.units.length) {
+        const isFx = q.units[0].isForeign;
+        const sumUnit = q.units.reduce((s, u) => s + u.val, 0);
+        unitStr = isFx ? `$${Number(sumUnit.toFixed(3))}` : `${fmtNum(sumUnit)}원`;
+      } else if (q.total > 0 && data.curQty > 0) {
+        unitStr = `약 ${fmtNum(Math.round(q.total / data.curQty))}원`;
+      }
+      return `
+        <div class="stock-q-card ${q.total > 0 ? 'has-div' : ''}">
+          <div class="stock-q-lbl">${q.label}</div>
+          <div class="stock-q-unit">${unitStr}</div>
+          <div class="stock-q-sub">${q.total > 0 ? `총 ${fmtNum(q.total)}원 (${q.count}회)` : '배당 없음'}</div>
+        </div>
+      `;
+    }).join('');
+
+    dividendSectionHtml = `
+      <div class="stock-sec-block">
+        <div class="stock-sec-title">
+          <span>■ 연도별 배당 총액 · 배당률</span>
+          <span style="font-size:11px; color:var(--col-purple);">누적 배당 +${fmtNum(data.totalDividend)}원</span>
+        </div>
+        <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+          <table class="detail-table" style="min-width:420px;">
+            <thead>
+              <tr>
+                <th>연도</th>
+                <th>지급횟수</th>
+                <th>연간 배당총액</th>
+                <th>매입원가 배당률</th>
+                <th>현재가 배당률</th>
+              </tr>
+            </thead>
+            <tbody>${yearlyRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="stock-sec-block">
+        <div class="stock-sec-title">
+          <span>■ ${state.currentYear}년 분기별 주당 배당단가</span>
+          <span style="font-size:11px; color:var(--text-muted);">분기 합산 주당 단가 기준</span>
+        </div>
+        <div class="stock-q-grid">${qCardsHtml}</div>
+      </div>
+    `;
+  }
+
+  body.innerHTML = `
+    <div class="stock-hero-meta">
+      <div>
+        <strong>${item.institution}</strong> · ${item.account}
+        ${tagsHtml ? `<span style="margin-left:6px;">${tagsHtml}</span>` : ''}
+      </div>
+      <div style="font-size:11px; color:var(--text-muted);">기준일 ${data.refDateIso}</div>
+    </div>
+
+    <div class="stock-kpi-grid">
+      <div class="stock-kpi-card">
+        <div class="stock-kpi-lbl">최초 투자시작일</div>
+        <div class="stock-kpi-val">${firstDateTxt}</div>
+        <div class="stock-kpi-sub">${elapsedTxt}</div>
+      </div>
+      <div class="stock-kpi-card">
+        <div class="stock-kpi-lbl">누적 총수익 (평가+실현+배당)</div>
+        <div class="stock-kpi-val ${cumTone}">${cumSign}${fmtNum(Math.abs(data.totalCumulativeGain))}원</div>
+        <div class="stock-kpi-sub">평가 ${evalSign}${fmtCompact(Math.abs(data.unrealizedGain))} · 실현 ${profitSign(data.totalRealizedGain)}${fmtCompact(Math.abs(data.totalRealizedGain))} · 배당 +${fmtCompact(data.totalDividend)}</div>
+      </div>
+      <div class="stock-kpi-card">
+        <div class="stock-kpi-lbl">누적 수익률 (총투입 대비)</div>
+        <div class="stock-kpi-val ${cumTone}">${cumSign}${Math.abs(data.totalCumulativeRate).toFixed(2)}%</div>
+        <div class="stock-kpi-sub">총 매입누계 ${fmtCompact(data.totalBuyAmount || data.curCost)}원</div>
+      </div>
+      <div class="stock-kpi-card">
+        <div class="stock-kpi-lbl">연간환산수익률 (FIFO 선입선출)</div>
+        <div class="stock-kpi-val ${annTone}">${annSign}${Math.abs(data.fifoAnnualizedRate).toFixed(2)}%</div>
+        <div class="stock-kpi-sub">평균 보유 ${fmtNum(data.avgHoldDays)}일 (가중)</div>
+      </div>
+    </div>
+
+    <div class="detail-summary-strip">
+      <div class="detail-stat"><div class="detail-stat-label">보유수량</div><div class="detail-stat-val">${fmtNum(data.curQty)}주</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">평균단가 / 현재가</div><div class="detail-stat-val">${fmtNum(data.curAvg)} / ${fmtNum(data.curPrice)}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">현재 평가금액</div><div class="detail-stat-val">${fmtNum(data.curEval)}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">보유 평가손익</div><div class="detail-stat-val ${evalTone}">${evalSign}${fmtNum(Math.abs(data.unrealizedGain))}원 (${evalSign}${Math.abs(data.unrealizedRate).toFixed(2)}%)</div></div>
+    </div>
+
+    <div class="stock-sec-block">
+      <div class="stock-sec-title">
+        <span>■ 최근 5회 거래 내역 (매수 · 매도 · 배당)</span>
+        <span style="font-size:11px; color:var(--text-muted);">최신순 최대 5건</span>
+      </div>
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+        <table class="detail-table" style="min-width:460px;">
+          <thead>
+            <tr>
+              <th>구분</th>
+              <th style="text-align:left;">거래일</th>
+              <th style="text-align:left;">세부 내역</th>
+              <th>금액</th>
+            </tr>
+          </thead>
+          <tbody>${recentRowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+
+    ${dividendSectionHtml}
+  `;
+}
+
+function bindStockRowClickers(container, groupObj) {
+  if (!groupObj || !Array.isArray(groupObj.items)) return;
+  container.querySelectorAll('[data-open-stock-idx]').forEach(row => {
+    row.addEventListener('click', e => {
+      if (e.target && e.target.closest('button')) return;
+      const idx = Number(row.dataset.openStockIdx);
+      openStockAnalysisModal(groupObj, idx);
+    });
+  });
+}
+
+const closeStockModalBtn = document.getElementById('closeStockAnalysisModal');
+if (closeStockModalBtn) {
+  closeStockModalBtn.addEventListener('click', () => {
+    document.getElementById('stockAnalysisModal').classList.remove('open');
+  });
+}
+const stockModalBackdrop = document.getElementById('stockAnalysisModal');
+if (stockModalBackdrop) {
+  stockModalBackdrop.addEventListener('click', e => {
+    if (e.target.id === 'stockAnalysisModal') {
+      stockModalBackdrop.classList.remove('open');
+    }
+  });
+}
