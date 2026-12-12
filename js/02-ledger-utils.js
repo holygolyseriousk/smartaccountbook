@@ -353,41 +353,64 @@ function recomputeVirtualRentIncome() {
 
   state.virtualIncomeTransactions = virtualList;
 
-  // Sync active 보증금 debts (start - repay, even if rate === 0) onto matching realestate items in assetDetails
+  // Sync active 보증금 debts (start - repay, regardless of rate or endDate) onto matching realestate items in assetDetails
   const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate');
   const activeCutoffYM = ymKey(state.currentYear, state.currentMonth);
-  if (reGrp && Array.isArray(reGrp.items)) {
+  if (reGrp && Array.isArray(reGrp.items) && reGrp.items.length) {
     const depByProp = {};
     let unassignedDep = 0;
+    const normStr = s => String(s || '').replace(/\s+/g, '').toLowerCase();
+
     const allDepositDebts = (state.debtTransactions || []).filter(tx =>
-      /보증금/.test(String(tx.category || '')) && (Number(tx.amount) || 0) > 0
+      ((/보증금|전세|임대/.test(String(tx.category || ''))) || Boolean((tx.propertyName || '').trim()))
+      && (Number(tx.amount) || 0) > 0
     );
 
     allDepositDebts.forEach(tx => {
       const act = tx.action || 'start';
       const sYM = (tx.startDate || '').slice(0, 7);
-      const eYM = (tx.endDate || '').slice(0, 7);
       if (sYM && sYM > activeCutoffYM) return;
-      if (act === 'start' && eYM && eYM < activeCutoffYM) return;
 
       const delta = (act === 'repay' ? -1 : 1) * (Number(tx.amount) || 0);
-      let nm = (tx.propertyName || '').trim();
-      if (!nm) {
-        const textHint = `${tx.memo || ''} ${tx.creditor || ''} ${tx.account || ''}`;
-        const matched = reGrp.items.find(it => it.name && textHint.includes(it.name));
-        if (matched) nm = matched.name;
+      const rawProp = (tx.propertyName || '').trim();
+      let matchedItem = null;
+
+      if (rawProp) {
+        const nProp = normStr(rawProp);
+        matchedItem = reGrp.items.find(it => it.name === rawProp)
+          || reGrp.items.find(it => normStr(it.name) === nProp)
+          || reGrp.items.find(it => it.name && (normStr(it.name).includes(nProp) || nProp.includes(normStr(it.name))));
       }
-      if (nm) {
-        depByProp[nm] = (depByProp[nm] || 0) + delta;
+      if (!matchedItem) {
+        const textHint = normStr(`${tx.memo || ''} ${tx.creditor || ''} ${tx.account || ''}`);
+        if (textHint) {
+          matchedItem = reGrp.items.find(it => it.name && textHint.includes(normStr(it.name)));
+        }
+      }
+
+      if (matchedItem) {
+        depByProp[matchedItem.name] = (depByProp[matchedItem.name] || 0) + delta;
       } else {
         unassignedDep += delta;
       }
     });
 
+    // Fallback: if no debtTransactions exist for 보증금, check Dashboard debt category '임대보증금'
+    if (!allDepositDebts.length && reGrp.items.length === 1) {
+      const depCat = (state.categories.debt || []).find(c => c.id === 'dbt_1' || /보증금/.test(String(c.name || '')));
+      if (depCat) {
+        const catVal = getCatValue(depCat, state.currentYear, state.currentMonth);
+        if (catVal > 0) unassignedDep += catVal;
+      }
+    }
+
     const activeReItems = reGrp.items.filter(it => !it.acqDate || it.acqDate.slice(0, 7) <= activeCutoffYM);
-    if (unassignedDep !== 0 && activeReItems.length === 1) {
-      const onlyName = activeReItems[0].name;
-      depByProp[onlyName] = (depByProp[onlyName] || 0) + unassignedDep;
+    if (unassignedDep !== 0) {
+      if (activeReItems.length === 1) {
+        depByProp[activeReItems[0].name] = (depByProp[activeReItems[0].name] || 0) + unassignedDep;
+      } else if (reGrp.items.length === 1) {
+        depByProp[reGrp.items[0].name] = (depByProp[reGrp.items[0].name] || 0) + unassignedDep;
+      }
     }
 
     reGrp.items.forEach(it => {
