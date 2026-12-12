@@ -552,33 +552,57 @@ function safeNormalizeTags(raw) {
   return out;
 }
 
+function canonicalTickerKey(itemObj) {
+  if (!itemObj) return '';
+  const rawT = String(itemObj.ticker || '').trim().toUpperCase();
+  if (rawT) {
+    return rawT.replace(/\.(KS|KQ)$/i, '');
+  }
+  const rawN = String(itemObj.name || '').trim().replace(/\s+/g, '').toLowerCase();
+  return rawN ? `NAME:${rawN}` : '';
+}
+
 function updateStockHashtagsEverywhere(itemObj, newTagsRaw) {
   if (!itemObj) return;
   const tags = safeNormalizeTags(newTagsRaw);
   itemObj.tags = tags;
 
+  const targetTickerKey = canonicalTickerKey(itemObj);
+  const sameItem = (other) => {
+    if (!other) return false;
+    if (other.institution === itemObj.institution && other.account === itemObj.account && other.name === itemObj.name) {
+      return true;
+    }
+    const otherKey = canonicalTickerKey(other);
+    return !!(targetTickerKey && otherKey && targetTickerKey === otherKey);
+  };
+
+  let syncedCount = 0;
   (state.assetDetails || []).forEach(grp => {
     (grp.baseItems || []).forEach(b => {
-      if (b.institution === itemObj.institution && b.account === itemObj.account && b.name === itemObj.name) {
+      if (sameItem(b)) {
         b.tags = tags.slice();
       }
     });
     (grp.items || []).forEach(it => {
-      if (it.institution === itemObj.institution && it.account === itemObj.account && it.name === itemObj.name) {
+      if (sameItem(it)) {
         it.tags = tags.slice();
+        syncedCount += 1;
       }
     });
   });
 
   (state.secTransactions || []).forEach(tx => {
-    if (tx.institution === itemObj.institution && tx.account === itemObj.account && tx.itemName === itemObj.name) {
+    const txAsItem = { name: tx.itemName, ticker: tx.ticker, institution: tx.institution, account: tx.account };
+    if (sameItem(txAsItem)) {
       tx.tags = tags.slice();
     }
   });
 
   saveState();
   renderAssetDetailModal();
-  showToast(tags.length ? `해시태그 적용: ${tags.join(' ')}` : '해시태그가 초기화되었습니다.');
+  const scopeNote = targetTickerKey ? ` (동일 티커/종목 ${syncedCount}건 동기화)` : '';
+  showToast(tags.length ? `해시태그 적용: ${tags.join(' ')}${scopeNote}` : `해시태그가 초기화되었습니다.${scopeNote}`);
 }
 
 function buildHoldingsRowsHtml(rows, groupObj) {
