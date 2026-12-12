@@ -967,8 +967,34 @@ async function fetchJsonWithTimeout(url, timeoutMs = 5500, unwrapAllOrigins = fa
   }
 }
 
+function loadCustomProxyUrl() {
+  try {
+    const raw = String(localStorage.getItem(PROXY_URL_STORAGE_KEY) || '').trim();
+    if (!raw) return '';
+    return raw.replace(/\/+$/, '');
+  } catch (e) {
+    return '';
+  }
+}
+
+function saveCustomProxyUrl(url) {
+  const clean = String(url || '').trim().replace(/\/+$/, '');
+  try {
+    if (clean) localStorage.setItem(PROXY_URL_STORAGE_KEY, clean);
+    else localStorage.removeItem(PROXY_URL_STORAGE_KEY);
+  } catch (e) {}
+  return clean;
+}
+
 async function fetchJsonViaProxies(targetUrl, timeoutMs = 5500) {
   const enc = encodeURIComponent(targetUrl);
+  const customProxy = loadCustomProxyUrl();
+  if (customProxy) {
+    try {
+      const sep = customProxy.includes('?') ? '&' : '?';
+      return await fetchJsonWithTimeout(`${customProxy}${sep}url=${enc}`, timeoutMs, false);
+    } catch (e) {}
+  }
   const attempts = [
     fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${enc}`, timeoutMs, true),
     fetchJsonWithTimeout(`https://api.codetabs.com/v1/proxy?quest=${enc}`, timeoutMs, false),
@@ -1321,6 +1347,13 @@ async function fetchTextViaProxies(targetUrl, timeoutMs = 5500) {
       if (timer) clearTimeout(timer);
     }
   };
+  const customProxy = loadCustomProxyUrl();
+  if (customProxy) {
+    try {
+      const sep = customProxy.includes('?') ? '&' : '?';
+      return await fetchTxt(`${customProxy}${sep}url=${enc}`, false);
+    } catch (e) {}
+  }
   try {
     return await raceFirstSuccess([
       fetchTxt(`https://api.allorigins.win/get?url=${enc}`, true),

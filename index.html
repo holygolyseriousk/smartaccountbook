@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.32" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.32" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.32" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.32" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.32" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.32" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.33" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.33" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.33" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.33" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.33" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.33" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.32</span>
+      <span class="version-text">v36.33</span>
     </div>
   </header>
 
@@ -1786,23 +1786,40 @@
           </div>
           <div id="apiCfgTestMsg" style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-top:8px;"></div>
         </div>
+
+        <div class="cat-editor-box" style="margin-bottom:0;">
+          <div style="font-size:12.5px; font-weight:800; margin-bottom:4px; color:var(--col-asset);">개인 시세 중계 프록시 (Cloudflare Workers)</div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:8px; line-height:1.45;">
+            미국주식 현재가·배당금 조회 및 공공데이터 API의 CORS 차단을 우회합니다. (브라우저 로컬 저장)
+          </div>
+          <div class="field" style="margin-bottom:9px;">
+            <label>Workers URL</label>
+            <input type="url" id="customProxyUrlInput" placeholder="https://my-proxy.yourname.workers.dev" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="data-btn-row">
+            <button type="button" class="btn-primary" id="saveProxyUrlBtn" style="background:var(--col-asset); border-color:var(--col-asset);">저장</button>
+            <button type="button" class="btn-outline" id="testProxyUrlBtn">연결 테스트</button>
+            <button type="button" class="btn-danger" id="clearProxyUrlBtn" style="padding:8px 12px; font-size:12px;">삭제</button>
+          </div>
+          <div id="proxyUrlTestMsg" style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-top:8px;"></div>
+        </div>
       </div>
     </div>
   </div>
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.32"></script>
-  <script src="js/02-ledger-utils.js?v=36.32"></script>
-  <script src="js/03-dashboard.js?v=36.32"></script>
-  <script src="js/04-analysis.js?v=36.32"></script>
-  <script src="js/05-invest.js?v=36.32"></script>
-  <script src="js/06-input-expense.js?v=36.32"></script>
-  <script src="js/07-input-income-payroll.js?v=36.32"></script>
-  <script src="js/08-input-asset-debt.js?v=36.32"></script>
-  <script src="js/09-input-securities.js?v=36.32"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.32"></script>
-  <script src="js/11-settings-user-data.js?v=36.32"></script>
-  <script src="js/12-app-init.js?v=36.32"></script>
+  <script src="js/01-state.js?v=36.33"></script>
+  <script src="js/02-ledger-utils.js?v=36.33"></script>
+  <script src="js/03-dashboard.js?v=36.33"></script>
+  <script src="js/04-analysis.js?v=36.33"></script>
+  <script src="js/05-invest.js?v=36.33"></script>
+  <script src="js/06-input-expense.js?v=36.33"></script>
+  <script src="js/07-input-income-payroll.js?v=36.33"></script>
+  <script src="js/08-input-asset-debt.js?v=36.33"></script>
+  <script src="js/09-input-securities.js?v=36.33"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.33"></script>
+  <script src="js/11-settings-user-data.js?v=36.33"></script>
+  <script src="js/12-app-init.js?v=36.33"></script>
 </body>
 </html>

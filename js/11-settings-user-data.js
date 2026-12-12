@@ -258,6 +258,15 @@ function openApiSettingsModal() {
     const resolvedInfo = (cfg.model === 'auto' && cfg.resolvedModel) ? ` (자동 매칭: ${cfg.resolvedModel})` : '';
     msgEl.textContent = cfg.apiKey ? `저장된 API 키가 있습니다.${resolvedInfo}` : 'API 키를 입력하고 저장하세요.';
   }
+  const proxyInp = document.getElementById('customProxyUrlInput');
+  const proxyMsg = document.getElementById('proxyUrlTestMsg');
+  const savedProxy = loadCustomProxyUrl();
+  if (proxyInp) proxyInp.value = savedProxy;
+  if (proxyMsg) {
+    proxyMsg.textContent = savedProxy
+      ? '저장된 개인 중계 프록시가 미국주식·배당 조회에 우선 사용됩니다.'
+      : '미설정 시 공용 프록시를 사용합니다. (미국주식 조회 실패 시 Workers URL 등록 권장)';
+  }
   openSettingsModal('apiSettingsModal');
 }
 
@@ -308,6 +317,66 @@ document.getElementById('clearApiCfgBtn').addEventListener('click', () => {
   document.getElementById('apiCfgTestMsg').textContent = '저장된 API 키가 삭제되었습니다.';
   showToast('API 키가 삭제되었습니다.');
 });
+
+const saveProxyUrlBtnEl = document.getElementById('saveProxyUrlBtn');
+if (saveProxyUrlBtnEl) {
+  saveProxyUrlBtnEl.addEventListener('click', () => {
+    const raw = (document.getElementById('customProxyUrlInput').value || '').trim();
+    const msgEl = document.getElementById('proxyUrlTestMsg');
+    if (raw && !/^https?:\/\//i.test(raw)) {
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">https:// 로 시작하는 올바른 주소를 입력하세요.</span>`;
+      return;
+    }
+    const saved = saveCustomProxyUrl(raw);
+    document.getElementById('customProxyUrlInput').value = saved;
+    if (msgEl) {
+      msgEl.innerHTML = saved
+        ? `<span style="color:var(--col-income);">✓ 저장되었습니다. 이제 미국주식·배당 조회 시 개인 프록시가 우선 적용됩니다.</span>`
+        : `<span style="color:var(--text-muted);">프록시 주소가 비워졌습니다.</span>`;
+    }
+    showToast(saved ? '개인 중계 프록시 주소가 저장되었습니다.' : '프록시 주소가 해제되었습니다.');
+  });
+}
+
+const clearProxyUrlBtnEl = document.getElementById('clearProxyUrlBtn');
+if (clearProxyUrlBtnEl) {
+  clearProxyUrlBtnEl.addEventListener('click', () => {
+    saveCustomProxyUrl('');
+    document.getElementById('customProxyUrlInput').value = '';
+    const msgEl = document.getElementById('proxyUrlTestMsg');
+    if (msgEl) msgEl.textContent = '저장된 프록시 주소가 삭제되었습니다.';
+    showToast('프록시 주소가 삭제되었습니다.');
+  });
+}
+
+const testProxyUrlBtnEl = document.getElementById('testProxyUrlBtn');
+if (testProxyUrlBtnEl) {
+  testProxyUrlBtnEl.addEventListener('click', async () => {
+    const raw = (document.getElementById('customProxyUrlInput').value || '').trim().replace(/\/+$/, '');
+    const msgEl = document.getElementById('proxyUrlTestMsg');
+    if (!raw || !/^https?:\/\//i.test(raw)) {
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">먼저 https:// 로 시작하는 Workers 주소를 입력하세요.</span>`;
+      return;
+    }
+    testProxyUrlBtnEl.disabled = true;
+    if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-asset);">프록시로 미국주식(AAPL) 시세를 조회하는 중...</span>`;
+    try {
+      const testTarget = encodeURIComponent('https://query1.finance.yahoo.com/v8/finance/chart/AAPL?interval=1d&range=5d');
+      const sep = raw.includes('?') ? '&' : '?';
+      const data = await fetchJsonWithTimeout(`${raw}${sep}url=${testTarget}`, 6000, false);
+      const meta = data && data.chart && data.chart.result && data.chart.result[0] && data.chart.result[0].meta;
+      const price = meta && (meta.regularMarketPrice || meta.previousClose);
+      if (!(price > 0)) throw new Error('시세 응답 형식이 올바르지 않습니다.');
+      saveCustomProxyUrl(raw);
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-income);">✓ 정상 연결 및 저장 완료! (AAPL 현재가 $${Number(price).toFixed(2)})</span>`;
+      showToast(`프록시 연결 성공! (AAPL $${Number(price).toFixed(2)})`);
+    } catch (err) {
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${err.message}</span>`;
+    } finally {
+      testProxyUrlBtnEl.disabled = false;
+    }
+  });
+}
 
 document.getElementById('testApiCfgBtn').addEventListener('click', async () => {
   const k = document.getElementById('geminiApiKeyInput').value.trim();
@@ -485,6 +554,7 @@ function clearSavedSettingsOnly(targetState) {
   };
   targetState.accountHierarchy = [];
   targetState.paymentHierarchy = [];
+  targetState.investAccounts = [];
   targetState.users = [];
   targetState.rentConversionRate = 0;
 }
