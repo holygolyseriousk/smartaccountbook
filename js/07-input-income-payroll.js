@@ -605,7 +605,7 @@ document.getElementById('payBankSelect').addEventListener('change', () => syncPa
 function getDefaultPayrollEarnings() {
   return [
     { name: '기본급', amount: 0, taxable: true },
-    { name: '식대', amount: 200000, taxable: false }
+    { name: '식대', amount: 0, taxable: false }
   ];
 }
 

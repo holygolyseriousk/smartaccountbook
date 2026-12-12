@@ -1157,7 +1157,7 @@ function updateAcctProdTagPreviewAndChips() {
 
 function renderAccountSettingsModal() {
   ensureCategoryHierarchy(state);
-  if (!Array.isArray(state.accountHierarchy)) state.accountHierarchy = getDefaultAccountHierarchy();
+  if (!Array.isArray(state.accountHierarchy)) state.accountHierarchy = [];
 
   if (acctModalInstId && !getActiveAcctInst()) { acctModalInstId = null; acctModalProdId = null; resetAcctModalEditState(); }
   if (acctModalProdId && !getActiveAcctProd()) { acctModalProdId = null; resetAcctModalEditState(); }

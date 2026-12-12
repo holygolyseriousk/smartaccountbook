@@ -222,7 +222,7 @@ document.getElementById('openUserSettingsBtn').addEventListener('click', () => {
 });
 document.getElementById('openRentSettingsBtn').addEventListener('click', () => {
   const convInp = document.getElementById('setRentConvRateInput');
-  if (convInp) convInp.value = Number(state.rentConversionRate ?? 4.5);
+  if (convInp) convInp.value = Number(state.rentConversionRate ?? 0);
   openSettingsModal('rentRateSettingsModal');
 });
 document.getElementById('openDataSettingsBtn').addEventListener('click', () => {
@@ -366,7 +366,7 @@ document.getElementById('testApiCfgBtn').addEventListener('click', async () => {
 
 function renderSettings() {
   const convInp = document.getElementById('setRentConvRateInput');
-  if (convInp) convInp.value = Number(state.rentConversionRate ?? 4.5);
+  if (convInp) convInp.value = Number(state.rentConversionRate ?? 0);
 
   // Update Settings Icon Tile Summary Badges
   let l1Cnt = 0, l2Cnt = 0, l3Cnt = 0;
@@ -399,7 +399,7 @@ function renderSettings() {
   if (userBadge) userBadge.textContent = `사용자 ${(state.users || []).length}명`;
 
   const rentBadge = document.getElementById('tileRentSummary');
-  if (rentBadge) rentBadge.textContent = `연 ${Number(state.rentConversionRate ?? 4.5)}%`;
+  if (rentBadge) rentBadge.textContent = `연 ${Number(state.rentConversionRate ?? 0)}%`;
 
   refreshApiStatusBadges();
 }
@@ -667,7 +667,7 @@ function buildSettingsBackupPayload() {
     appVersion: 'v36',
     exportedAt: new Date().toISOString(),
     settings: {
-      rentConversionRate: Number(state.rentConversionRate ?? 4.5),
+      rentConversionRate: Number(state.rentConversionRate ?? 0),
       users: (state.users || getDefaultUsers()).map(u => ({
         id: u.id,
         name: u.name,
