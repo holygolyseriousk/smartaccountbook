@@ -549,7 +549,7 @@ function setAssetDateValue(iso) {
   if (dispEl) dispEl.textContent = formatCompactDateDisplay(clean);
 }
 
-function setAssetEndDateValue(iso) {
+function setAssetEndDateValue(iso, skipSync = false) {
   const valEl = document.getElementById('assetEndDateVal');
   const dispEl = document.getElementById('assetEndDateDisplay');
   if (!valEl || !dispEl) return;
@@ -560,7 +560,7 @@ function setAssetEndDateValue(iso) {
     valEl.value = iso;
     dispEl.textContent = formatCompactDateDisplay(iso);
   }
-  syncAssetCategoryMode(false);
+  if (!skipSync) syncAssetCategoryMode(false);
 }
 
 function isDepositSavingsCategoryName(name) {
@@ -595,9 +595,9 @@ function syncAssetCategoryMode(autoApplyDefaults = false, preserveEndDate = null
     endField.style.display = showEnd ? '' : 'none';
     if (showEnd && !curEndVal && autoApplyDefaults) {
       const startIso = (document.getElementById('assetDateVal') && document.getElementById('assetDateVal').value) || getTodayISO();
-      setAssetEndDateValue(getOneYearLaterISO(startIso));
-    } else if (!showEnd && !preserveEndDate) {
-      setAssetEndDateValue('');
+      setAssetEndDateValue(getOneYearLaterISO(startIso), true);
+    } else if (!showEnd && !preserveEndDate && curEndVal) {
+      setAssetEndDateValue('', true);
     }
   }
   updateAssetPreview();
@@ -616,7 +616,7 @@ function setAssetActionUI(action) {
     submitBtn.style.background = isDispose ? 'var(--col-expense)' : 'var(--col-teal)';
     submitBtn.style.borderColor = isDispose ? 'var(--col-expense)' : 'var(--col-teal)';
   }
-  updateAssetPreview();
+  syncAssetCategoryMode(false);
 }
 
 function refreshAssetFormDropdowns(preset = null) {
@@ -625,7 +625,7 @@ function refreshAssetFormDropdowns(preset = null) {
   const targetCat = (preset && preset.category) || catSel.value || cats[0] || '__NEW__';
   catSel.innerHTML = cats.map(c => `<option value="${c}">${c}</option>`).join('') + `<option value="__NEW__">+ 신규 자산종류 입력</option>`;
   if (cats.includes(targetCat) || targetCat === '__NEW__') catSel.value = targetCat;
-  syncAssetNewCatUI();
+  syncAssetCategoryMode(false);
 
   const bankSel = document.getElementById('assetBankSelect');
   const acctMap = getDebtAccountsMap();
@@ -969,7 +969,7 @@ function autoApplyAssetClassFromAccount() {
     const catSel = document.getElementById('assetCatSelect');
     if (Array.from(catSel.options).some(o => o.value === found.cls.catName) && catSel.value !== found.cls.catName) {
       catSel.value = found.cls.catName;
-      syncAssetNewCatUI();
+      syncAssetCategoryMode(false);
       showToast(`상품 해시태그(${found.cls.matchedTag})로 '${found.cls.catName}' 자동 분류됨`);
     }
   }
@@ -1050,6 +1050,7 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
     showToast(action === 'dispose' ? '자산 매도 내역이 반영되었습니다.' : '자산 취득 내역이 저장되었습니다.');
   }
 
+  recomputeVirtualRentIncome();
   saveState();
   resetAssetEditMode();
   renderAll();

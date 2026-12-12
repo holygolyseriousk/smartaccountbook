@@ -353,22 +353,46 @@ function recomputeVirtualRentIncome() {
 
   state.virtualIncomeTransactions = virtualList;
 
-  // Sync active 임대보증금 totals onto matching realestate items in assetDetails
+  // Sync active 보증금 debts (start - repay, even if rate === 0) onto matching realestate items in assetDetails
   const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate');
   const activeCutoffYM = ymKey(state.currentYear, state.currentMonth);
   if (reGrp && Array.isArray(reGrp.items)) {
     const depByProp = {};
-    depositDebts.forEach(tx => {
+    let unassignedDep = 0;
+    const allDepositDebts = (state.debtTransactions || []).filter(tx =>
+      /보증금/.test(String(tx.category || '')) && (Number(tx.amount) || 0) > 0
+    );
+
+    allDepositDebts.forEach(tx => {
+      const act = tx.action || 'start';
       const sYM = (tx.startDate || '').slice(0, 7);
       const eYM = (tx.endDate || '').slice(0, 7);
       if (sYM && sYM > activeCutoffYM) return;
-      if (eYM && eYM < activeCutoffYM) return;
-      const nm = (tx.propertyName || '').trim();
-      if (nm) depByProp[nm] = (depByProp[nm] || 0) + (Number(tx.amount) || 0);
+      if (act === 'start' && eYM && eYM < activeCutoffYM) return;
+
+      const delta = (act === 'repay' ? -1 : 1) * (Number(tx.amount) || 0);
+      let nm = (tx.propertyName || '').trim();
+      if (!nm) {
+        const textHint = `${tx.memo || ''} ${tx.creditor || ''} ${tx.account || ''}`;
+        const matched = reGrp.items.find(it => it.name && textHint.includes(it.name));
+        if (matched) nm = matched.name;
+      }
+      if (nm) {
+        depByProp[nm] = (depByProp[nm] || 0) + delta;
+      } else {
+        unassignedDep += delta;
+      }
     });
+
+    const activeReItems = reGrp.items.filter(it => !it.acqDate || it.acqDate.slice(0, 7) <= activeCutoffYM);
+    if (unassignedDep !== 0 && activeReItems.length === 1) {
+      const onlyName = activeReItems[0].name;
+      depByProp[onlyName] = (depByProp[onlyName] || 0) + unassignedDep;
+    }
+
     reGrp.items.forEach(it => {
       if (depByProp[it.name] !== undefined) {
-        it.deposit = depByProp[it.name];
+        it.deposit = Math.max(0, depByProp[it.name]);
       } else if (it.sourceAssetTxId) {
         it.deposit = 0;
       }
