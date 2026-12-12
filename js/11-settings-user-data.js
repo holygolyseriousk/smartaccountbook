@@ -472,26 +472,36 @@ function getEmptyState() {
   return empty;
 }
 
-document.getElementById('clearAllDataBtn').addEventListener('click', () => {
-  if (!confirm('샘플 데이터를 모두 비우고 0원 상태에서 새로 시작하시겠습니까?')) return;
-  state = getEmptyState();
-  recomputeAllDerivedLedgers();
-  saveState();
-  resetExpEditMode();
-  resetIncEditMode();
-  resetPayrollEditMode();
-  resetDebtEditMode();
-  resetAssetEditMode();
-  resetSecEditMode();
-  resetGenEditMode();
-  renderAll();
-  closeSettingsModal('dataSettingsModal');
-  showToast('모든 샘플 데이터가 비워졌습니다 (0원 시작).');
-});
+function snapshotPresetSetup(curState) {
+  if (!curState) return null;
+  const clone = (v) => {
+    try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; }
+  };
+  return {
+    categories: clone(curState.categories),
+    accountHierarchy: clone(curState.accountHierarchy),
+    paymentHierarchy: clone(curState.paymentHierarchy),
+    users: clone(curState.users),
+    rentConvRate: curState.rentConvRate
+  };
+}
 
-document.getElementById('resetDataBtn').addEventListener('click', () => {
-  if (!confirm('모든 데이터를 초기 샘플 상태로 되돌리시겠습니까?')) return;
-  state = getDefaultState();
+function applyPresetSetup(targetState, snap) {
+  if (!targetState || !snap) return;
+  if (snap.categories) targetState.categories = snap.categories;
+  if (snap.accountHierarchy) targetState.accountHierarchy = snap.accountHierarchy;
+  if (snap.paymentHierarchy) targetState.paymentHierarchy = snap.paymentHierarchy;
+  if (snap.users) targetState.users = snap.users;
+  if (typeof snap.rentConvRate === 'number' && !isNaN(snap.rentConvRate)) {
+    targetState.rentConvRate = snap.rentConvRate;
+  }
+}
+
+document.getElementById('clearAllDataBtn').addEventListener('click', () => {
+  if (!confirm('거래·잔액 데이터만 0원으로 비우고, 현재 등록된 계좌·분류·사용자 설정은 유지하시겠습니까?')) return;
+  const keepSetup = snapshotPresetSetup(state);
+  state = getEmptyState();
+  applyPresetSetup(state, keepSetup);
   ensureCategoryHierarchy(state);
   syncAccountRegistryToApp(state);
   recomputeAllDerivedLedgers();
@@ -505,7 +515,28 @@ document.getElementById('resetDataBtn').addEventListener('click', () => {
   resetGenEditMode();
   renderAll();
   closeSettingsModal('dataSettingsModal');
-  showToast('초기 샘플 데이터로 복원되었습니다.');
+  showToast('거래 데이터가 0원으로 초기화되었습니다. (계좌·분류 설정 유지)');
+});
+
+document.getElementById('resetDataBtn').addEventListener('click', () => {
+  if (!confirm('샘플 데이터로 되돌리시겠습니까? (현재 등록된 계좌·분류·사용자 설정은 유지됩니다)')) return;
+  const keepSetup = snapshotPresetSetup(state);
+  state = getDefaultState();
+  applyPresetSetup(state, keepSetup);
+  ensureCategoryHierarchy(state);
+  syncAccountRegistryToApp(state);
+  recomputeAllDerivedLedgers();
+  saveState();
+  resetExpEditMode();
+  resetIncEditMode();
+  resetPayrollEditMode();
+  resetDebtEditMode();
+  resetAssetEditMode();
+  resetSecEditMode();
+  resetGenEditMode();
+  renderAll();
+  closeSettingsModal('dataSettingsModal');
+  showToast('샘플 데이터로 복원되었습니다. (계좌·분류 설정 유지)');
 });
 
 /* ================= 5-C. DATA MANAGEMENT: SETTINGS TEXT BACKUP & TX .TXT EXPORT/RESTORE (v26) ================= */
