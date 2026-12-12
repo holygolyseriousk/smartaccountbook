@@ -50,6 +50,13 @@ function build3MonthAssetChartSVG(series) {
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; overflow:visible;">${grid}<path d="${aPath}" fill="none" stroke="var(--col-asset)" stroke-width="2.5"/><path d="${nPath}" fill="none" stroke="var(--col-income)" stroke-width="2.5"/>${renderPts(assetPts, 'var(--col-asset)', -9)}${renderPts(netPts, 'var(--col-income)', 15)}${xLabels}</svg>`;
 }
 
+function fmtManwon(val, withUnit = true) {
+  const n = Math.round(Number(val) || 0);
+  const man = n / 10000;
+  const str = Number(man.toFixed(4)).toLocaleString('ko-KR', { maximumFractionDigits: 4 });
+  return withUnit ? `${str}만원` : str;
+}
+
 function calcPensionTaxSummary(group) {
   const metaMap = (group && group.accountMeta) || {};
   let totalTaxLimit = 9000000, totalYtd = 0, savYtd = 0, irpYtd = 0;
@@ -106,7 +113,7 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
   const gain = evalSum - costSum, rate = costSum > 0 ? (gain / costSum) * 100 : 0;
   const tags = [...new Set(items.flatMap(it => it.tags || []))].slice(0, 2);
   let taxChip = '';
-  if (group.type === 'pension') taxChip = `세액공제 잔여 ${fmtCompact(calcPensionTaxSummary(group).totalRem)}`;
+  if (group.type === 'pension') taxChip = `세액공제 잔여 ${fmtManwon(calcPensionTaxSummary(group).totalRem)}`;
   else if (cashSum > 0) tags.unshift(`예수금 ${fmtCompact(cashSum)}`);
   return { countText: `${items.length}종목`, profitHtml: formatPnlBadgeHtml(gain, rate, true), tags: tags.slice(0, 3), taxChip, subNote: '' };
 }
@@ -443,13 +450,13 @@ function renderAssetDetailModal() {
     pensionBannerHtml = `
       <div class="tax-credit-banner">
         <div class="tax-banner-head">
-          <span>📌 ${state.currentYear}년 연말정산 세액공제 잔여 입금한도 (통합 900만원 기준)</span>
-          <span style="color:var(--col-purple);">통합 잔여 ${fmtNum(tax.totalRem)}원</span>
+          <span>📌 ${state.currentYear}년 연말정산 세액공제 잔여 입금한도 (통합 ${fmtManwon(tax.totalTaxLimit)} 기준)</span>
+          <span style="color:var(--col-purple);">통합 잔여 ${fmtManwon(tax.totalRem)}</span>
         </div>
         <div class="tax-banner-sub">
-          <span>올해 총 납입: <strong>${fmtNum(tax.totalYtd)}원</strong> / 9,000,000원</span>
-          <span>연금저축 잔여(600만 한도): <strong>${fmtNum(tax.savRem)}원</strong></span>
-          <span>IRP 납입액: <strong>${fmtNum(tax.irpYtd)}원</strong></span>
+          <span>올해 총 납입: <strong>${fmtManwon(tax.totalYtd)}</strong> / ${fmtManwon(tax.totalTaxLimit)}</span>
+          <span>연금저축 잔여(600만 한도): <strong>${fmtManwon(tax.savRem)}</strong></span>
+          <span>IRP 납입액: <strong>${fmtManwon(tax.irpYtd)}</strong></span>
         </div>
       </div>
     `;
@@ -488,7 +495,7 @@ function renderAssetDetailModal() {
           acctTaxBadge = `<span class="acct-tax-pill">세액공제 한도 제외</span>`;
         } else if (mInfo.taxLimit > 0) {
           const rem = Math.max(0, mInfo.taxLimit - mInfo.ytdDeposit);
-          acctTaxBadge = `<span class="acct-tax-pill ${rem === 0 ? 'done' : ''}">올해 납입 ${fmtNum(mInfo.ytdDeposit)} / 한도 ${fmtNum(mInfo.taxLimit)}원 · <strong>잔여 ${fmtNum(rem)}원</strong></span>`;
+          acctTaxBadge = `<span class="acct-tax-pill ${rem === 0 ? 'done' : ''}">납입 ${fmtManwon(mInfo.ytdDeposit, false)} / 한도 ${fmtManwon(mInfo.taxLimit)} · <strong>잔여 ${fmtManwon(rem)}</strong></span>`;
         } else if (mInfo.taxType) {
           acctTaxBadge = `<span class="acct-tax-pill done">${mInfo.taxType}</span>`;
         }
