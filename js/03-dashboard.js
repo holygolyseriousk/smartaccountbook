@@ -127,7 +127,17 @@ function getFilteredCatValue(secKey, cat, y, m) {
           return sum + (Number(tx.amount) || 0);
         }, 0)
       : 0;
-    return cashSum + virtSum + divSum;
+    const capGainSum = (cat.id === 'inc_4' || cat.name === '양도·기타소득')
+      ? Math.max(0, (state.secTransactions || []).reduce((sum, tx) => {
+          if (tx.txType !== 'sell') return sum;
+          const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+          if (isTaxExemptInvestAccount(accInfo, tx)) return sum;
+          if (!(tx.date || '').startsWith(key)) return sum;
+          if (!isUserSelected(tx.user || primaryUser)) return sum;
+          return sum + (Number(tx._realizedGain) || 0);
+        }, 0))
+      : 0;
+    return cashSum + virtSum + divSum + capGainSum;
   }
 
   if (secKey === 'asset') {
@@ -545,6 +555,14 @@ function setSecDateValue(iso) {
   document.getElementById('secDateDisplay').textContent = formatFullDateDisplay(iso);
 }
 
+function setSecDivRecordDateValue(iso) {
+  const clean = iso || getTodayISO();
+  const valEl = document.getElementById('secDivRecordDate');
+  const dispEl = document.getElementById('secDivRecordDateDisplay');
+  if (valEl) valEl.value = clean;
+  if (dispEl) dispEl.textContent = formatFullDateDisplay(clean);
+}
+
 function formatCompactDateDisplay(iso) {
   if (!iso) return '';
   const [y, m, d] = iso.split('-').map(Number);
@@ -575,6 +593,21 @@ document.getElementById('secTodayBtn').addEventListener('click', () => {
   setSecDateValue(getTodayISO());
   showToast('거래날짜를 오늘로 설정했습니다.');
 });
+
+const secDivRecordDateBtnEl = document.getElementById('secDivRecordDateBtn');
+if (secDivRecordDateBtnEl) {
+  secDivRecordDateBtnEl.addEventListener('click', () => {
+    const cur = (document.getElementById('secDivRecordDate') && document.getElementById('secDivRecordDate').value)
+      || (document.getElementById('secTxDate') && document.getElementById('secTxDate').value)
+      || getTodayISO();
+    openFullDatePicker(cur, iso => {
+      setSecDivRecordDateValue(iso);
+      if (typeof syncSecDividendQtyFromRecordDate === 'function') {
+        syncSecDividendQtyFromRecordDate(true);
+      }
+    });
+  });
+}
 
 document.getElementById('expDateBtn').addEventListener('click', () => {
   openFullDatePicker(document.getElementById('expDateVal').value || getTodayISO(), iso => {

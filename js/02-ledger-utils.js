@@ -150,6 +150,15 @@ function recomputeSecuritiesFromLedger() {
       acctMeta.cash += sellNetProceeds;
 
       const h = holdingMap.get(hKey);
+      const avgCostPerShare = h ? (Number(h.avgPrice) || 0) : 0;
+      const costBasis = Math.round(qty * avgCostPerShare);
+      const realizedGain = sellNetProceeds - costBasis;
+      const realizedRate = costBasis > 0 ? (realizedGain / costBasis) * 100 : 0;
+      tx._costBasis = costBasis;
+      tx._realizedGain = realizedGain;
+      tx._realizedRate = realizedRate;
+      tx._isTaxExempt = isTaxExemptInvestAccount(accInfo, tx);
+
       if (!h) return;
       h.qty = Math.max(0, h.qty - qty);
       // Sold out completely -> reset avgPrice to 0 so next buy starts fresh!
@@ -405,9 +414,146 @@ function getVirtualIncomeForMonth(y, m) {
     .reduce((s, v) => s + (Number(v.amount) || 0), 0);
 }
 
+function isTaxExemptInvestAccount(accInfo, tx = null) {
+  if (accInfo && (accInfo.isPension || accInfo.groupCatId === 'ast_pen')) return true;
+  if (tx && tx.groupCatId === 'ast_pen') return true;
+  const textPool = [
+    accInfo && accInfo.productName,
+    accInfo && accInfo.account,
+    accInfo && Array.isArray(accInfo.hashtags) ? accInfo.hashtags.join(' ') : '',
+    tx && tx.productName,
+    tx && tx.account
+  ].filter(Boolean).join(' ');
+  return /(ISA|연금|IRP|퇴직연금)/i.test(textPool);
+}
+
+function getSecuritiesCapitalGainMapByYM(filterUserFn = null) {
+  const map = {};
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  (state.secTransactions || []).forEach(tx => {
+    if (tx.txType !== 'sell') return;
+    const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+    if (isTaxExemptInvestAccount(accInfo, tx)) return;
+    if (typeof filterUserFn === 'function' && !filterUserFn(tx.user || primaryUser)) return;
+    const ym = (tx.date || '').slice(0, 7);
+    if (!ym) return;
+    const gain = Number(tx._realizedGain) || 0;
+    if (gain === 0) return;
+    map[ym] = (map[ym] || 0) + gain;
+  });
+  return map;
+}
+
+function recomputeSecuritiesCapitalGainIncome() {
+  const capCat = (state.categories.income || []).find(c => c.id === 'inc_4' || c.name === '양도·기타소득');
+  if (!capCat) return;
+
+  const capByYM = getSecuritiesCapitalGainMapByYM(null);
+  const manualCapByYM = {};
+  (state.incomeTransactions || []).forEach(tx => {
+    if (tx.cat1 !== '양도·기타소득') return;
+    const ym = (tx.date || '').slice(0, 7);
+    if (!ym) return;
+    manualCapByYM[ym] = (manualCapByYM[ym] || 0) + (Number(tx.amount) || 0);
+  });
+
+  const baseMap = (capCat.baseHistory && typeof capCat.baseHistory === 'object') ? capCat.baseHistory : {};
+  const allKeys = new Set([
+    ...Object.keys(baseMap),
+    ...Object.keys(capByYM),
+    ...Object.keys(manualCapByYM),
+    ...Object.keys(capCat.history || {}),
+    ymKey(state.currentYear, state.currentMonth)
+  ]);
+
+  const nextHistory = {};
+  allKeys.forEach(k => {
+    const baseVal = Number(baseMap[k]) || 0;
+    const capVal = Math.max(0, Number(capByYM[k]) || 0);
+    const manVal = Number(manualCapByYM[k]) || 0;
+    nextHistory[k] = baseVal + capVal + manVal;
+  });
+  capCat.history = nextHistory;
+
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const curCap = Number(capByYM[curKey]) || 0;
+  if (curCap > 0) {
+    capCat.reason = `일반 주식계좌 매도 양도차익(+${fmtNum(curCap)}원)이 양도·기타소득에 자동 합산되었습니다.`;
+  }
+}
+
+function getHoldingQtyAsOfDate(institution, account, itemName, asOfIso) {
+  if (!institution || !account || !itemName) return 0;
+  const cutoff = asOfIso || getTodayISO();
+  let qty = 0;
+
+  // 1) Base holdings
+  (state.assetDetails || []).forEach(grp => {
+    if (grp.catId !== 'ast_sec' && grp.catId !== 'ast_pen') return;
+    (grp.baseItems || []).forEach(b => {
+      if (b.institution === institution && b.account === account && b.name === itemName) {
+        qty += Number(b.qty) || 0;
+      }
+    });
+  });
+
+  // 2) Replay buy/sell transactions up to asOfIso (inclusive)
+  const txs = (state.secTransactions || [])
+    .filter(tx => (tx.txType === 'buy' || tx.txType === 'sell')
+      && tx.institution === institution
+      && tx.account === account
+      && tx.itemName === itemName
+      && (tx.date || '') <= cutoff)
+    .sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (a.createdAt || 0) - (b.createdAt || 0)));
+
+  txs.forEach(tx => {
+    const q = Number(tx.qty) || 0;
+    if (tx.txType === 'buy') qty += q;
+    else if (tx.txType === 'sell') qty = Math.max(0, qty - q);
+  });
+
+  return Math.max(0, qty);
+}
+
+async function fetchLatestDividendPerShare(ticker) {
+  const raw = String(ticker || '').trim().toUpperCase();
+  if (!raw) return null;
+  const krx = parseKrxCode(raw);
+  const candidates = krx
+    ? (krx.suffix ? [`${krx.code}.${krx.suffix}`] : [`${krx.code}.KS`, `${krx.code}.KQ`])
+    : [raw];
+
+  const tasks = candidates.map(sym => {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1mo&range=1y&events=div`;
+    return fetchJsonViaProxies(url, 5500).then(data => {
+      const result = data && data.chart && data.chart.result && data.chart.result[0];
+      const divs = result && result.events && result.events.dividends;
+      if (!divs || typeof divs !== 'object') throw new Error('no dividends');
+      const arr = Object.values(divs)
+        .filter(d => d && Number(d.amount) > 0)
+        .sort((a, b) => (Number(b.date) || 0) - (Number(a.date) || 0));
+      if (!arr.length) throw new Error('empty dividends');
+      const latest = arr[0];
+      const meta = result.meta || {};
+      const isKrw = String(meta.currency || '').toUpperCase() === 'KRW' || sym.endsWith('.KS') || sym.endsWith('.KQ');
+      const amt = isKrw ? Math.round(Number(latest.amount)) : Number(Number(latest.amount).toFixed(4));
+      const dt = latest.date ? new Date(Number(latest.date) * 1000) : null;
+      const dateIso = dt ? `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}` : '';
+      return { amount: amt, date: dateIso, currency: isKrw ? 'KRW' : 'USD', ticker: sym };
+    });
+  });
+
+  try {
+    return await raceFirstSuccess(tasks);
+  } catch (e) {
+    return null;
+  }
+}
+
 function recomputeAllDerivedLedgers() {
   recomputeSecuritiesFromLedger();
   recomputeSecuritiesDividendIncome();
+  recomputeSecuritiesCapitalGainIncome();
   recomputeCardInstallmentDebt();
   recomputeVirtualRentIncome();
 }

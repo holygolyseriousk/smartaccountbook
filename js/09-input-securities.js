@@ -111,11 +111,15 @@ function updateForeignAccountUI() {
 
   const cashLabel = document.getElementById('secCashAmountLabel');
   if (txType === 'dividend') {
-    cashLabel.textContent = isForeign ? '배당금 (USD)' : '배당금 (원)';
+    cashLabel.textContent = isForeign ? '총 배당금 (수량×단가 · USD)' : '총 배당금 (수량×단가 · 원)';
   } else {
     cashLabel.textContent = isForeign ? '거래금액 (USD)' : '거래금액 (원)';
   }
   document.getElementById('secCashAmountInput').placeholder = isForeign ? '예: 120.50' : '예: 1,000,000';
+  const divUnitLbl = document.getElementById('secDivUnitLabel');
+  if (divUnitLbl) divUnitLbl.textContent = isForeign ? '주당 배당금 (USD)' : '주당 배당금 (원)';
+  const divUnitInp = document.getElementById('secDivUnitInput');
+  if (divUnitInp) divUnitInp.placeholder = isForeign ? '예: 0.75' : '예: 500';
   autoCalcSecFeeAndTax();
 }
 
@@ -126,20 +130,158 @@ function setSecTxTypeUI(txType) {
   const isTrade = txType === 'buy' || txType === 'sell';
   const isSell = txType === 'sell';
   const isDividend = txType === 'dividend';
+  const isTransfer = txType === 'deposit' || txType === 'withdraw';
   const showStock = isTrade || isDividend;
 
   document.querySelectorAll('.sec-stock-row').forEach(el => { el.style.display = showStock ? '' : 'none'; });
   document.querySelectorAll('.sec-trade-only').forEach(el => { el.style.display = isTrade ? '' : 'none'; });
   document.querySelectorAll('.sec-sell-only').forEach(el => { el.style.display = isSell ? '' : 'none'; });
   document.querySelectorAll('.sec-cash-only').forEach(el => { el.style.display = isTrade ? 'none' : ''; });
+  document.querySelectorAll('.sec-div-only').forEach(el => { el.style.display = isDividend ? '' : 'none'; });
+  document.querySelectorAll('.sec-transfer-only').forEach(el => { el.style.display = isTransfer ? '' : 'none'; });
 
   if (!isTrade) {
     document.querySelectorAll('.sec-new-stock-only').forEach(el => { el.style.display = 'none'; });
   }
+  if (isTransfer) {
+    const lbl = document.getElementById('secCounterAcctLabel');
+    if (lbl) {
+      lbl.textContent = txType === 'deposit'
+        ? '출처 계좌 (보내는 계좌 · 증권계좌 선택 시 자동 출금 페어)'
+        : '대상 계좌 (받는 계좌 · 증권계좌 선택 시 자동 입금 페어)';
+    }
+    refreshSecCounterAccountDropdowns();
+  }
+  if (isDividend) {
+    const recEl = document.getElementById('secDivRecordDate');
+    if (recEl && !recEl.value) {
+      setSecDivRecordDateValue(document.getElementById('secTxDate').value || getTodayISO());
+    }
+  }
   updateForeignAccountUI();
   syncSecStockDropdown();
+  if (isDividend) syncSecDividendQtyFromRecordDate(false);
   autoCalcSecFeeAndTax();
   updateSecPreview();
+}
+
+function refreshSecCounterAccountDropdowns(preserveBank = null, preserveAcct = null) {
+  const bankSel = document.getElementById('secCounterBankSelect');
+  const acctSel = document.getElementById('secCounterAcctSelect');
+  if (!bankSel || !acctSel) return;
+
+  const acctMap = typeof getIncomeAccountsMap === 'function' ? getIncomeAccountsMap() : new Map();
+  const banks = [...acctMap.keys()];
+  const prevBank = preserveBank !== null ? preserveBank : (bankSel.value || '');
+
+  bankSel.innerHTML = `<option value="">선택 안함 (외부/직접)</option>` +
+    banks.map(b => `<option value="${escapeAttrText(b)}">${escapeAttrText(b)}</option>`).join('');
+  bankSel.value = (prevBank && banks.includes(prevBank)) ? prevBank : '';
+
+  syncSecCounterAcctDropdown(preserveAcct);
+}
+
+function syncSecCounterAcctDropdown(preserveAcct = null) {
+  const bankSel = document.getElementById('secCounterBankSelect');
+  const acctSel = document.getElementById('secCounterAcctSelect');
+  if (!bankSel || !acctSel) return;
+
+  const bank = bankSel.value;
+  if (!bank) {
+    acctSel.innerHTML = `<option value="">계좌 미지정</option>`;
+    acctSel.value = '';
+    updateSecPreview();
+    return;
+  }
+
+  const acctMap = typeof getIncomeAccountsMap === 'function' ? getIncomeAccountsMap() : new Map();
+  const list = acctMap.has(bank) ? [...acctMap.get(bank)] : [];
+  const prevAcct = preserveAcct !== null ? preserveAcct : (acctSel.value || (list[0] || ''));
+
+  acctSel.innerHTML = list.length
+    ? list.map(a => {
+        const isSec = (state.investAccounts || []).some(ia => ia.institution === bank && ia.account === a);
+        return `<option value="${escapeAttrText(a)}">${escapeAttrText(a)}${isSec ? ' [증권]' : ''}</option>`;
+      }).join('')
+    : `<option value="">등록된 계좌 없음</option>`;
+  if (prevAcct && list.includes(prevAcct)) acctSel.value = prevAcct;
+  updateSecPreview();
+}
+
+function findCounterInvestAccount(bank, acct, curInst, curAcct) {
+  if (!bank || !acct) return null;
+  if (bank === curInst && acct === curAcct) return null;
+  return (state.investAccounts || []).find(a => a.institution === bank && a.account === acct) || null;
+}
+
+function syncSecDividendQtyFromRecordDate(showNotice = false) {
+  if (document.getElementById('secTxType').value !== 'dividend') return;
+  const inst = document.getElementById('secInstSelect').value;
+  const acct = document.getElementById('secAcctSelect').value;
+  const stockVal = document.getElementById('secStockSelect').value;
+  const recDate = (document.getElementById('secDivRecordDate') && document.getElementById('secDivRecordDate').value)
+    || document.getElementById('secTxDate').value
+    || getTodayISO();
+
+  const qtyInp = document.getElementById('secDivQtyInput');
+  if (!qtyInp) return;
+
+  if (!stockVal || stockVal === '__ETC_DIV__') {
+    if (showNotice) showToast('종목을 선택하면 기준일 잔고가 자동 입력됩니다.');
+    return;
+  }
+  const asOfQty = getHoldingQtyAsOfDate(inst, acct, stockVal, recDate);
+  setCommaVal(qtyInp, asOfQty > 0 ? asOfQty : '', true);
+  recalcDividendTotalFromQtyUnit();
+  if (showNotice) {
+    showToast(`${recDate} 기준 '${stockVal}' 보유수량: ${fmtNum(asOfQty)}주`);
+  }
+}
+
+function recalcDividendTotalFromQtyUnit() {
+  if (document.getElementById('secTxType').value !== 'dividend') return;
+  const qty = parseNum(document.getElementById('secDivQtyInput') && document.getElementById('secDivQtyInput').value) || 0;
+  const unit = parseNum(document.getElementById('secDivUnitInput') && document.getElementById('secDivUnitInput').value) || 0;
+  if (qty > 0 && unit > 0) {
+    const accInfo = getSelectedInvestAccount();
+    const isForeign = !!(accInfo && accInfo.isForeign);
+    const total = isForeign ? Number((qty * unit).toFixed(2)) : Math.round(qty * unit);
+    setCommaVal('secCashAmountInput', total, isForeign);
+  }
+  updateSecPreview();
+}
+
+async function lookupDividendForSelectedStock() {
+  const stockSel = document.getElementById('secStockSelect');
+  const unitInp = document.getElementById('secDivUnitInput');
+  const btn = document.getElementById('secDivLookupBtn');
+  if (!stockSel || !unitInp) return;
+
+  const opt = stockSel.options[stockSel.selectedIndex];
+  const ticker = (opt && opt.dataset && opt.dataset.ticker) ? opt.dataset.ticker.trim() : '';
+  if (!ticker) {
+    showToast('선택한 종목에 등록된 티커가 없습니다. 주당 배당금을 직접 입력해 주세요.');
+    unitInp.focus();
+    return;
+  }
+
+  if (btn) { btn.disabled = true; btn.textContent = '조회중...'; }
+  try {
+    const res = await fetchLatestDividendPerShare(ticker);
+    if (res && res.amount > 0) {
+      const accInfo = getSelectedInvestAccount();
+      const isForeign = !!(accInfo && accInfo.isForeign);
+      setCommaVal(unitInp, res.amount, isForeign || res.currency !== 'KRW');
+      recalcDividendTotalFromQtyUnit();
+      const unitStr = res.currency === 'KRW' ? `${fmtNum(res.amount)}원` : `$${res.amount}`;
+      showToast(`최근 배당금 조회 완료: 주당 ${unitStr}${res.date ? ` (${res.date})` : ''}`);
+    } else {
+      showToast('티커에서 최근 배당금 정보를 찾지 못했습니다. 주당 배당금을 직접 입력해 주세요.');
+      unitInp.focus();
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '배당조회'; }
+  }
 }
 
 function refreshSecuritiesFormDropdowns(preserveInst = null, preserveProd = null, preserveAcct = null, preserveStock = null) {
@@ -360,9 +502,22 @@ function updateSecPreview() {
     const nextCash = txType === 'withdraw' ? curCash - krwAmt : curCash + krwAmt;
     const fxNote = isForeign ? ` ($${rawAmt.toLocaleString('en-US')} × ${fmtNum(fxRate)}원)` : '';
 
+    const cBank = (document.getElementById('secCounterBankSelect') && document.getElementById('secCounterBankSelect').value) || '';
+    const cAcct = (document.getElementById('secCounterAcctSelect') && document.getElementById('secCounterAcctSelect').value) || '';
+    const counterSec = (txType === 'deposit' || txType === 'withdraw') ? findCounterInvestAccount(cBank, cAcct, inst, acct) : null;
+    const counterNote = (cBank && cAcct)
+      ? (counterSec
+        ? ` · <strong style="color:var(--col-teal);">⇄ ${cBank} ${cAcct} 자동 ${txType === 'deposit' ? '출금' : '입금'} 페어</strong>`
+        : ` · ${txType === 'deposit' ? '출처' : '대상'}: ${cBank} ${cAcct}`)
+      : '';
+
     if (txType === 'dividend') {
+      const dQty = parseNum(document.getElementById('secDivQtyInput') && document.getElementById('secDivQtyInput').value) || 0;
+      const dUnit = parseNum(document.getElementById('secDivUnitInput') && document.getElementById('secDivUnitInput').value) || 0;
+      const recDt = (document.getElementById('secDivRecordDate') && document.getElementById('secDivRecordDate').value) || '';
+      const calcStr = (dQty > 0 && dUnit > 0) ? ` (${fmtNum(dQty)}주 × ${isForeign ? `$${dUnit}` : `${fmtNum(dUnit)}원`}${recDt ? ` · 기준 ${recDt}` : ''})` : '';
       box.innerHTML = `
-        <span>배당금: <strong style="color:var(--col-purple);">${fmtNum(krwAmt)}원</strong>${fxNote}</span>
+        <span>배당금: <strong style="color:var(--col-purple);">${fmtNum(krwAmt)}원</strong>${calcStr}${fxNote}</span>
         <span>예수금: ${fmtNum(curCash)}원 → <strong style="color:var(--col-asset);">${fmtNum(nextCash)}원</strong></span>
       `;
     } else if (acctMeta && acctMeta.isPension) {
@@ -377,7 +532,7 @@ function updateSecPreview() {
     } else {
       box.innerHTML = `
         <span>계좌 예수금: <strong>${fmtNum(curCash)}원</strong> → <strong style="color:var(--col-asset);">${fmtNum(nextCash)}원</strong>${fxNote}</span>
-        <span>${txType === 'deposit' ? '예수금 입금 반영' : '예수금 출금 반영'}</span>
+        <span>${txType === 'deposit' ? '예수금 입금 반영' : '예수금 출금 반영'}${counterNote}</span>
       `;
     }
     return;
@@ -414,9 +569,21 @@ function updateSecPreview() {
       calcInfo = `<span style="color:var(--col-expense);">매도 가능한 보유 종목이 없습니다.</span>`;
     } else {
       const remQty = Math.max(0, existing.qty - qty);
-      calcInfo = remQty === 0
-        ? `전량 매도 → <strong style="color:var(--down);">보유 0주 (평단가 초기화)</strong>`
-        : `잔여 수량: <strong>${fmtNum(remQty)}주</strong> (평단가 ${fmtNum(existing.avgPrice)}원 유지)`;
+      const costBasis = Math.round(qty * existing.avgPrice);
+      const estGain = netSettlement - costBasis;
+      const estRate = costBasis > 0 ? (estGain / costBasis) * 100 : 0;
+      const gainColor = estGain > 0 ? 'var(--up)' : (estGain < 0 ? 'var(--down)' : 'var(--text-muted)');
+      const gainSign = estGain > 0 ? '+' : (estGain < 0 ? '-' : '');
+      const isTaxExempt = isTaxExemptInvestAccount(accInfo, { productName: (document.getElementById('secProdSelect') && document.getElementById('secProdSelect').value) || '', account: acct });
+      const taxNote = qty > 0
+        ? (isTaxExempt ? ' · <span style="color:var(--text-muted);">연금/ISA(양도소득 제외)</span>' : (estGain > 0 ? ' · <span style="color:var(--col-income); font-weight:800;">양도·기타소득 자동반영</span>' : ''))
+        : '';
+      const profitStr = qty > 0
+        ? `예상 수익: <strong style="color:${gainColor};">${gainSign}${fmtNum(Math.abs(estGain))}원 (${gainSign}${Math.abs(estRate).toFixed(2)}%)</strong>${taxNote} · `
+        : '';
+      calcInfo = profitStr + (remQty === 0
+        ? `전량 매도 → <strong style="color:var(--down);">보유 0주</strong>`
+        : `잔여 <strong>${fmtNum(remQty)}주</strong> (평단 ${fmtNum(existing.avgPrice)}원)`);
     }
   }
 
@@ -447,7 +614,11 @@ function resetSecEditMode() {
   document.getElementById('secNewStockTags').value = '';
   document.getElementById('secCashAmountInput').value = '';
   document.getElementById('secCashMemoInput').value = '';
+  if (document.getElementById('secDivQtyInput')) document.getElementById('secDivQtyInput').value = '';
+  if (document.getElementById('secDivUnitInput')) document.getElementById('secDivUnitInput').value = '';
   setSecDateValue(getTodayISO());
+  setSecDivRecordDateValue(getTodayISO());
+  refreshSecCounterAccountDropdowns('', '');
   setSecTxTypeUI('buy');
   renderSecRecentLogs();
 }
@@ -489,6 +660,11 @@ function startEditSecTx(txId) {
     if (tx.txType === 'dividend') {
       const stockSel = document.getElementById('secStockSelect');
       stockSel.value = (tx.itemName && Array.from(stockSel.options).some(o => o.value === tx.itemName)) ? tx.itemName : '__ETC_DIV__';
+      setSecDivRecordDateValue(tx.recordDate || tx.date || getTodayISO());
+      setCommaVal('secDivQtyInput', tx.divQty || '', true);
+      setCommaVal('secDivUnitInput', tx.divUnit || '', true);
+    } else if (tx.txType === 'deposit' || tx.txType === 'withdraw') {
+      refreshSecCounterAccountDropdowns(tx.counterBank || '', tx.counterAccount || '');
     }
     setCommaVal('secCashAmountInput', tx.isForeign ? (tx.rawAmount || '') : (tx.amount || ''), !!tx.isForeign);
     document.getElementById('secCashMemoInput').value = tx.memo || '';
@@ -497,6 +673,10 @@ function startEditSecTx(txId) {
   updateSecPreview();
   renderSecRecentLogs();
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function escapeAttrText(str) {
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function resolveSecTxProductName(tx) {
@@ -527,7 +707,8 @@ function renderSecRecentLogs() {
     ...allTxs.map(t => String(t.institution || '').trim())
   ].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   if (instSel) {
-    instSel.innerHTML = `<option value="ALL">전체 금융사</option>` + instList.map(i => `<option value="${i}">${i}</option>`).join('');
+    instSel.innerHTML = `<option value="ALL">전체 금융사</option>` +
+      instList.map(i => `<option value="${escapeAttrText(i)}">${escapeAttrText(i)}</option>`).join('');
     instSel.value = instList.includes(prevInst) ? prevInst : 'ALL';
   }
   const fInst = instSel ? (instSel.value || 'ALL') : 'ALL';
@@ -542,7 +723,8 @@ function renderSecRecentLogs() {
     .map(t => resolveSecTxProductName(t));
   const prodList = [...new Set([...prodFromAccounts, ...prodFromTxs].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   if (prodSel) {
-    prodSel.innerHTML = `<option value="ALL">전체 상품</option>` + prodList.map(p => `<option value="${p}">${p}</option>`).join('');
+    prodSel.innerHTML = `<option value="ALL">전체 상품</option>` +
+      prodList.map(p => `<option value="${escapeAttrText(p)}">${escapeAttrText(p)}</option>`).join('');
     prodSel.value = prodList.includes(prevProd) ? prevProd : 'ALL';
   }
   const fProd = prodSel ? (prodSel.value || 'ALL') : 'ALL';
@@ -591,16 +773,36 @@ function renderSecRecentLogs() {
       ? (tx.txType === 'sell' && Number(tx.tax) > 0 ? ` · 수수료 ${fmtNum(tx.fee || 0)}원 / 세금 ${fmtNum(tx.tax || 0)}원` : ` · 수수료 ${fmtNum(tx.fee || 0)}원`)
       : '';
     const acctPath = `${tx.institution}${tx.productName && tx.productName !== tx.account ? ` · ${tx.productName}` : ''} · ${tx.account}`;
+    let sellProfitHtml = '';
+    if (tx.txType === 'sell' && typeof tx._realizedGain === 'number') {
+      const g = tx._realizedGain;
+      const r = Number(tx._realizedRate) || 0;
+      const gCol = g > 0 ? 'var(--up)' : (g < 0 ? 'var(--down)' : 'var(--text-muted)');
+      const gSgn = g > 0 ? '+' : (g < 0 ? '-' : '');
+      const capTag = (!tx._isTaxExempt && g > 0) ? ` <span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">양도소득</span>` : '';
+      sellProfitHtml = ` · <strong style="color:${gCol};">수익 ${gSgn}${fmtNum(Math.abs(g))}원 (${gSgn}${Math.abs(r).toFixed(2)}%)</strong>${capTag}`;
+    }
+    let extraCashNote = '';
+    if (tx.txType === 'dividend' && (tx.divQty || tx.recordDate)) {
+      const parts = [];
+      if (tx.recordDate) parts.push(`기준일 ${tx.recordDate}`);
+      if (tx.divQty > 0 && tx.divUnit > 0) parts.push(`${fmtNum(tx.divQty)}주 × ${tx.isForeign ? `$${tx.divUnit}` : `${fmtNum(tx.divUnit)}원`}`);
+      if (parts.length) extraCashNote = ` · ${parts.join(' · ')}`;
+    } else if ((tx.txType === 'deposit' || tx.txType === 'withdraw') && tx.counterBank && tx.counterAccount) {
+      const dirArrow = tx.txType === 'deposit' ? '←' : '→';
+      extraCashNote = ` ${dirArrow} ${tx.counterBank} ${tx.counterAccount}`;
+    }
+    const pairPill = tx.linkedPairId ? '<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">이체페어</span>' : '';
     const subStr = isTrade
-      ? `${acctPath} | ${fmtNum(tx.qty)}주 × ${tx.isForeign ? `$${tx.rawPrice}` : `${fmtNum(tx.price)}원`}${fxTag}${feeNote}`
-      : `${acctPath}${tx.isForeign ? ` ($${tx.rawAmount})` : ''}${fxTag}${tx.memo ? ` | ${tx.memo}` : ''}`;
+      ? `${acctPath} | ${fmtNum(tx.qty)}주 × ${tx.isForeign ? `$${tx.rawPrice}` : `${fmtNum(tx.price)}원`}${fxTag}${feeNote}${sellProfitHtml}`
+      : `${acctPath}${extraCashNote}${tx.isForeign ? ` ($${tx.rawAmount})` : ''}${fxTag}${tx.memo ? ` | ${tx.memo}` : ''}`;
 
     return `
       <div class="log-row-item ${editingSecTxId === tx.id ? 'editing-row' : ''}" data-edit-sectx="${tx.id}">
         <div class="log-left">
           <div class="log-top-line">
             <span class="tx-badge ${tx.txType}">${TX_LABELS[tx.txType]}</span>
-            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}${pairPill}
             <strong>${titleStr}</strong>
           </div>
           <div class="log-sub-line">${subStr}</div>
@@ -665,8 +867,10 @@ function renderSecRecentLogs() {
     btn.addEventListener('click', e => {
       e.stopPropagation();
       const id = btn.dataset.delSectx;
-      state.secTransactions = state.secTransactions.filter(t => t.id !== id);
-      if (editingSecTxId === id) resetSecEditMode();
+      const targetTx = (state.secTransactions || []).find(t => t.id === id);
+      const pairId = targetTx && targetTx.linkedPairId ? targetTx.linkedPairId : null;
+      state.secTransactions = state.secTransactions.filter(t => t.id !== id && (!pairId || t.id !== pairId));
+      if (editingSecTxId === id || (pairId && editingSecTxId === pairId)) resetSecEditMode();
       recomputeAllDerivedLedgers();
       saveState();
       renderAll();
@@ -687,9 +891,22 @@ document.getElementById('secAcctSelect').addEventListener('change', () => {
 });
 document.getElementById('secStockSelect').addEventListener('change', () => {
   syncSecStockSelectionUI(true);
+  if (document.getElementById('secTxType').value === 'dividend') {
+    syncSecDividendQtyFromRecordDate(false);
+  }
   autoCalcSecFeeAndTax();
   updateSecPreview();
 });
+const secDivQtyEl = document.getElementById('secDivQtyInput');
+if (secDivQtyEl) secDivQtyEl.addEventListener('input', recalcDividendTotalFromQtyUnit);
+const secDivUnitEl = document.getElementById('secDivUnitInput');
+if (secDivUnitEl) secDivUnitEl.addEventListener('input', recalcDividendTotalFromQtyUnit);
+const secDivLookupBtnEl = document.getElementById('secDivLookupBtn');
+if (secDivLookupBtnEl) secDivLookupBtnEl.addEventListener('click', lookupDividendForSelectedStock);
+const secCounterBankEl = document.getElementById('secCounterBankSelect');
+if (secCounterBankEl) secCounterBankEl.addEventListener('change', () => syncSecCounterAcctDropdown());
+const secCounterAcctEl = document.getElementById('secCounterAcctSelect');
+if (secCounterAcctEl) secCounterAcctEl.addEventListener('change', updateSecPreview);
 document.getElementById('secNewStockName').addEventListener('input', () => {
   autoCalcSecFeeAndTax();
   updateSecPreview();
@@ -795,10 +1012,60 @@ document.getElementById('secEntryForm').addEventListener('submit', e => {
     if (txType === 'dividend') {
       const sVal = document.getElementById('secStockSelect').value;
       txObj.itemName = (sVal && sVal !== '__ETC_DIV__') ? sVal : '';
+      txObj.recordDate = (document.getElementById('secDivRecordDate') && document.getElementById('secDivRecordDate').value) || date;
+      txObj.divQty = parseNum(document.getElementById('secDivQtyInput') && document.getElementById('secDivQtyInput').value) || 0;
+      txObj.divUnit = parseNum(document.getElementById('secDivUnitInput') && document.getElementById('secDivUnitInput').value) || 0;
+    } else if (txType === 'deposit' || txType === 'withdraw') {
+      txObj.counterBank = (document.getElementById('secCounterBankSelect') && document.getElementById('secCounterBankSelect').value) || '';
+      txObj.counterAccount = (document.getElementById('secCounterAcctSelect') && document.getElementById('secCounterAcctSelect').value) || '';
     }
     txObj.rawAmount = rawAmt;
     txObj.amount = Math.round(rawAmt * fxRate);
     txObj.memo = memo;
+  }
+
+  // Handle auto-pair for securities-to-securities deposit/withdraw
+  const prevTx = editingSecTxId ? (state.secTransactions || []).find(t => t.id === editingSecTxId) : null;
+  const oldPairId = prevTx && prevTx.linkedPairId ? prevTx.linkedPairId : null;
+  const counterSecAcc = (txType === 'deposit' || txType === 'withdraw')
+    ? findCounterInvestAccount(txObj.counterBank, txObj.counterAccount, institution, account)
+    : null;
+
+  let pairTxObj = null;
+  if (counterSecAcc) {
+    const pairId = oldPairId || `stx_pair_${Date.now()}`;
+    const pairType = txType === 'deposit' ? 'withdraw' : 'deposit';
+    const pairFx = counterSecAcc.isForeign ? (fxRate > 1 ? fxRate : 1400) : 1;
+    const pairRawAmt = counterSecAcc.isForeign ? Number((txObj.amount / pairFx).toFixed(2)) : txObj.amount;
+    txObj.linkedPairId = pairId;
+    pairTxObj = {
+      id: pairId,
+      txType: pairType,
+      date,
+      institution: counterSecAcc.institution,
+      productName: counterSecAcc.productName || counterSecAcc.account,
+      account: counterSecAcc.account,
+      groupCatId: counterSecAcc.groupCatId || 'ast_sec',
+      isForeign: !!counterSecAcc.isForeign,
+      fxRate: pairFx,
+      itemName: '',
+      ticker: '',
+      tags: [],
+      qty: 0,
+      price: 0,
+      rawPrice: 0,
+      amount: txObj.amount,
+      rawAmount: pairRawAmt,
+      counterBank: institution,
+      counterAccount: account,
+      linkedPairId: txObj.id,
+      isAutoPair: true,
+      memo: txObj.memo ? `[이체페어] ${txObj.memo}` : `[이체페어] ${institution} ${account}`,
+      createdAt: (prevTx && prevTx.createdAt) ? prevTx.createdAt + 1 : Date.now() + 1
+    };
+  } else if (oldPairId) {
+    // Counterparty changed away from securities account -> remove old paired tx
+    state.secTransactions = state.secTransactions.filter(t => t.id !== oldPairId);
   }
 
   if (editingSecTxId) {
@@ -807,10 +1074,18 @@ document.getElementById('secEntryForm').addEventListener('submit', e => {
       txObj.createdAt = state.secTransactions[idx].createdAt || Date.now();
       state.secTransactions[idx] = txObj;
     }
-    showToast('증권 거래 내역이 수정되었습니다.');
+    if (pairTxObj) {
+      const pIdx = state.secTransactions.findIndex(t => t.id === pairTxObj.id);
+      if (pIdx >= 0) state.secTransactions[pIdx] = pairTxObj;
+      else state.secTransactions.push(pairTxObj);
+    }
+    showToast(pairTxObj ? '증권 이체 및 페어 내역이 함께 수정되었습니다.' : '증권 거래 내역이 수정되었습니다.');
   } else {
     state.secTransactions.push(txObj);
-    showToast(`증권 ${TX_LABELS[txType]} 내역이 반영되었습니다.`);
+    if (pairTxObj) state.secTransactions.push(pairTxObj);
+    showToast(pairTxObj
+      ? `증권 ${TX_LABELS[txType]} 및 상대 계좌 자동 ${TX_LABELS[pairTxObj.txType]} 페어가 등록되었습니다.`
+      : `증권 ${TX_LABELS[txType]} 내역이 반영되었습니다.`);
   }
 
   recomputeAllDerivedLedgers();

@@ -113,10 +113,29 @@ function renderIncomeSubAnalysis() {
       isSecDiv: true
     }));
 
+  const secCapGainIncTxs = (state.secTransactions || [])
+    .filter(tx => {
+      if (tx.txType !== 'sell' || !tx.date) return false;
+      const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+      if (isTaxExemptInvestAccount(accInfo, tx)) return false;
+      return (Number(tx._realizedGain) || 0) > 0;
+    })
+    .map(tx => ({
+      id: `scap_${tx.id}`,
+      date: tx.date,
+      user: tx.user || primaryUser,
+      cat1: '양도·기타소득',
+      cat2: '증권 매매차익',
+      amount: Number(tx._realizedGain) || 0,
+      isVirtual: false,
+      isSecCapGain: true
+    }));
+
   const allIncTxs = [
     ...(state.incomeTransactions || []).map(t => ({ ...t, isVirtual: false })),
     ...(state.virtualIncomeTransactions || []).map(t => ({ ...t, isVirtual: true })),
-    ...secDivIncTxs
+    ...secDivIncTxs,
+    ...secCapGainIncTxs
   ].filter(t => isUserSelected(t.user || primaryUser));
 
   const totalIncCur = getFilteredSectionTotal('income', y, m);
