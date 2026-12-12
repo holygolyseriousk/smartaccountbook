@@ -9,6 +9,7 @@ document.querySelectorAll('.nav-btn').forEach(btn => {
     if (target === 'input') {
       refreshExpenseFormDropdowns();
       refreshIncomeFormDropdowns();
+      refreshPayrollDropdowns();
       refreshDebtFormDropdowns();
       refreshAssetFormDropdowns();
       refreshSecuritiesFormDropdowns();

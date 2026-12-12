@@ -628,19 +628,3 @@ document.getElementById('debtEndDateBtn').addEventListener('click', () => {
     setDebtEndDateValue(iso);
   });
 });
-
-function setAssetDateValue(iso) {
-  document.getElementById('assetDateVal').value = iso;
-  document.getElementById('assetDateDisplay').textContent = formatCompactDateDisplay(iso);
-  updateAssetPreview();
-}
-
-document.getElementById('assetDateBtn').addEventListener('click', () => {
-  openFullDatePicker(document.getElementById('assetDateVal').value || getTodayISO(), iso => {
-    setAssetDateValue(iso);
-  });
-});
-document.getElementById('assetDateTodayBtn').addEventListener('click', () => {
-  setAssetDateValue(getTodayISO());
-  showToast('거래날짜를 오늘로 설정했습니다.');
-});

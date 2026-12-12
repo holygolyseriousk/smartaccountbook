@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.21" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.21" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.21" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.21" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.21" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.21" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.22" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.22" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.22" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.22" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.22" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.22" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.21</span>
+      <span class="version-text">v36.22</span>
     </div>
   </header>
 
@@ -643,8 +643,8 @@
               <option value="withdraw">출금</option>
               <option value="dividend">배당입금</option>
             </select>
-            <select id="secFilterAcct" title="계좌별 필터"></select>
-            <select id="secFilterStock" title="종목별 필터"></select>
+            <select id="secFilterInst" title="금융사별 필터"></select>
+            <select id="secFilterProd" title="상품별 필터"></select>
             <select id="secFilterDateMode" title="기간별 필터">
               <option value="all">전체 기간</option>
               <option value="month">당월</option>
@@ -1745,17 +1745,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.21"></script>
-  <script src="js/02-ledger-utils.js?v=36.21"></script>
-  <script src="js/03-dashboard.js?v=36.21"></script>
-  <script src="js/04-analysis.js?v=36.21"></script>
-  <script src="js/05-invest.js?v=36.21"></script>
-  <script src="js/06-input-expense.js?v=36.21"></script>
-  <script src="js/07-input-income-payroll.js?v=36.21"></script>
-  <script src="js/08-input-asset-debt.js?v=36.21"></script>
-  <script src="js/09-input-securities.js?v=36.21"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.21"></script>
-  <script src="js/11-settings-user-data.js?v=36.21"></script>
-  <script src="js/12-app-init.js?v=36.21"></script>
+  <script src="js/01-state.js?v=36.22"></script>
+  <script src="js/02-ledger-utils.js?v=36.22"></script>
+  <script src="js/03-dashboard.js?v=36.22"></script>
+  <script src="js/04-analysis.js?v=36.22"></script>
+  <script src="js/05-invest.js?v=36.22"></script>
+  <script src="js/06-input-expense.js?v=36.22"></script>
+  <script src="js/07-input-income-payroll.js?v=36.22"></script>
+  <script src="js/08-input-asset-debt.js?v=36.22"></script>
+  <script src="js/09-input-securities.js?v=36.22"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.22"></script>
+  <script src="js/11-settings-user-data.js?v=36.22"></script>
+  <script src="js/12-app-init.js?v=36.22"></script>
 </body>
 </html>

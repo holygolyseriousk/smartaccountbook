@@ -499,15 +499,84 @@ function startEditSecTx(txId) {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+function resolveSecTxProductName(tx) {
+  if (!tx) return '';
+  if (tx.productName && String(tx.productName).trim()) return String(tx.productName).trim();
+  const matched = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+  if (matched && matched.productName) return String(matched.productName).trim();
+  return String(tx.account || '').trim();
+}
+
 function renderSecRecentLogs() {
   const el = document.getElementById('secRecentLogs');
-  const txs = (state.secTransactions || []).slice().sort((a, b) => {
+  if (!el) return;
+
+  const typeSel = document.getElementById('secFilterType');
+  const instSel = document.getElementById('secFilterInst');
+  const prodSel = document.getElementById('secFilterProd');
+  const dateSel = document.getElementById('secFilterDateMode');
+  const resetBtn = document.getElementById('secFilterResetBtn');
+  const summaryEl = document.getElementById('secFilterSummary');
+
+  const allTxs = (state.secTransactions || []).slice();
+
+  // 2번 필터: 금융사 목록
+  const prevInst = instSel ? (instSel.value || 'ALL') : 'ALL';
+  const instList = [...new Set([
+    ...getInvestInstitutions(),
+    ...allTxs.map(t => String(t.institution || '').trim())
+  ].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
+  if (instSel) {
+    instSel.innerHTML = `<option value="ALL">전체 금융사</option>` + instList.map(i => `<option value="${i}">${i}</option>`).join('');
+    instSel.value = instList.includes(prevInst) ? prevInst : 'ALL';
+  }
+  const fInst = instSel ? (instSel.value || 'ALL') : 'ALL';
+
+  // 3번 필터: 상품 목록 (선택된 금융사가 있으면 해당 금융사 상품만 표시)
+  const prevProd = prodSel ? (prodSel.value || 'ALL') : 'ALL';
+  const prodFromAccounts = fInst === 'ALL'
+    ? (state.investAccounts || []).map(a => String(a.productName || a.account || '').trim())
+    : getProductsByInstitution(fInst);
+  const prodFromTxs = allTxs
+    .filter(t => fInst === 'ALL' || String(t.institution || '').trim() === fInst)
+    .map(t => resolveSecTxProductName(t));
+  const prodList = [...new Set([...prodFromAccounts, ...prodFromTxs].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
+  if (prodSel) {
+    prodSel.innerHTML = `<option value="ALL">전체 상품</option>` + prodList.map(p => `<option value="${p}">${p}</option>`).join('');
+    prodSel.value = prodList.includes(prevProd) ? prevProd : 'ALL';
+  }
+  const fProd = prodSel ? (prodSel.value || 'ALL') : 'ALL';
+
+  const fType = typeSel ? (typeSel.value || 'ALL') : 'ALL';
+  const fDateMode = dateSel ? (dateSel.value || 'all') : 'all';
+
+  const hasFilter = fType !== 'ALL' || fInst !== 'ALL' || fProd !== 'ALL' || fDateMode !== 'all';
+  if (resetBtn) resetBtn.style.display = hasFilter ? '' : 'none';
+
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const curYearPrefix = `${state.currentYear}-`;
+
+  const txs = allTxs.filter(tx => {
+    if (fType !== 'ALL' && tx.txType !== fType) return false;
+    if (fInst !== 'ALL' && String(tx.institution || '').trim() !== fInst) return false;
+    if (fProd !== 'ALL' && resolveSecTxProductName(tx) !== fProd) return false;
+    if (fDateMode === 'month' && !(tx.date || '').startsWith(curYM)) return false;
+    if (fDateMode === 'year' && !(tx.date || '').startsWith(curYearPrefix)) return false;
+    return true;
+  }).sort((a, b) => {
     if (a.date !== b.date) return b.date.localeCompare(a.date);
     return (b.createdAt || 0) - (a.createdAt || 0);
   });
 
+  if (summaryEl) {
+    const sumAmt = txs.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    summaryEl.textContent = hasFilter
+      ? `${txs.length}건 · 합계 ${fmtNum(sumAmt)}원`
+      : `총 ${txs.length}건 · 목록 클릭 시 수정`;
+  }
+
   if (!txs.length) {
-    el.innerHTML = '<div style="color:var(--text-muted); font-size:12.5px;">기록된 증권 거래 내역이 없습니다.</div>';
+    el.innerHTML = `<div style="color:var(--text-muted); font-size:12.5px; padding:12px 4px; text-align:center;">${hasFilter ? '조건에 맞는 증권 거래 내역이 없습니다.' : '기록된 증권 거래 내역이 없습니다.'}</div>`;
     return;
   }
 
@@ -640,6 +709,24 @@ document.getElementById('secTickerInput').addEventListener('keydown', e => {
 });
 document.getElementById('secCancelEditBtn').addEventListener('click', resetSecEditMode);
 document.getElementById('secCancelEditTopBtn').addEventListener('click', resetSecEditMode);
+['secFilterType', 'secFilterInst', 'secFilterProd', 'secFilterDateMode'].forEach(id => {
+  const fEl = document.getElementById(id);
+  if (fEl) fEl.addEventListener('change', renderSecRecentLogs);
+});
+const secFilterResetBtnEl = document.getElementById('secFilterResetBtn');
+if (secFilterResetBtnEl) {
+  secFilterResetBtnEl.addEventListener('click', () => {
+    const tEl = document.getElementById('secFilterType');
+    const iEl = document.getElementById('secFilterInst');
+    const pEl = document.getElementById('secFilterProd');
+    const dEl = document.getElementById('secFilterDateMode');
+    if (tEl) tEl.value = 'ALL';
+    if (iEl) iEl.value = 'ALL';
+    if (pEl) pEl.value = 'ALL';
+    if (dEl) dEl.value = 'all';
+    renderSecRecentLogs();
+  });
+}
 
 document.getElementById('secEntryForm').addEventListener('submit', e => {
   e.preventDefault();

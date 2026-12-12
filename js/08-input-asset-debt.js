@@ -930,6 +930,7 @@ if (assetDateTodayBtnEl) {
   assetDateTodayBtnEl.addEventListener('click', () => {
     setAssetDateValue(getTodayISO());
     updateAssetPreview();
+    showToast('거래날짜를 오늘로 설정했습니다.');
   });
 }
 const assetDateBtnEl = document.getElementById('assetDateBtn');
