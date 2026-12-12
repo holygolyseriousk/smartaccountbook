@@ -538,6 +538,7 @@ function renderAssetDetailModal() {
   }
   document.getElementById('modalSyncTickerBtn').addEventListener('click', () => syncAllTickerPrices(group.catId));
   bindHashtagButtons(body);
+  bindStockTagEditors(body, group);
 }
 
 function safeNormalizeTags(raw) {
@@ -634,6 +635,7 @@ function openInlineStockTagEditor(container, groupObj, itemIdx) {
     <button type="button" class="btn-mini" id="inlineStockTagCancelBtn" style="padding:6px 9px;">취소</button>
   `;
 
+  box.addEventListener('click', e => e.stopPropagation());
   const strip = container.querySelector('.detail-summary-strip');
   if (strip && strip.parentNode) strip.parentNode.insertBefore(box, strip);
   else container.prepend(box);
