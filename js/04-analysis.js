@@ -35,7 +35,7 @@ function computeFilteredPaymentStats(y, m, prev, next) {
 
     const curBenDelta = Number(eff.benByYM[curKey]) || 0;
     if (curBenDelta !== 0) {
-      const matched = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date);
+      const matched = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas);
       const cntDelta = curBenDelta > 0 ? 1 : -1;
       if (matched && matched.bc) {
         const bKey = `${matched.bc.name}|${matched.matchedArea}`;

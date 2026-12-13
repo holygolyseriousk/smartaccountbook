@@ -2675,7 +2675,10 @@ function classifyExpenseForYearEndTax(tx, refAnnualSalary = 60000000) {
   let cardLabel = '공제제외';
   let cardColor = '#64748b';
 
-  if (tx.includeTax === false) {
+  if (tx.isOverseas) {
+    cardBucket = 'excluded';
+    cardLabel = '해외결제 제외';
+  } else if (tx.includeTax === false) {
     cardBucket = 'excluded';
     cardLabel = '연말정산 제외';
   } else if (matched.has('excluded') || matched.has('donation') || matched.has('rent')) {

@@ -429,7 +429,7 @@ let acctSvcUseTierDiff = false;        // 혜택 서비스의 실적 구간별 �
 let acctSvcTierRulesMap = {};          // { [step]: { limit, rate, fixedAmount } }
 let acctCardPerfExcludedCats = new Set(); // Level 2 카드 상품 실적제외 카테고리
 let acctCardPerfExclPickerOpen = false;
-const DEFAULT_PERF_EXCL_PRESET = ['상품권', '국세', '지방세', '과태료', '관리비', '연회비', '수수료', '연체료'];
+const DEFAULT_PERF_EXCL_PRESET = ['해외결제', '상품권', '국세', '지방세', '과태료', '관리비', '연회비', '수수료', '연체료'];
 
 function getAcctModalLevel() {
   if (!acctModalInstId) return 1;
@@ -587,7 +587,15 @@ function renderAcctCardPerfExclPicker() {
     return;
   }
 
-  pickerEl.innerHTML = expCats.map(c1 => {
+  const specialAttrGroupHtml = `
+    <div class="exp-cat-picker-group">
+      <div class="exp-cat-picker-head" style="color:#0284c7;">■ 결제 속성 (국내/해외)</div>
+      <div class="acct-tag-chips">
+        <button type="button" class="exp-cat-chip excl-chip l1-chip ${acctCardPerfExcludedCats.has('해외결제') ? 'selected' : ''}" data-pick-perf-excl="해외결제" title="지출 입력 시 [해외] 토글이 켜진 결제를 실적에서 자동 제외">해외결제</button>
+      </div>
+    </div>
+  `;
+  pickerEl.innerHTML = specialAttrGroupHtml + expCats.map(c1 => {
     const chips = [{ name: c1.name, cls: 'l1-chip', title: `${c1.name} (대분류 전체 제외)` }];
     (c1.subcategories || []).forEach(c2 => {
       chips.push({ name: c2.name, cls: 'mid-chip', title: `${c1.name} › ${c2.name} (중분류 전체 제외)` });
@@ -1003,7 +1011,15 @@ function renderAcctExpCatPicker() {
     return;
   }
 
-  pickerEl.innerHTML = expCats.map(c1 => {
+  const specialSvcAttrHtml = `
+    <div class="exp-cat-picker-group">
+      <div class="exp-cat-picker-head" style="color:#0284c7;">■ 결제 속성 (해외 특화 혜택)</div>
+      <div class="acct-tag-chips">
+        <button type="button" class="exp-cat-chip mid-chip ${acctSvcSelectedExpCats.has('해외결제') ? 'selected' : ''}" data-pick-expcat="해외결제" title="지출 입력 시 [해외] 토글이 켜진 결제에 이 혜택을 우선 적용">해외결제</button>
+      </div>
+    </div>
+  `;
+  pickerEl.innerHTML = specialSvcAttrHtml + expCats.map(c1 => {
     const chips = [];
     (c1.subcategories || []).forEach(c2 => {
       chips.push({ name: c2.name, isMid: true, title: `${c1.name} › ${c2.name} (중분류 전체)` });

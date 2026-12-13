@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.48" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.48" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.48" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.48" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.48" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.48" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.49" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.49" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.49" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.49" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.49" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.49" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.48</span>
+      <span class="version-text">v36.49</span>
     </div>
   </header>
 
@@ -164,13 +164,23 @@
 
             <!-- 중단 1행 통합: 금액 | 할부개월(+-제거 휠터치) | 혜택 | 추가할인 -->
             <div class="exp-quad-row">
-              <!-- 1. 금액 + 빠른버튼 -->
+              <!-- 1. 금액 + 빠른버튼 (해외결제 시 외화금액·환율 분할) -->
               <div class="exp-sub-card">
+                <div class="exp-fx-split" id="expFxSplitRow" style="display:none;">
+                  <div class="field">
+                    <label>외화금액</label>
+                    <input type="text" inputmode="decimal" data-comma-input="dec" id="expForeignAmtInput" placeholder="0.00" style="text-align:right; font-variant-numeric:tabular-nums; font-weight:700;" />
+                  </div>
+                  <div class="field">
+                    <label>환율 (원)</label>
+                    <input type="text" inputmode="decimal" data-comma-input="dec" id="expFxRateInput" placeholder="1,400" style="text-align:right; font-variant-numeric:tabular-nums; font-weight:700;" />
+                  </div>
+                </div>
                 <div class="field">
-                  <label>금액 (원)</label>
+                  <label id="expAmountLabel">금액 (원)</label>
                   <input type="text" inputmode="numeric" data-comma-input="int" id="expAmountInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums; font-size:14.5px; font-weight:800;" required />
                 </div>
-                <div class="quick-amt-row">
+                <div class="quick-amt-row" id="expQuickAmtRow">
                   <button type="button" class="quick-amt-btn" data-add-amt="10000">+1만</button>
                   <button type="button" class="quick-amt-btn" data-add-amt="50000">+5만</button>
                   <button type="button" class="quick-amt-btn" data-add-amt="100000">+10만</button>
@@ -208,10 +218,11 @@
 
             <!-- 하단 옵션(체크박스 대신 색버튼) + 메모 -->
             <div class="exp-options-row">
-              <div class="exp-check-group">
-                <button type="button" id="expPerfBtn" class="color-toggle-btn on opt-pill-btn">카드 실적 포함</button>
-                <button type="button" id="expTaxBtn" class="color-toggle-btn on opt-pill-btn">연말정산 포함</button>
-                <button type="button" id="expTradMarketBtn" class="color-toggle-btn off opt-pill-btn" title="전통시장 40% 추가공제 적용">전통시장</button>
+              <div class="exp-check-group compact-opt-group">
+                <button type="button" id="expPerfBtn" class="color-toggle-btn on opt-pill-btn compact-opt" title="카드 실적 포함 여부">실적</button>
+                <button type="button" id="expTaxBtn" class="color-toggle-btn on opt-pill-btn compact-opt" title="연말정산 소득공제 포함 여부">연말</button>
+                <button type="button" id="expTradMarketBtn" class="color-toggle-btn off opt-pill-btn compact-opt opt-market" title="전통시장 40% 추가공제 적용">전통</button>
+                <button type="button" id="expOverseasBtn" class="color-toggle-btn off opt-pill-btn compact-opt opt-overseas" title="해외결제 (외화·환율 입력, 연말정산 자동제외, 카드 해외 실적제외·혜택 연동)">해외</button>
               </div>
               <div class="field" style="flex:1; min-width:160px;">
                 <input type="text" id="expMemoInput" placeholder="메모 입력 후 Enter 시 저장" />
@@ -2071,17 +2082,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.48"></script>
-  <script src="js/02-ledger-utils.js?v=36.48"></script>
-  <script src="js/03-dashboard.js?v=36.48"></script>
-  <script src="js/04-analysis.js?v=36.48"></script>
-  <script src="js/05-invest.js?v=36.48"></script>
-  <script src="js/06-input-expense.js?v=36.48"></script>
-  <script src="js/07-input-income-payroll.js?v=36.48"></script>
-  <script src="js/08-input-asset-debt.js?v=36.48"></script>
-  <script src="js/09-input-securities.js?v=36.48"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.48"></script>
-  <script src="js/11-settings-user-data.js?v=36.48"></script>
-  <script src="js/12-app-init.js?v=36.48"></script>
+  <script src="js/01-state.js?v=36.49"></script>
+  <script src="js/02-ledger-utils.js?v=36.49"></script>
+  <script src="js/03-dashboard.js?v=36.49"></script>
+  <script src="js/04-analysis.js?v=36.49"></script>
+  <script src="js/05-invest.js?v=36.49"></script>
+  <script src="js/06-input-expense.js?v=36.49"></script>
+  <script src="js/07-input-income-payroll.js?v=36.49"></script>
+  <script src="js/08-input-asset-debt.js?v=36.49"></script>
+  <script src="js/09-input-securities.js?v=36.49"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.49"></script>
+  <script src="js/11-settings-user-data.js?v=36.49"></script>
+  <script src="js/12-app-init.js?v=36.49"></script>
 </body>
 </html>
