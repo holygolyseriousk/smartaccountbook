@@ -387,6 +387,151 @@ function recomputeSecuritiesDividendIncome() {
    Computes remaining unpaid installment principal for each month from expenseTransactions
    where installment > 1, and syncs directly to Dashboard Debt '카드할부' (dbt_3).
 */
+
+/* ================= EXPENSE CANCELLATION ENGINE (v36.48) ================= */
+function getExpenseCancellationInfo(tx) {
+  if (!tx || !tx.isCancelled) {
+    return {
+      isCancelled: false,
+      isFullCancel: false,
+      isPartialCancel: false,
+      cancelDate: '',
+      cancelYM: '',
+      cancelAmount: 0,
+      cancelRatio: 0,
+      cancelBenefit: 0
+    };
+  }
+  const net = Math.max(0, Number(tx.netAmount) || 0);
+  const rawC = Number(tx.cancelAmount);
+  const cAmt = net > 0
+    ? Math.min(net, Math.max(0, Number.isFinite(rawC) && rawC > 0 ? rawC : net))
+    : 0;
+  const cDate = tx.cancelDate || tx.date || '';
+  const cYM = cDate.slice(0, 7);
+  const isFull = net > 0 && cAmt >= net;
+  const isPartial = cAmt > 0 && cAmt < net;
+  const ratio = net > 0 ? Math.min(1, cAmt / net) : 1;
+  const cBen = Math.round((Number(tx.benefit) || 0) * ratio);
+  return {
+    isCancelled: cAmt > 0,
+    isFullCancel: isFull,
+    isPartialCancel: isPartial,
+    cancelDate: cDate,
+    cancelYM: cYM,
+    cancelAmount: cAmt,
+    cancelRatio: ratio,
+    cancelBenefit: cBen
+  };
+}
+
+function getExpenseMonthlyEffects(tx) {
+  const catByYM = {};
+  const billByYM = {};
+  const perfByYM = {};
+  const benByYM = {};
+  if (!tx || !tx.date) return { catByYM, billByYM, perfByYM, benByYM };
+
+  const [ty, tm] = tx.date.split('-').map(Number);
+  const txYM = ymKey(ty, tm);
+  const net = Math.max(0, Number(tx.netAmount) || 0);
+  const instM = Math.max(1, Number(tx.installment) || 1);
+  const perM = Math.round(net / instM);
+  const ben = Math.max(0, Number(tx.benefit) || 0);
+  const cInfo = getExpenseCancellationInfo(tx);
+
+  const addMap = (m, k, v) => {
+    if (!k || !v) return;
+    m[k] = (m[k] || 0) + v;
+  };
+
+  // 1) Category / Expense ledger delta
+  addMap(catByYM, txYM, net);
+  if (cInfo.isCancelled && cInfo.cancelYM) {
+    addMap(catByYM, cInfo.cancelYM, -cInfo.cancelAmount);
+  }
+
+  // 2) Card performance delta
+  if (tx.includePerf !== false) {
+    addMap(perfByYM, txYM, net);
+    if (cInfo.isCancelled && cInfo.cancelYM) {
+      addMap(perfByYM, cInfo.cancelYM, -cInfo.cancelAmount);
+    }
+  }
+
+  // 3) Card benefit delta
+  if (ben > 0) {
+    addMap(benByYM, txYM, ben);
+    if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelBenefit > 0) {
+      addMap(benByYM, cInfo.cancelYM, -cInfo.cancelBenefit);
+    }
+  }
+
+  // 4) Card actual billing delta (with installment cancellation handling)
+  if (!cInfo.isCancelled || !cInfo.cancelYM) {
+    for (let i = 0; i < instM; i++) {
+      const mo = shiftYM(ty, tm, i);
+      addMap(billByYM, ymKey(mo.y, mo.m), perM);
+    }
+  } else if (cInfo.isFullCancel) {
+    if (cInfo.cancelYM <= txYM) {
+      // Same-month full cancel: all billing wiped to 0
+    } else {
+      // Later-month full cancel: keep billed installments strictly before cancelYM, refund billedBefore in cancelYM, wipe future installments
+      let billedBefore = 0;
+      for (let i = 0; i < instM; i++) {
+        const mo = shiftYM(ty, tm, i);
+        const mk = ymKey(mo.y, mo.m);
+        if (mk < cInfo.cancelYM) {
+          addMap(billByYM, mk, perM);
+          billedBefore += perM;
+        }
+      }
+      if (billedBefore > 0) {
+        addMap(billByYM, cInfo.cancelYM, -billedBefore);
+      }
+    }
+  } else {
+    // Partial cancel
+    if (cInfo.cancelYM <= txYM) {
+      const effNet = Math.max(0, net - cInfo.cancelAmount);
+      const effPerM = Math.round(effNet / instM);
+      for (let i = 0; i < instM; i++) {
+        const mo = shiftYM(ty, tm, i);
+        addMap(billByYM, ymKey(mo.y, mo.m), effPerM);
+      }
+    } else {
+      // Keep past installments, reduce unbilled future installments first, refund remaining cancel amount in cancelYM
+      const futureMonths = [];
+      for (let i = 0; i < instM; i++) {
+        const mo = shiftYM(ty, tm, i);
+        const mk = ymKey(mo.y, mo.m);
+        if (mk < cInfo.cancelYM) {
+          addMap(billByYM, mk, perM);
+        } else {
+          futureMonths.push(mk);
+        }
+      }
+      let remCancel = cInfo.cancelAmount;
+      // Reduce from last future installment backward
+      const futureAmts = futureMonths.map(() => perM);
+      for (let j = futureAmts.length - 1; j >= 0 && remCancel > 0; j--) {
+        const cut = Math.min(futureAmts[j], remCancel);
+        futureAmts[j] -= cut;
+        remCancel -= cut;
+      }
+      futureMonths.forEach((mk, idx) => {
+        if (futureAmts[idx] > 0) addMap(billByYM, mk, futureAmts[idx]);
+      });
+      if (remCancel > 0) {
+        addMap(billByYM, cInfo.cancelYM, -remCancel);
+      }
+    }
+  }
+
+  return { catByYM, billByYM, perfByYM, benByYM };
+}
+
 function recomputeCardInstallmentDebt() {
   const cardDebtCat = (state.categories.debt || []).find(c => c.id === 'dbt_3' || c.name === '카드할부');
   if (!cardDebtCat) return;
@@ -400,6 +545,17 @@ function recomputeCardInstallmentDebt() {
     instTxs.forEach(tx => {
       if (!tx.date) return;
       const [sy, sm] = tx.date.split('-').map(Number);
+      const txYM = ymKey(sy, sm);
+      if (mo.key < txYM) return;
+      const cInfo = getExpenseCancellationInfo(tx);
+      if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelYM <= mo.key) {
+        // Cancelled on or before mo.key -> sum strictly future positive billing from effects
+        const eff = getExpenseMonthlyEffects(tx);
+        Object.entries(eff.billByYM).forEach(([mk, amt]) => {
+          if (mk > mo.key && amt > 0) remTotal += amt;
+        });
+        return;
+      }
       const totalM = Number(tx.installment) || 1;
       const elapsed = (mo.y - sy) * 12 + (mo.m - sm);
       // 당월 1회차 결제분 제외 후 남은 미청구 할부 원금
@@ -408,7 +564,7 @@ function recomputeCardInstallmentDebt() {
         remTotal += Math.round((Number(tx.netAmount) || 0) * (remMonths / totalM));
       }
     });
-    cardDebtCat.history[mo.key] = remTotal;
+    cardDebtCat.history[mo.key] = Math.max(0, Math.round(remTotal));
   });
 
   const curKey = ymKey(state.currentYear, state.currentMonth);

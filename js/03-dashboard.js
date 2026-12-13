@@ -100,9 +100,14 @@ function getFilteredCatValue(secKey, cat, y, m) {
   if (secKey === 'expense') {
     return (state.expenseTransactions || []).reduce((sum, tx) => {
       if (tx.cat1 !== cat.name) return sum;
-      if (!(tx.date || '').startsWith(key)) return sum;
       if (!isUserSelected(tx.user || primaryUser)) return sum;
-      return sum + (Number(tx.netAmount) || 0);
+      let delta = 0;
+      if ((tx.date || '').startsWith(key)) delta += (Number(tx.netAmount) || 0);
+      if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+        const cInfo = getExpenseCancellationInfo(tx);
+        if (cInfo.isCancelled && cInfo.cancelYM === key) delta -= cInfo.cancelAmount;
+      }
+      return sum + delta;
     }, 0);
   }
 

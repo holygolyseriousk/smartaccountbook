@@ -712,14 +712,26 @@ function updateExpBenefitAndPreview() {
 
 function applyExpenseTransactionDelta(tx, sign) {
   const key = (tx.date || '').slice(0, 7) || ymKey(state.currentYear, state.currentMonth);
-  const amt = (Number(tx.netAmount) || 0) * sign;
+  const net = Number(tx.netAmount) || 0;
+  const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false, cancelYM: '', cancelAmount: 0, cancelBenefit: 0 };
+
+  // Build exact YM deltas (reversibly handles both same-month and later-month cancellations)
+  const catDeltas = {};
+  catDeltas[key] = (catDeltas[key] || 0) + net * sign;
+  if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelAmount > 0) {
+    catDeltas[cInfo.cancelYM] = (catDeltas[cInfo.cancelYM] || 0) - cInfo.cancelAmount * sign;
+  }
 
   const cat = (state.categories.expense || []).find(c => c.name === tx.cat1);
   if (cat) {
     cat.history = cat.history || {};
-    const base = getCatValue(cat, Number(key.slice(0, 4)), Number(key.slice(5, 7)));
-    cat.history[key] = Math.max(0, base + amt);
-    if (sign > 0 && tx.memo) cat.reason = tx.memo;
+    Object.entries(catDeltas).forEach(([mk, delta]) => {
+      if (!delta) return;
+      const base = getCatValue(cat, Number(mk.slice(0, 4)), Number(mk.slice(5, 7)));
+      const nextVal = base + delta;
+      cat.history[mk] = (Math.abs(nextVal) < 0.001) ? 0 : nextVal;
+    });
+    if (sign > 0 && tx.memo && !cInfo.isFullCancel) cat.reason = tx.memo;
   }
 
   const instObj = (state.paymentHierarchy || []).find(i => i.name === tx.payInst);
@@ -729,16 +741,23 @@ function applyExpenseTransactionDelta(tx, sign) {
       const pObj = (mObj.products || []).find(p => p.name === tx.payProd);
       if (pObj) {
         pObj.history = pObj.history || {};
-        const curH = getHistoryValue(pObj, Number(key.slice(0, 4)), Number(key.slice(5, 7)));
-        pObj.history[key] = Math.max(0, curH + amt);
+        Object.entries(catDeltas).forEach(([mk, delta]) => {
+          if (!delta) return;
+          const curH = getHistoryValue(pObj, Number(mk.slice(0, 4)), Number(mk.slice(5, 7)));
+          pObj.history[mk] = curH + delta;
+        });
 
-        if (tx.includePerf) {
+        if (tx.includePerf !== false) {
           pObj.perfHistory = pObj.perfHistory || {};
-          const curP = getPerfValue(pObj, Number(key.slice(0, 4)), Number(key.slice(5, 7)));
-          pObj.perfHistory[key] = Math.max(0, curP + amt);
+          Object.entries(catDeltas).forEach(([mk, delta]) => {
+            if (!delta) return;
+            const curP = getPerfValue(pObj, Number(mk.slice(0, 4)), Number(mk.slice(5, 7)));
+            pObj.perfHistory[mk] = curP + delta;
+          });
         }
 
-        const benDelta = (Number(tx.benefit) || 0) * sign;
+        const effBen = Math.max(0, (Number(tx.benefit) || 0) - (cInfo.isCancelled ? cInfo.cancelBenefit : 0));
+        const benDelta = effBen * sign;
         if (benDelta !== 0 && pObj.benefitCategories && pObj.benefitCategories.length) {
           const matched = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3);
           let targetArea = null;
@@ -797,8 +816,12 @@ function recomputeCurBillCardBenefits(payType, payInst, payProd, targetYM) {
     }
 
     let newBen = 0;
-    if (!tierStatus.missed && matched) {
-      const netAmt = Number(tx.netAmount) || 0;
+    const cInfoCb = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
+    const isSameMonthFullCancel = cInfoCb.isCancelled && cInfoCb.isFullCancel && cInfoCb.cancelYM === targetYM;
+    if (!tierStatus.missed && matched && !isSameMonthFullCancel) {
+      const netAmt = (cInfoCb.isCancelled && cInfoCb.cancelYM === targetYM)
+        ? Math.max(0, (Number(tx.netAmount) || 0) - cInfoCb.cancelAmount)
+        : (Number(tx.netAmount) || 0);
       const isFixed = matched.calcMode === 'fixed';
       let rawBen = isFixed
         ? (netAmt > 0 ? Math.min(netAmt, Number(matched.fixedAmount) || 0) : 0)
@@ -856,9 +879,92 @@ function recomputeCurBillCardBenefits(payType, payInst, payProd, targetYM) {
   });
 }
 
+
+/* ================= EXPENSE CANCELLATION PANEL UI (v36.48) ================= */
+function setExpCancelDateValue(iso) {
+  const val = iso || getTodayISO();
+  const vEl = document.getElementById('expCancelDateVal');
+  const dEl = document.getElementById('expCancelDateDisplay');
+  if (vEl) vEl.value = val;
+  if (dEl) dEl.textContent = formatCompactDateDisplay(val);
+  updateExpCancelPreview();
+}
+
+function updateExpCancelPreview() {
+  const box = document.getElementById('expCancelPreviewTxt');
+  if (!box || !editingExpTxId) return;
+  const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+  if (!tx) return;
+
+  const net = Math.max(0, Number(tx.netAmount) || 0);
+  const cDate = (document.getElementById('expCancelDateVal') && document.getElementById('expCancelDateVal').value) || getTodayISO();
+  const cYM = cDate.slice(0, 7);
+  const txYM = (tx.date || '').slice(0, 7);
+  const rawAmt = parseNum(document.getElementById('expCancelAmtInput') && document.getElementById('expCancelAmtInput').value) || 0;
+  const cAmt = Math.min(net, Math.max(0, rawAmt));
+  const isFull = net > 0 && cAmt >= net;
+  const instM = Math.max(1, Number(tx.installment) || 1);
+  const ratio = net > 0 ? Math.min(1, cAmt / net) : 1;
+  const cBen = Math.round((Number(tx.benefit) || 0) * ratio);
+
+  if (!(cAmt > 0)) {
+    box.innerHTML = `<span style="color:var(--col-expense);">취소 금액을 1원 이상 입력하세요. (최대 ${fmtNum(net)}원)</span>`;
+    return;
+  }
+
+  const modeLbl = isFull ? '전액 취소' : `부분 취소 (${fmtNum(cAmt)} / ${fmtNum(net)}원)`;
+  const benNote = cBen > 0 ? ` · 카드혜택 -${fmtNum(cBen)}원 환수` : '';
+  if (cYM <= txYM) {
+    const instNote = instM > 1 ? (isFull ? ` · ${instM}개월 할부 전체 소멸` : ` · 잔여액(${fmtNum(net - cAmt)}원) 기준 할부 재계산`) : '';
+    box.innerHTML = `<strong>[${modeLbl} · 당월 취소]</strong> ${txYM.replace('-', '.')} 결제·실적·연말정산에서 즉시 차감됩니다.${instNote}${benNote}`;
+  } else {
+    let instExtra = '';
+    if (instM > 1 && isFull) {
+      const [ty, tm] = tx.date.split('-').map(Number);
+      const perM = Math.round(net / instM);
+      let billedBefore = 0, wipedCnt = 0;
+      for (let i = 0; i < instM; i++) {
+        const mo = shiftYM(ty, tm, i);
+        const mk = ymKey(mo.y, mo.m);
+        if (mk < cYM) billedBefore += perM;
+        else wipedCnt++;
+      }
+      instExtra = ` (기청구 ${fmtNum(billedBefore)}원 환급${wipedCnt > 0 ? ` + 미도래 ${wipedCnt}회차 소멸` : ''})`;
+    }
+    box.innerHTML = `<strong>[${modeLbl} · 익월 이후 취소]</strong> ${txYM.replace('-', '.')} 기존 결제내역은 유지되고, <strong>${cYM.replace('-', '.')} (취소월)</strong> 지출·카드청구·실적·연말정산에서 <strong style="color:var(--col-expense);">-${fmtNum(cAmt)}원</strong> 차감됩니다.${instExtra}${benNote}`;
+  }
+}
+
+function openExpCancelPanel(tx) {
+  const panel = document.getElementById('expCancelPanel');
+  if (!panel || !tx) return;
+  const cInfo = getExpenseCancellationInfo(tx);
+  const net = Math.max(0, Number(tx.netAmount) || 0);
+  panel.style.display = '';
+  const titleEl = document.getElementById('expCancelPanelTitle');
+  if (titleEl) {
+    titleEl.textContent = cInfo.isCancelled
+      ? `✕ 결제취소 적용 중 (${cInfo.isFullCancel ? '전액취소' : '부분취소'} · ${cInfo.cancelDate})`
+      : '✕ 결제취소 (전액 / 부분 취소)';
+  }
+  const undoBtn = document.getElementById('expUndoCancelBtn');
+  if (undoBtn) undoBtn.style.display = cInfo.isCancelled ? '' : 'none';
+  const applyBtn = document.getElementById('expApplyCancelBtn');
+  if (applyBtn) applyBtn.textContent = cInfo.isCancelled ? '취소 정보 수정' : '결제취소 적용';
+
+  setCommaVal('expCancelAmtInput', cInfo.isCancelled ? cInfo.cancelAmount : net, false);
+  setExpCancelDateValue(cInfo.isCancelled ? cInfo.cancelDate : getTodayISO());
+}
+
+function closeExpCancelPanel() {
+  const panel = document.getElementById('expCancelPanel');
+  if (panel) panel.style.display = 'none';
+}
+
 function resetExpEditMode() {
   editingExpTxId = null;
   document.getElementById('expEditBanner').style.display = 'none';
+  closeExpCancelPanel();
   document.getElementById('expCancelEditBtn').style.display = 'none';
   document.getElementById('expSubmitBtn').textContent = '내역 저장하기';
   setExpDateValue(getTodayISO());
@@ -884,6 +990,19 @@ function startEditExpTx(txId) {
   if (!tx) return;
   editingExpTxId = txId;
   document.getElementById('expEditBanner').style.display = 'flex';
+  const cInfoEdit = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
+  const banTxt = document.getElementById('expEditBannerText');
+  if (banTxt) {
+    banTxt.textContent = cInfoEdit.isCancelled
+      ? `✎ 결제취소된 내역을 수정 중입니다. (${cInfoEdit.cancelDate} · -${fmtNum(cInfoEdit.cancelAmount)}원)`
+      : '✎ 선택한 지출 내역을 수정 중입니다.';
+  }
+  const togCancelBtn = document.getElementById('expToggleCancelPanelBtn');
+  if (togCancelBtn) {
+    togCancelBtn.textContent = cInfoEdit.isCancelled ? '결제취소 관리' : '결제취소';
+  }
+  if (cInfoEdit.isCancelled) openExpCancelPanel(tx);
+  else closeExpCancelPanel();
   document.getElementById('expCancelEditBtn').style.display = '';
   document.getElementById('expSubmitBtn').textContent = '수정 저장';
 
@@ -1001,7 +1120,11 @@ function renderExpRecentLogs() {
 
   list.sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
 
-  const filteredSum = list.reduce((s, t) => s + (Number(t.netAmount) || 0), 0);
+  const filteredSum = list.reduce((s, t) => {
+    const net = Number(t.netAmount) || 0;
+    const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(t) : { isCancelled: false, cancelAmount: 0 };
+    return s + (cInfo.isCancelled ? Math.max(0, net - cInfo.cancelAmount) : net);
+  }, 0);
   const summaryEl = document.getElementById('expFilterSummary');
   if (summaryEl) summaryEl.textContent = `${list.length}건 · 합계 ${fmtNum(filteredSum)}원`;
 
@@ -1017,19 +1140,29 @@ function renderExpRecentLogs() {
     const benTag = tx.benefit > 0 ? ` · 혜택 +${fmtNum(tx.benefit)}원` : '';
     const discTag = tx.discountAmt > 0 ? ` · 할인 -${fmtNum(tx.discountAmt)}원` : '';
     const marketTag = tx.isTradMarket ? ' · 전통시장(40%)' : '';
+    const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
+    const cancelBadge = cInfo.isCancelled
+      ? (cInfo.isFullCancel
+        ? `<span class="cancel-pill">결제취소 ${cInfo.cancelDate}</span>`
+        : `<span class="cancel-pill partial">부분취소 -${fmtNum(cInfo.cancelAmount)}원 (${cInfo.cancelDate})</span>`)
+      : '';
+    const effNetAmt = cInfo.isCancelled ? Math.max(0, (Number(tx.netAmount) || 0) - cInfo.cancelAmount) : (Number(tx.netAmount) || 0);
+    const amtHtml = cInfo.isFullCancel
+      ? `<div class="log-amount cancelled-amt">-${fmtNum(tx.netAmount)}원</div>`
+      : `<div class="log-amount" style="color:var(--col-expense);">-${fmtNum(effNetAmt)}원</div>`;
     return `
-      <div class="log-row-item ${editingExpTxId === tx.id ? 'editing-row' : ''}" data-edit-exptx="${tx.id}">
+      <div class="log-row-item ${editingExpTxId === tx.id ? 'editing-row' : ''} ${cInfo.isFullCancel ? 'cancelled-row' : ''}" data-edit-exptx="${tx.id}">
         <div class="log-left">
           <div class="log-top-line">
             <span class="tx-badge" data-quick-exp-cat="${tx.cat1}" style="background:${getExpenseCatBadgeColor(tx.cat1)}; cursor:pointer;" title="클릭하여 '${tx.cat1}' 카테고리만 필터">${tx.cat1}</span>
             <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>
             <strong>${tx.cat2} › ${tx.cat3}</strong>
-            <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>
+            <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>${cancelBadge}
           </div>
           <div class="log-sub-line">${tx.payInst} · ${tx.payProd}${instTag}${discTag}${benTag}${marketTag}${tx.memo ? ` | ${tx.memo}` : ''}</div>
         </div>
         <div class="log-right">
-          <div class="log-amount" style="color:var(--col-expense);">-${fmtNum(tx.netAmount)}원</div>
+          ${amtHtml}
           <button type="button" class="btn-copy" data-copy-exptx="${tx.id}">복사</button>
           <button type="button" class="btn-danger" data-del-exptx="${tx.id}">삭제</button>
         </div>
@@ -1059,6 +1192,7 @@ function renderExpRecentLogs() {
       if (!tx) return;
       editingExpTxId = null;
       document.getElementById('expEditBanner').style.display = 'none';
+      closeExpCancelPanel();
       document.getElementById('expCancelEditBtn').style.display = 'none';
       document.getElementById('expSubmitBtn').textContent = '내역 저장하기';
       setExpDateValue(getTodayISO());
@@ -1216,6 +1350,11 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
       prevTxForRecalc = state.expenseTransactions[idx];
       applyExpenseTransactionDelta(prevTxForRecalc, -1);
       txObj.createdAt = prevTxForRecalc.createdAt || Date.now();
+      if (prevTxForRecalc.isCancelled) {
+        txObj.isCancelled = true;
+        txObj.cancelDate = prevTxForRecalc.cancelDate || prevTxForRecalc.date || txObj.date;
+        txObj.cancelAmount = Math.min(txObj.netAmount, Math.max(0, Number(prevTxForRecalc.cancelAmount) || txObj.netAmount));
+      }
       state.expenseTransactions[idx] = txObj;
     }
     applyExpenseTransactionDelta(txObj, +1);
@@ -1236,3 +1375,110 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
   resetExpEditMode();
   renderAll();
 });
+
+/* ================= EXPENSE CANCELLATION PANEL EVENTS (v36.48) ================= */
+const expToggleCancelPanelBtnEl = document.getElementById('expToggleCancelPanelBtn');
+if (expToggleCancelPanelBtnEl) {
+  expToggleCancelPanelBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+    if (!tx) return;
+    const panel = document.getElementById('expCancelPanel');
+    if (panel && panel.style.display !== 'none') closeExpCancelPanel();
+    else openExpCancelPanel(tx);
+  });
+}
+const expCloseCancelPanelBtnEl = document.getElementById('expCloseCancelPanelBtn');
+if (expCloseCancelPanelBtnEl) expCloseCancelPanelBtnEl.addEventListener('click', closeExpCancelPanel);
+
+const expCancelDateBtnEl = document.getElementById('expCancelDateBtn');
+if (expCancelDateBtnEl) {
+  expCancelDateBtnEl.addEventListener('click', () => {
+    const cur = (document.getElementById('expCancelDateVal') && document.getElementById('expCancelDateVal').value) || getTodayISO();
+    openFullDatePicker(cur, iso => setExpCancelDateValue(iso));
+  });
+}
+const expCancelDateTodayBtnEl = document.getElementById('expCancelDateTodayBtn');
+if (expCancelDateTodayBtnEl) expCancelDateTodayBtnEl.addEventListener('click', () => setExpCancelDateValue(getTodayISO()));
+
+const expCancelFullAmtBtnEl = document.getElementById('expCancelFullAmtBtn');
+if (expCancelFullAmtBtnEl) {
+  expCancelFullAmtBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+    if (!tx) return;
+    setCommaVal('expCancelAmtInput', Number(tx.netAmount) || 0, false);
+    updateExpCancelPreview();
+  });
+}
+const expCancelAmtInputEl = document.getElementById('expCancelAmtInput');
+if (expCancelAmtInputEl) expCancelAmtInputEl.addEventListener('input', updateExpCancelPreview);
+
+const expApplyCancelBtnEl = document.getElementById('expApplyCancelBtn');
+if (expApplyCancelBtnEl) {
+  expApplyCancelBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const idx = (state.expenseTransactions || []).findIndex(t => t.id === editingExpTxId);
+    if (idx < 0) return;
+    const tx = state.expenseTransactions[idx];
+    const net = Math.max(0, Number(tx.netAmount) || 0);
+    const cDate = (document.getElementById('expCancelDateVal') && document.getElementById('expCancelDateVal').value) || getTodayISO();
+    const rawAmt = parseNum(document.getElementById('expCancelAmtInput') && document.getElementById('expCancelAmtInput').value) || 0;
+    const cAmt = Math.min(net, Math.max(0, rawAmt));
+    if (!(cAmt > 0)) {
+      showToast('취소 금액을 1원 이상 입력하세요.');
+      return;
+    }
+    if (tx.date && cDate < tx.date) {
+      showToast('취소 날짜는 원 결제일 이후로 선택하세요.');
+      return;
+    }
+
+    // Reverse old delta, update cancellation state, apply new delta
+    applyExpenseTransactionDelta(tx, -1);
+    tx.isCancelled = true;
+    tx.cancelDate = cDate;
+    tx.cancelAmount = cAmt;
+    applyExpenseTransactionDelta(tx, +1);
+
+    recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, (tx.date || '').slice(0, 7));
+    if (cDate.slice(0, 7) !== (tx.date || '').slice(0, 7)) {
+      recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, cDate.slice(0, 7));
+    }
+    recomputeCardInstallmentDebt();
+    saveState();
+    resetExpEditMode();
+    renderAll();
+    const isFull = cAmt >= net;
+    showToast(isFull
+      ? `결제취소(${cDate})가 반영되었습니다.`
+      : `부분취소(-${fmtNum(cAmt)}원 · ${cDate})가 반영되었습니다.`);
+  });
+}
+
+const expUndoCancelBtnEl = document.getElementById('expUndoCancelBtn');
+if (expUndoCancelBtnEl) {
+  expUndoCancelBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const idx = (state.expenseTransactions || []).findIndex(t => t.id === editingExpTxId);
+    if (idx < 0) return;
+    const tx = state.expenseTransactions[idx];
+    const prevCancelYM = (tx.cancelDate || '').slice(0, 7);
+
+    applyExpenseTransactionDelta(tx, -1);
+    tx.isCancelled = false;
+    tx.cancelDate = '';
+    tx.cancelAmount = 0;
+    applyExpenseTransactionDelta(tx, +1);
+
+    recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, (tx.date || '').slice(0, 7));
+    if (prevCancelYM && prevCancelYM !== (tx.date || '').slice(0, 7)) {
+      recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, prevCancelYM);
+    }
+    recomputeCardInstallmentDebt();
+    saveState();
+    resetExpEditMode();
+    renderAll();
+    showToast('결제취소가 해제되어 원래 결제 상태로 복구되었습니다.');
+  });
+}

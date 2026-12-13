@@ -665,3 +665,81 @@
     font-weight: 800;
     border-radius: 10px;
   }
+
+  /* v36.48 Card Payment Cancellation Panel & Cancelled Row Styling */
+  .exp-cancel-panel {
+    background: color-mix(in srgb, var(--col-expense) 5%, var(--surface-2));
+    border: 1px solid color-mix(in srgb, var(--col-expense) 35%, var(--border-strong));
+    border-left: 4px solid var(--col-expense);
+    border-radius: 11px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  .exp-cancel-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+  .exp-cancel-panel-title {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--col-expense);
+  }
+  .exp-cancel-grid {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr;
+    gap: 8px;
+    align-items: end;
+    margin-bottom: 8px;
+  }
+  @media (max-width: 520px) {
+    .exp-cancel-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .exp-cancel-preview {
+    font-size: 11.5px;
+    color: var(--text-sub);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 9px;
+    margin-bottom: 8px;
+    line-height: 1.4;
+  }
+  .exp-cancel-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .log-row-item.cancelled-row {
+    opacity: 0.62;
+    background: var(--surface-2);
+  }
+  .cancel-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 800;
+    color: var(--col-expense);
+    background: rgba(225, 29, 72, 0.10);
+    border: 1px solid rgba(225, 29, 72, 0.35);
+    margin-left: 3px;
+    white-space: nowrap;
+  }
+  .cancel-pill.partial {
+    color: #b45309;
+    background: rgba(217, 119, 6, 0.12);
+    border-color: rgba(217, 119, 6, 0.40);
+  }
+  .log-amount.cancelled-amt {
+    color: var(--text-muted) !important;
+    text-decoration: line-through;
+    font-weight: 700;
+  }

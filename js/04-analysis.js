@@ -21,39 +21,31 @@ function computeFilteredPaymentStats(y, m, prev, next) {
   (state.expenseTransactions || []).forEach(tx => {
     if (!isUserSelected(tx.user || primaryUser)) return;
     if (!tx.date || !tx.payInst || !tx.payType || !tx.payProd) return;
-    const [ty, tm] = tx.date.split('-').map(Number);
-    const net = Number(tx.netAmount) || 0;
-    const instM = Math.max(1, Number(tx.installment) || 1);
-    const perM = Math.round(net / instM);
     const entry = getEntry(tx.payInst, tx.payType, tx.payProd);
+    const eff = typeof getExpenseMonthlyEffects === 'function'
+      ? getExpenseMonthlyEffects(tx)
+      : { billByYM: {}, perfByYM: {}, benByYM: {} };
 
-    // Spread installment payments across prev / cur / next months
-    for (let i = 0; i < instM; i++) {
-      const mo = shiftYM(ty, tm, i);
-      const mk = ymKey(mo.y, mo.m);
-      if (mk === prevKey) entry.prev += perM;
-      else if (mk === curKey) entry.cur += perM;
-      else if (mk === nextKey) entry.next += perM;
-    }
+    if (eff.billByYM[prevKey]) entry.prev += eff.billByYM[prevKey];
+    if (eff.billByYM[curKey])  entry.cur  += eff.billByYM[curKey];
+    if (eff.billByYM[nextKey]) entry.next += eff.billByYM[nextKey];
 
-    const txYM = ymKey(ty, tm);
-    if (tx.includePerf !== false) {
-      if (txYM === prevKey) entry.prevPerf += net;
-      else if (txYM === curKey) entry.curPerf += net;
-    }
+    if (eff.perfByYM[prevKey]) entry.prevPerf += eff.perfByYM[prevKey];
+    if (eff.perfByYM[curKey])  entry.curPerf  += eff.perfByYM[curKey];
 
-    const ben = Number(tx.benefit) || 0;
-    if (txYM === curKey && ben > 0) {
-      const matched = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3);
+    const curBenDelta = Number(eff.benByYM[curKey]) || 0;
+    if (curBenDelta !== 0) {
+      const matched = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date);
+      const cntDelta = curBenDelta > 0 ? 1 : -1;
       if (matched && matched.bc) {
         const bKey = `${matched.bc.name}|${matched.matchedArea}`;
         const prevB = entry.benByKey.get(bKey) || { amount: 0, count: 0 };
-        prevB.amount += ben;
-        prevB.count += 1;
+        prevB.amount += curBenDelta;
+        prevB.count = Math.max(0, prevB.count + cntDelta);
         entry.benByKey.set(bKey, prevB);
       } else {
-        entry.unmatchedBen += ben;
-        entry.unmatchedCnt += 1;
+        entry.unmatchedBen += curBenDelta;
+        entry.unmatchedCnt = Math.max(0, entry.unmatchedCnt + cntDelta);
       }
     }
   });
@@ -407,32 +399,52 @@ function renderTaxProgressSubAnalysis() {
   let cultureSpend = 0, transitSpend = 0, marketSpend = 0, taxExcludedSpend = 0;
   let medicalSpend = 0, educationSpend = 0, donationSpend = 0, rentSpend = 0;
 
-  (state.expenseTransactions || []).forEach(tx => {
-    const tYM = (tx.date || '').slice(0, 7);
-    if (!tYM.startsWith(yearPrefix) || tYM > curKey) return;
-    if (!isUserSelected(tx.user || primaryUser)) return;
-    const amt = Number(tx.netAmount) || 0;
-    if (!(amt > 0)) return;
+  const applyTaxDelta = (cls, delta) => {
+    if (!delta) return;
+    if (cls.cardBucket === 'credit') creditSpend += delta;
+    else if (cls.cardBucket === 'debit') debitSpend += delta;
+    else if (cls.cardBucket === 'cash') cashSpend += delta;
+    else if (cls.cardBucket === 'culture') cultureSpend += delta;
+    else if (cls.cardBucket === 'transit') transitSpend += delta;
+    else if (cls.cardBucket === 'market') marketSpend += delta;
+    else taxExcludedSpend += delta;
 
+    (cls.specialCredits || []).forEach(sk => {
+      if (sk === 'medical') medicalSpend += delta;
+      else if (sk === 'education') educationSpend += delta;
+      else if (sk === 'donation') donationSpend += delta;
+      else if (sk === 'rent') rentSpend += delta;
+    });
+  };
+
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!isUserSelected(tx.user || primaryUser)) return;
+    const tYM = (tx.date || '').slice(0, 7);
+    const inPayWindow = tYM.startsWith(yearPrefix) && tYM <= curKey;
+    const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
+    const inCancelWindow = cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelYM.startsWith(yearPrefix) && cInfo.cancelYM <= curKey;
+    if (!inPayWindow && !inCancelWindow) return;
+
+    const amt = Number(tx.netAmount) || 0;
     const cls = typeof classifyExpenseForYearEndTax === 'function'
       ? classifyExpenseForYearEndTax(tx, refAnnualSalary)
       : { cardBucket: tx.includeTax === false ? 'excluded' : (tx.payType === '신용카드' ? 'credit' : 'debit'), specialCredits: [] };
 
-    if (cls.cardBucket === 'credit') creditSpend += amt;
-    else if (cls.cardBucket === 'debit') debitSpend += amt;
-    else if (cls.cardBucket === 'cash') cashSpend += amt;
-    else if (cls.cardBucket === 'culture') cultureSpend += amt;
-    else if (cls.cardBucket === 'transit') transitSpend += amt;
-    else if (cls.cardBucket === 'market') marketSpend += amt;
-    else taxExcludedSpend += amt;
-
-    (cls.specialCredits || []).forEach(sk => {
-      if (sk === 'medical') medicalSpend += amt;
-      else if (sk === 'education') educationSpend += amt;
-      else if (sk === 'donation') donationSpend += amt;
-      else if (sk === 'rent') rentSpend += amt;
-    });
+    if (inPayWindow && amt > 0) applyTaxDelta(cls, amt);
+    if (inCancelWindow && cInfo.cancelAmount > 0) applyTaxDelta(cls, -cInfo.cancelAmount);
   });
+
+  creditSpend = Math.max(0, creditSpend);
+  debitSpend = Math.max(0, debitSpend);
+  cashSpend = Math.max(0, cashSpend);
+  cultureSpend = Math.max(0, cultureSpend);
+  transitSpend = Math.max(0, transitSpend);
+  marketSpend = Math.max(0, marketSpend);
+  taxExcludedSpend = Math.max(0, taxExcludedSpend);
+  medicalSpend = Math.max(0, medicalSpend);
+  educationSpend = Math.max(0, educationSpend);
+  donationSpend = Math.max(0, donationSpend);
+  rentSpend = Math.max(0, rentSpend);
 
   const checkCashSpend = debitSpend + cashSpend;
   const totalTaxSpend = creditSpend + checkCashSpend + cultureSpend + transitSpend + marketSpend;
@@ -783,8 +795,8 @@ function renderExpenseSubAnalysis() {
         const pPrev = useSplitBilling ? (fStat ? fStat.prev : 0) : getHistoryValue(prod, prev.y, prev.m);
         const pCur  = useSplitBilling ? (fStat ? fStat.cur  : 0) : getHistoryValue(prod, y, m);
         const pNext = useSplitBilling ? (fStat ? fStat.next : 0) : getHistoryValue(prod, next.y, next.m);
-        const prevPerfAmt = ufActive ? (fStat ? fStat.prevPerf : 0) : getPerfValue(prod, prev.y, prev.m);
-        const curPerfAmt  = ufActive ? (fStat ? fStat.curPerf  : 0) : getPerfValue(prod, y, m);
+        const prevPerfAmt = useSplitBilling ? Math.max(0, fStat ? fStat.prevPerf : 0) : getPerfValue(prod, prev.y, prev.m);
+        const curPerfAmt  = useSplitBilling ? Math.max(0, fStat ? fStat.curPerf  : 0) : getPerfValue(prod, y, m);
 
         if (ufActive && pPrev === 0 && pCur === 0 && pNext === 0 && prevPerfAmt === 0 && curPerfAmt === 0) {
           return '';
@@ -802,15 +814,15 @@ function renderExpenseSubAnalysis() {
         let rawTotalBenefit = 0;
         const serviceCatsHtml = (prod.benefitCategories || []).map((cat, catIdx) => {
           const rawAreas = cat.areas || [];
-          const areas = ufActive
+          const areas = useSplitBilling
             ? rawAreas.map((a, aIdx) => {
                 const hit = fStat ? fStat.benByKey.get(`${cat.name}|${a.name}`) : null;
                 const extraAmt = (catIdx === 0 && aIdx === 0 && fStat) ? fStat.unmatchedBen : 0;
                 const extraCnt = (catIdx === 0 && aIdx === 0 && fStat) ? fStat.unmatchedCnt : 0;
                 return {
                   ...a,
-                  amount: (hit ? hit.amount : 0) + extraAmt,
-                  count: (hit ? hit.count : 0) + extraCnt
+                  amount: Math.max(0, (hit ? hit.amount : 0) + extraAmt),
+                  count: Math.max(0, (hit ? hit.count : 0) + extraCnt)
                 };
               })
             : rawAreas;

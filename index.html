@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.47" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.47" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.47" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.47" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.47" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.47" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.48" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.48" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.48" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.48" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.48" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.48" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.47</span>
+      <span class="version-text">v36.48</span>
     </div>
   </header>
 
@@ -77,8 +77,42 @@
           </div>
 
           <div id="expEditBanner" class="edit-mode-banner" style="display:none;">
-            <span>✎ 선택한 지출 내역을 수정 중입니다.</span>
-            <button type="button" class="btn-mini" id="expCancelEditTopBtn">수정 취소</button>
+            <span id="expEditBannerText">✎ 선택한 지출 내역을 수정 중입니다.</span>
+            <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+              <button type="button" class="btn-mini" id="expToggleCancelPanelBtn" style="color:var(--col-expense); border-color:rgba(225,29,72,0.45); font-weight:800;">결제취소</button>
+              <button type="button" class="btn-mini" id="expCancelEditTopBtn">수정 취소</button>
+            </div>
+          </div>
+
+          <div id="expCancelPanel" class="exp-cancel-panel" style="display:none;">
+            <div class="exp-cancel-panel-head">
+              <span class="exp-cancel-panel-title" id="expCancelPanelTitle">✕ 결제취소 (전액 / 부분 취소)</span>
+              <button type="button" class="btn-mini" id="expCloseCancelPanelBtn">닫기</button>
+            </div>
+            <div class="exp-cancel-grid">
+              <div class="field">
+                <div class="field-label-row">
+                  <label>취소 날짜</label>
+                  <button type="button" id="expCancelDateTodayBtn" class="mini-today-pill">오늘</button>
+                </div>
+                <button type="button" id="expCancelDateBtn" class="date-wheel-btn compact-date">
+                  <span id="expCancelDateDisplay">26.12.13(일)</span>
+                </button>
+                <input type="hidden" id="expCancelDateVal" />
+              </div>
+              <div class="field">
+                <div class="field-label-row">
+                  <label>취소 금액 (원 · 부분취소 가능)</label>
+                  <button type="button" id="expCancelFullAmtBtn" class="mini-today-pill">전액</button>
+                </div>
+                <input type="text" inputmode="numeric" data-comma-input="int" id="expCancelAmtInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums; font-weight:800; height:36px;" />
+              </div>
+            </div>
+            <div id="expCancelPreviewTxt" class="exp-cancel-preview"></div>
+            <div class="exp-cancel-actions">
+              <button type="button" class="btn-outline" id="expUndoCancelBtn" style="display:none; padding:6px 12px; font-size:12px;">취소 해제 (원복)</button>
+              <button type="button" class="btn-primary" id="expApplyCancelBtn" style="padding:6px 14px; font-size:12px; background:var(--col-expense); border-color:var(--col-expense);">결제취소 적용</button>
+            </div>
           </div>
 
           <form id="expEntryForm">
@@ -2037,17 +2071,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.47"></script>
-  <script src="js/02-ledger-utils.js?v=36.47"></script>
-  <script src="js/03-dashboard.js?v=36.47"></script>
-  <script src="js/04-analysis.js?v=36.47"></script>
-  <script src="js/05-invest.js?v=36.47"></script>
-  <script src="js/06-input-expense.js?v=36.47"></script>
-  <script src="js/07-input-income-payroll.js?v=36.47"></script>
-  <script src="js/08-input-asset-debt.js?v=36.47"></script>
-  <script src="js/09-input-securities.js?v=36.47"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.47"></script>
-  <script src="js/11-settings-user-data.js?v=36.47"></script>
-  <script src="js/12-app-init.js?v=36.47"></script>
+  <script src="js/01-state.js?v=36.48"></script>
+  <script src="js/02-ledger-utils.js?v=36.48"></script>
+  <script src="js/03-dashboard.js?v=36.48"></script>
+  <script src="js/04-analysis.js?v=36.48"></script>
+  <script src="js/05-invest.js?v=36.48"></script>
+  <script src="js/06-input-expense.js?v=36.48"></script>
+  <script src="js/07-input-income-payroll.js?v=36.48"></script>
+  <script src="js/08-input-asset-debt.js?v=36.48"></script>
+  <script src="js/09-input-securities.js?v=36.48"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.48"></script>
+  <script src="js/11-settings-user-data.js?v=36.48"></script>
+  <script src="js/12-app-init.js?v=36.48"></script>
 </body>
 </html>
