@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.37" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.37" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.37" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.37" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.37" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.37" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.38" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.38" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.38" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.38" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.38" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.38" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.37</span>
+      <span class="version-text">v36.38</span>
     </div>
   </header>
 
@@ -943,9 +943,16 @@
               </div>
 
               <div class="exp-sub-card">
-                <div class="field">
+                <div class="field" id="assetRateFieldWrap">
                   <label>이율 / 기대수익률 (선택, 연 %)</label>
                   <input type="text" inputmode="decimal" data-comma-input="dec" id="assetRateInput" placeholder="예: 3.5" style="text-align:right; font-variant-numeric:tabular-nums; height:36px;" />
+                </div>
+                <div class="field" id="assetDisposeSimWrap" style="display:none;">
+                  <label style="color:var(--col-asset);">수익률 미리계산기 <span style="font-size:10px; color:var(--text-muted); font-weight:600;">(처분금액 미반영)</span></label>
+                  <div class="tier2-grid">
+                    <input type="text" inputmode="decimal" id="assetSimRateInput" placeholder="예상 수익률 (%)" style="text-align:right; font-variant-numeric:tabular-nums; height:34px; font-size:12px;" />
+                    <input type="text" inputmode="numeric" id="assetSimPriceInput" placeholder="예상 매도가 (원)" style="text-align:right; font-variant-numeric:tabular-nums; height:34px; font-size:12px;" />
+                  </div>
                 </div>
                 <div class="field">
                   <input type="text" id="assetMemoInput" placeholder="메모 입력 (예: 예금 가입, 금현물 추가매수, 만기 해지 등)" />
@@ -1883,17 +1890,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.37"></script>
-  <script src="js/02-ledger-utils.js?v=36.37"></script>
-  <script src="js/03-dashboard.js?v=36.37"></script>
-  <script src="js/04-analysis.js?v=36.37"></script>
-  <script src="js/05-invest.js?v=36.37"></script>
-  <script src="js/06-input-expense.js?v=36.37"></script>
-  <script src="js/07-input-income-payroll.js?v=36.37"></script>
-  <script src="js/08-input-asset-debt.js?v=36.37"></script>
-  <script src="js/09-input-securities.js?v=36.37"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.37"></script>
-  <script src="js/11-settings-user-data.js?v=36.37"></script>
-  <script src="js/12-app-init.js?v=36.37"></script>
+  <script src="js/01-state.js?v=36.38"></script>
+  <script src="js/02-ledger-utils.js?v=36.38"></script>
+  <script src="js/03-dashboard.js?v=36.38"></script>
+  <script src="js/04-analysis.js?v=36.38"></script>
+  <script src="js/05-invest.js?v=36.38"></script>
+  <script src="js/06-input-expense.js?v=36.38"></script>
+  <script src="js/07-input-income-payroll.js?v=36.38"></script>
+  <script src="js/08-input-asset-debt.js?v=36.38"></script>
+  <script src="js/09-input-securities.js?v=36.38"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.38"></script>
+  <script src="js/11-settings-user-data.js?v=36.38"></script>
+  <script src="js/12-app-init.js?v=36.38"></script>
 </body>
 </html>

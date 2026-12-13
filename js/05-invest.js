@@ -96,10 +96,15 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
   if (group.type === 'realestate') {
     const curCutoff = ymKey(y, m);
     const actRe = items.filter(it => !it.isDisposed && (!it.acqDate || it.acqDate.slice(0, 7) <= curCutoff));
+    const dispRe = items.filter(it => it.isDisposed);
     const buySum = actRe.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
     const valSum = actRe.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
     const depSum = actRe.reduce((s, it) => s + (Number(it.deposit) || 0), 0);
-    const gain = valSum - buySum, rate = buySum > 0 ? (gain / buySum) * 100 : 0;
+    const dispBuySum = dispRe.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
+    const dispRealized = dispRe.reduce((s, it) => s + (Number(it.realizedGain) || 0), 0);
+    const gain = (valSum - buySum) + dispRealized;
+    const totalBuyDenom = buySum + dispBuySum;
+    const rate = totalBuyDenom > 0 ? (gain / totalBuyDenom) * 100 : 0;
     return { countText: `${actRe.length}건`, profitHtml: formatPnlBadgeHtml(gain, rate, true), tags: [`보증금 ${fmtCompact(depSum)}`], taxChip: '', subNote: '' };
   }
   if (group.type === 'deposit' || group.type === 'cash') {
@@ -336,10 +341,15 @@ function renderAssetDetailModal() {
   if (group.type === 'realestate') {
     const curCutoff = ymKey(state.currentYear, state.currentMonth);
     const activeItems = items.filter(it => !it.isDisposed && (!it.acqDate || it.acqDate.slice(0, 7) <= curCutoff));
+    const disposedReItems = items.filter(it => it.isDisposed);
     const totalVal = activeItems.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
     const totalBuy = activeItems.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
     const totalDep = activeItems.reduce((s, it) => s + (Number(it.deposit) || 0), 0);
-    const gain = totalVal - totalBuy, rate = totalBuy > 0 ? (gain / totalBuy) * 100 : 0;
+    const dispBuy = disposedReItems.reduce((s, it) => s + (Number(it.buyPrice) || 0), 0);
+    const dispGain = disposedReItems.reduce((s, it) => s + (Number(it.realizedGain) || 0), 0);
+    const gain = (totalVal - totalBuy) + dispGain;
+    const denomBuy = totalBuy + dispBuy;
+    const rate = denomBuy > 0 ? (gain / denomBuy) * 100 : 0;
     const hasDgKey = typeof loadDataGoKrApiKey === 'function' && !!loadDataGoKrApiKey();
 
     body.innerHTML = `
@@ -428,6 +438,15 @@ function renderAssetDetailModal() {
     const grouped = groupByInstAndAcct(allShowItems, null);
     const taxLabels = { normal: '과세', low: '저율', exempt: '비과세' };
     let groupedHtml = '';
+    const colGroupHtml = `<colgroup><col style="width:28%;"><col style="width:27%;"><col style="width:13%;"><col style="width:16%;"><col style="width:16%;"></colgroup>`;
+    const singleHeaderHtml = `
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:9px; margin-bottom:8px;">
+        <table class="detail-table" style="table-layout:fixed; min-width:520px;">
+          ${colGroupHtml}
+          <thead><tr><th>상품명</th><th>가입기간 / 유형</th><th>적용이율</th><th>잔액</th><th>만기 세후이자</th></tr></thead>
+        </table>
+      </div>
+    `;
     grouped.forEach((acctMap, instName) => {
       const instBal = [...acctMap.values()].flat().filter(it => !it.isDisposed).reduce((s, it) => s + (Number(it.balance) || 0), 0);
       let acctsHtml = '';
@@ -436,7 +455,7 @@ function renderAssetDetailModal() {
         acctsHtml += `
           <div class="group-acct-block">
             <div class="group-acct-head"><span>계좌: ${acctName}</span><span>소계 ${fmtNum(acctBal)}원</span></div>
-            <div class="detail-table-wrap"><table class="detail-table"><thead><tr><th>상품명</th><th>가입기간 / 유형</th><th>적용이율</th><th>잔액</th><th>만기 세후이자</th></tr></thead><tbody>
+            <div class="detail-table-wrap"><table class="detail-table" style="table-layout:fixed; min-width:520px;">${colGroupHtml}<tbody>
               ${acctItems.map(it => {
                 const isDisp = !!it.isDisposed;
                 const dBadge = isDisp ? `<span class="disposed-pill ${it.disposeLabel === '만기상환' ? 'matured' : ''}">${it.disposeLabel || '처분완료'}</span>` : '';
@@ -458,6 +477,7 @@ function renderAssetDetailModal() {
         <div class="detail-stat"><div class="detail-stat-label">가중평균 이율</div><div class="detail-stat-val" style="color:var(--col-income);">연 ${avgRate.toFixed(2)}%</div></div>
         <div class="detail-stat"><div class="detail-stat-label">예상 세후이자 합계</div><div class="detail-stat-val" style="color:var(--col-asset);">${fmtNum(estNetInterest)}원</div></div>
       </div>
+      ${singleHeaderHtml}
       ${groupedHtml}
     `;
     return;

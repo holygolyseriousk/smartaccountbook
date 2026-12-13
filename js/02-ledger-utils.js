@@ -914,10 +914,109 @@ function recomputeNationalPension() {
   }
 }
 
+function recomputeRealEstateFromLedger() {
+  const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+  if (!reGrp) return;
+  reGrp.items = reGrp.items || [];
+
+  const cutoffIso = getActiveCutoffDateISO();
+  const reTxs = (state.assetTransactions || [])
+    .filter(tx => tx.category === '부동산')
+    .slice()
+    .sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (a.createdAt || 0) - (b.createdAt || 0)));
+
+  // Preserve user-edited metadata (currentValue, lawdCd, complexName, areaSqm, monthlyRent, propType, lastRealPriceDate, deposit)
+  const prevByTxId = new Map();
+  const prevByName = new Map();
+  reGrp.items.forEach(it => {
+    if (it.sourceAssetTxId) prevByTxId.set(it.sourceAssetTxId, it);
+    if (it.name) prevByName.set(it.name, it);
+  });
+
+  // Start with manual/legacy items that have no sourceAssetTxId
+  const nextItems = [];
+  const itemByTxId = new Map();
+  const itemByName = new Map();
+
+  reGrp.items.forEach(it => {
+    if (!it.sourceAssetTxId) {
+      const clone = { ...it, isDisposed: false, disposeDate: '', disposePrice: 0, disposeFee: 0, disposeTax: 0, realizedGain: 0 };
+      nextItems.push(clone);
+      if (clone.name) itemByName.set(clone.name, clone);
+    }
+  });
+
+  // Replay acquire & dispose transactions cleanly
+  reTxs.forEach(tx => {
+    const act = tx.action || 'acquire';
+    const propName = (tx.itemName || '').trim() || '신규 부동산';
+    if (act === 'acquire') {
+      const prev = prevByTxId.get(tx.id) || prevByName.get(propName) || null;
+      const buyAmt = Number(tx.amount) || 0;
+      const item = {
+        sourceAssetTxId: tx.id,
+        acqDate: tx.date || '',
+        name: propName,
+        location: (prev && prev.location) || tx.bank || '직접입력',
+        propType: (prev && prev.propType) || '부동산',
+        buyPrice: buyAmt,
+        currentValue: (prev && Number(prev.currentValue) > 0 && prev.buyPrice === buyAmt) ? Number(prev.currentValue) : ((prev && prev.lastRealPriceDate && Number(prev.currentValue) > 0) ? Number(prev.currentValue) : buyAmt),
+        deposit: (prev && Number(prev.deposit)) || 0,
+        monthlyRent: (prev && Number(prev.monthlyRent)) || 0,
+        lawdCd: (prev && prev.lawdCd) || '',
+        complexName: (prev && prev.complexName) || '',
+        areaSqm: (prev && Number(prev.areaSqm)) || 0,
+        lastRealPriceDate: (prev && prev.lastRealPriceDate) || '',
+        note: tx.memo || (prev && prev.note) || `${tx.date || ''} 취득`,
+        isDisposed: false,
+        disposeDate: '',
+        disposePrice: 0,
+        disposeFee: 0,
+        disposeTax: 0,
+        realizedGain: 0
+      };
+      nextItems.push(item);
+      itemByTxId.set(tx.id, item);
+      itemByName.set(propName, item);
+    } else if (act === 'dispose') {
+      if (tx.date && tx.date > cutoffIso) return;
+      const target = (tx.targetAssetTxId && itemByTxId.get(tx.targetAssetTxId))
+        || itemByName.get(propName)
+        || nextItems.find(it => !it.isDisposed && it.name === propName);
+      if (target) {
+        const dPrice = Number(tx.amount) || 0;
+        const dFee = Number(tx.disposeFee) || 0;
+        const dTax = Number(tx.disposeTax) || 0;
+        target.isDisposed = true;
+        target.disposeDate = tx.date || '';
+        target.disposePrice = dPrice;
+        target.disposeFee = dFee;
+        target.disposeTax = dTax;
+        target.realizedGain = Math.max(0, dPrice - dFee - dTax) - (Number(target.buyPrice) || 0);
+      }
+    }
+  });
+
+  reGrp.items = nextItems;
+
+  // Sync active (non-disposed & acquired <= cutoffIso) real estate total to Dashboard '부동산'
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const activeTotal = nextItems
+    .filter(it => !it.isDisposed && (!it.acqDate || it.acqDate <= cutoffIso))
+    .reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
+
+  const reCat = (state.categories.asset || []).find(c => c.id === 'ast_re' || c.name === '부동산');
+  if (reCat) {
+    reCat.history = reCat.history || {};
+    reCat.history[curKey] = activeTotal;
+  }
+}
+
 function recomputeAllDerivedLedgers() {
   recomputeSecuritiesFromLedger();
   recomputeNationalPension();
   recomputeDepositMaturityAndInterest();
+  recomputeRealEstateFromLedger();
   recomputeNonSecAssetDetails();
   recomputeSecuritiesDividendIncome();
   recomputeSecuritiesCapitalGainIncome();
