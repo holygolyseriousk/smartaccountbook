@@ -477,6 +477,12 @@ function syncDebtFilterDropdowns() {
 function renderDebtRecentLogs() {
   const el = document.getElementById('debtRecentLogs');
   if (!el) return;
+  if (typeof syncRecentLogBoxDOM === 'function' && !syncRecentLogBoxDOM('debt')) {
+    const summaryEl = document.getElementById('debtFilterSummary');
+    if (summaryEl) summaryEl.textContent = `총 ${(state.debtTransactions || []).length}건`;
+    if (el.innerHTML) el.innerHTML = '';
+    return;
+  }
   syncDebtFilterDropdowns();
 
   const fAction = (document.getElementById('debtFilterAction') && document.getElementById('debtFilterAction').value) || 'ALL';
@@ -503,7 +509,9 @@ function renderDebtRecentLogs() {
     return;
   }
 
-  el.innerHTML = list.map(tx => {
+  const logSt = typeof getRecentLogPanelState === 'function' ? getRecentLogPanelState('debt') : { limit: 20 };
+  const visibleList = list.slice(0, logSt.limit);
+  el.innerHTML = visibleList.map(tx => {
     const act = tx.action || 'start';
     const isRepay = act === 'repay';
     const isRent = tx.category === '임대보증금';
@@ -551,8 +559,9 @@ function renderDebtRecentLogs() {
         </div>
       </div>
     `;
-  }).join('');
+  }).join('') + (typeof buildLoadMoreFooterHtml === 'function' ? buildLoadMoreFooterHtml('debt', visibleList.length, list.length) : '');
 
+  if (typeof bindLoadMoreButton === 'function') bindLoadMoreButton(el, 'debt', renderDebtRecentLogs);
   el.querySelectorAll('[data-edit-debttx]').forEach(row => {
     row.addEventListener('click', () => {
       const tx = (state.debtTransactions || []).find(t => t.id === row.dataset.editDebttx);
@@ -1274,6 +1283,12 @@ function syncAssetFilterDropdowns() {
 function renderAssetRecentLogs() {
   const el = document.getElementById('assetRecentLogs');
   if (!el) return;
+  if (typeof syncRecentLogBoxDOM === 'function' && !syncRecentLogBoxDOM('asset')) {
+    const summaryEl = document.getElementById('assetFilterSummary');
+    if (summaryEl) summaryEl.textContent = `총 ${(state.assetTransactions || []).length}건`;
+    if (el.innerHTML) el.innerHTML = '';
+    return;
+  }
   syncAssetFilterDropdowns();
 
   const fAction = (document.getElementById('assetFilterAction') && document.getElementById('assetFilterAction').value) || 'ALL';
@@ -1299,7 +1314,9 @@ function renderAssetRecentLogs() {
   }
 
   const depTaxLabels = { normal: '과세', low: '저율', exempt: '비과세' };
-  el.innerHTML = list.map(tx => {
+  const logSt = typeof getRecentLogPanelState === 'function' ? getRecentLogPanelState('asset') : { limit: 20 };
+  const visibleList = list.slice(0, logSt.limit);
+  el.innerHTML = visibleList.map(tx => {
     const act = tx.action || 'acquire';
     const isDispose = act === 'dispose';
     const isDepTx = isDepositSavingsCategoryName(tx.category);
@@ -1333,8 +1350,9 @@ function renderAssetRecentLogs() {
         </div>
       </div>
     `;
-  }).join('');
+  }).join('') + (typeof buildLoadMoreFooterHtml === 'function' ? buildLoadMoreFooterHtml('asset', visibleList.length, list.length) : '');
 
+  if (typeof bindLoadMoreButton === 'function') bindLoadMoreButton(el, 'asset', renderAssetRecentLogs);
   el.querySelectorAll('[data-edit-assettx]').forEach(row => {
     row.addEventListener('click', () => {
       const tx = (state.assetTransactions || []).find(t => t.id === row.dataset.editAssettx);

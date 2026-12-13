@@ -2381,3 +2381,81 @@ async function fetchMolitRealEstateTrades({ propType = '아파트', lawdCd = '',
     searchedMonths: ymList.length
   };
 }
+
+
+/* ================= RECENT LOGS LAZY-RENDER & PAGINATION (v36.44) ================= */
+const RECENT_LOGS_PAGE_SIZE = 20;
+const recentLogUIState = {};
+
+function getRecentLogPanelState(key) {
+  if (!recentLogUIState[key]) {
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    recentLogUIState[key] = { expanded: !isMobile, limit: RECENT_LOGS_PAGE_SIZE };
+  }
+  return recentLogUIState[key];
+}
+
+function resetRecentLogLimit(key) {
+  const st = getRecentLogPanelState(key);
+  st.limit = RECENT_LOGS_PAGE_SIZE;
+}
+
+function syncRecentLogBoxDOM(key) {
+  const box = document.querySelector(`[data-recent-log-box="${key}"]`);
+  if (!box) return true;
+  const st = getRecentLogPanelState(key);
+  box.classList.toggle('collapsed', !st.expanded);
+  const toggleText = box.querySelector('[data-recent-toggle-txt]');
+  if (toggleText) {
+    toggleText.textContent = st.expanded ? '접기 ▲' : '펼치기 ▼';
+  }
+  return st.expanded;
+}
+
+function buildLoadMoreFooterHtml(key, shownCount, totalCount) {
+  if (shownCount >= totalCount) return '';
+  const remain = totalCount - shownCount;
+  const step = Math.min(RECENT_LOGS_PAGE_SIZE, remain);
+  return `
+    <div class="recent-load-more-wrap">
+      <button type="button" class="btn-outline recent-load-more-btn" data-load-more-log="${key}">
+        더보기 (+${step}건) · 현재 ${shownCount} / ${totalCount}건
+      </button>
+    </div>
+  `;
+}
+
+function bindLoadMoreButton(container, key, rerenderFn) {
+  const btn = container && container.querySelector(`[data-load-more-log="${key}"]`);
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    const st = getRecentLogPanelState(key);
+    st.limit += RECENT_LOGS_PAGE_SIZE;
+    rerenderFn();
+  });
+}
+
+function bindRecentLogAccordions() {
+  const renderMap = {
+    exp: () => typeof renderExpRecentLogs === 'function' && renderExpRecentLogs(),
+    inc: () => typeof renderIncRecentLogs === 'function' && renderIncRecentLogs(),
+    sec: () => typeof renderSecRecentLogs === 'function' && renderSecRecentLogs(),
+    debt: () => typeof renderDebtRecentLogs === 'function' && renderDebtRecentLogs(),
+    asset: () => typeof renderAssetRecentLogs === 'function' && renderAssetRecentLogs()
+  };
+  document.querySelectorAll('[data-recent-log-box]').forEach(box => {
+    const key = box.dataset.recentLogBox;
+    const hdr = box.querySelector('[data-recent-log-head]');
+    if (!hdr || hdr.dataset.boundRecentToggle) return;
+    hdr.dataset.boundRecentToggle = '1';
+    syncRecentLogBoxDOM(key);
+    hdr.addEventListener('click', () => {
+      const st = getRecentLogPanelState(key);
+      st.expanded = !st.expanded;
+      syncRecentLogBoxDOM(key);
+      if (st.expanded && renderMap[key]) {
+        renderMap[key]();
+      }
+    });
+  });
+}

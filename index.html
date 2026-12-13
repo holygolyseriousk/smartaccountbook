@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.43" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.43" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.43" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.43" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.43" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.43" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.44" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.44" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.44" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.44" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.44" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.44" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.43</span>
+      <span class="version-text">v36.44</span>
     </div>
   </header>
 
@@ -194,12 +194,16 @@
           </form>
         </div>
 
-        <div class="sharp-box">
-          <div class="box-title" style="border-left-color: var(--col-expense);">
+        <div class="sharp-box recent-log-box" data-recent-log-box="exp">
+          <div class="box-title recent-log-head" data-recent-log-head style="border-left-color: var(--col-expense);" title="클릭하여 최근 목록 펼치기/접기">
             <span>최근 지출 입력 목록</span>
-            <span id="expFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+            <span class="recent-log-head-right">
+              <span id="expFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+              <span class="recent-log-toggle-pill" data-recent-toggle-txt>펼치기 ▼</span>
+            </span>
           </div>
 
+          <div class="recent-log-body">
           <div class="exp-filter-bar">
             <select id="expFilterCat" title="카테고리별 필터"></select>
             <select id="expFilterPay" title="지불수단별 필터"></select>
@@ -217,6 +221,7 @@
           </div>
 
           <div id="expRecentLogs"></div>
+          </div>
         </div>
       </div>
 
@@ -320,12 +325,16 @@
           </form>
         </div>
 
-        <div class="sharp-box">
-          <div class="box-title" style="border-left-color: var(--col-income);">
+        <div class="sharp-box recent-log-box" data-recent-log-box="inc">
+          <div class="box-title recent-log-head" data-recent-log-head style="border-left-color: var(--col-income);" title="클릭하여 최근 목록 펼치기/접기">
             <span>최근 수입 입력 목록</span>
-            <span id="incFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+            <span class="recent-log-head-right">
+              <span id="incFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+              <span class="recent-log-toggle-pill" data-recent-toggle-txt>펼치기 ▼</span>
+            </span>
           </div>
 
+          <div class="recent-log-body">
           <div class="exp-filter-bar">
             <select id="incFilterKind" title="수익구분 필터">
               <option value="ALL">전체 수익</option>
@@ -347,6 +356,7 @@
           </div>
 
           <div id="incRecentLogs"></div>
+          </div>
         </div>
         </div><!-- /#incGeneralModeWrap -->
 
@@ -662,12 +672,16 @@
           </form>
         </div>
 
-        <div class="sharp-box">
-          <div class="box-title" style="border-left-color: var(--col-asset);">
+        <div class="sharp-box recent-log-box" data-recent-log-box="sec">
+          <div class="box-title recent-log-head" data-recent-log-head style="border-left-color: var(--col-asset);" title="클릭하여 최근 목록 펼치기/접기">
             <span>최근 증권 입력 목록</span>
-            <span id="secFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;">목록 클릭 시 수정 · 우측 버튼으로 삭제</span>
+            <span class="recent-log-head-right">
+              <span id="secFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;">목록 클릭 시 수정 · 우측 버튼으로 삭제</span>
+              <span class="recent-log-toggle-pill" data-recent-toggle-txt>펼치기 ▼</span>
+            </span>
           </div>
 
+          <div class="recent-log-body">
           <div class="exp-filter-bar">
             <select id="secFilterType" title="거래종류별 필터">
               <option value="ALL">전체 종류</option>
@@ -688,6 +702,7 @@
           </div>
 
           <div id="secRecentLogs"></div>
+          </div>
         </div>
       </div>
 
@@ -871,12 +886,16 @@
           </form>
         </div>
 
-        <div class="sharp-box">
-          <div class="box-title" style="border-left-color: var(--col-debt);">
+        <div class="sharp-box recent-log-box" data-recent-log-box="debt">
+          <div class="box-title recent-log-head" data-recent-log-head style="border-left-color: var(--col-debt);" title="클릭하여 최근 목록 펼치기/접기">
             <span>최근 부채 입력 목록</span>
-            <span id="debtFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+            <span class="recent-log-head-right">
+              <span id="debtFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+              <span class="recent-log-toggle-pill" data-recent-toggle-txt>펼치기 ▼</span>
+            </span>
           </div>
 
+          <div class="recent-log-body">
           <div class="exp-filter-bar">
             <select id="debtFilterAction" title="구분별 필터">
               <option value="ALL">전체 구분</option>
@@ -896,6 +915,7 @@
           </div>
 
           <div id="debtRecentLogs"></div>
+          </div>
         </div>
       </div>
 
@@ -1077,12 +1097,16 @@
           </form>
         </div>
 
-        <div class="sharp-box">
-          <div class="box-title" style="border-left-color: var(--col-teal);">
+        <div class="sharp-box recent-log-box" data-recent-log-box="asset">
+          <div class="box-title recent-log-head" data-recent-log-head style="border-left-color: var(--col-teal);" title="클릭하여 최근 목록 펼치기/접기">
             <span>최근 자산 입력 목록</span>
-            <span id="assetFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+            <span class="recent-log-head-right">
+              <span id="assetFilterSummary" style="font-size:11.5px; color:var(--text-muted); font-weight:700;"></span>
+              <span class="recent-log-toggle-pill" data-recent-toggle-txt>펼치기 ▼</span>
+            </span>
           </div>
 
+          <div class="recent-log-body">
           <div class="exp-filter-bar">
             <select id="assetFilterAction" title="구분별 필터">
               <option value="ALL">전체 구분</option>
@@ -1095,6 +1119,7 @@
           </div>
 
           <div id="assetRecentLogs"></div>
+          </div>
         </div>
       </div>
 
@@ -1944,17 +1969,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.43"></script>
-  <script src="js/02-ledger-utils.js?v=36.43"></script>
-  <script src="js/03-dashboard.js?v=36.43"></script>
-  <script src="js/04-analysis.js?v=36.43"></script>
-  <script src="js/05-invest.js?v=36.43"></script>
-  <script src="js/06-input-expense.js?v=36.43"></script>
-  <script src="js/07-input-income-payroll.js?v=36.43"></script>
-  <script src="js/08-input-asset-debt.js?v=36.43"></script>
-  <script src="js/09-input-securities.js?v=36.43"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.43"></script>
-  <script src="js/11-settings-user-data.js?v=36.43"></script>
-  <script src="js/12-app-init.js?v=36.43"></script>
+  <script src="js/01-state.js?v=36.44"></script>
+  <script src="js/02-ledger-utils.js?v=36.44"></script>
+  <script src="js/03-dashboard.js?v=36.44"></script>
+  <script src="js/04-analysis.js?v=36.44"></script>
+  <script src="js/05-invest.js?v=36.44"></script>
+  <script src="js/06-input-expense.js?v=36.44"></script>
+  <script src="js/07-input-income-payroll.js?v=36.44"></script>
+  <script src="js/08-input-asset-debt.js?v=36.44"></script>
+  <script src="js/09-input-securities.js?v=36.44"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.44"></script>
+  <script src="js/11-settings-user-data.js?v=36.44"></script>
+  <script src="js/12-app-init.js?v=36.44"></script>
 </body>
 </html>

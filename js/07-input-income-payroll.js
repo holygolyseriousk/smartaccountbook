@@ -165,6 +165,12 @@ function syncIncFilterDropdowns() {
 function renderIncRecentLogs() {
   const el = document.getElementById('incRecentLogs');
   if (!el) return;
+  if (typeof syncRecentLogBoxDOM === 'function' && !syncRecentLogBoxDOM('inc')) {
+    const summaryEl = document.getElementById('incFilterSummary');
+    if (summaryEl) summaryEl.textContent = `총 ${(state.incomeTransactions || []).length}건`;
+    if (el.innerHTML) el.innerHTML = '';
+    return;
+  }
   syncIncFilterDropdowns();
 
   const fKind = (document.getElementById('incFilterKind') && document.getElementById('incFilterKind').value) || 'ALL';
@@ -218,7 +224,9 @@ function renderIncRecentLogs() {
     return;
   }
 
-  el.innerHTML = list.map(tx => {
+  const logSt = typeof getRecentLogPanelState === 'function' ? getRecentLogPanelState('inc') : { limit: 20 };
+  const visibleList = list.slice(0, logSt.limit);
+  el.innerHTML = visibleList.map(tx => {
     if (tx.isVirtual) {
       return `
         <div class="log-row-item virtual-row" data-jump-debt="${tx.sourceDebtId}" title="클릭 시 연결된 임대보증금 부채로 이동">
@@ -258,8 +266,9 @@ function renderIncRecentLogs() {
         </div>
       </div>
     `;
-  }).join('');
+  }).join('') + (typeof buildLoadMoreFooterHtml === 'function' ? buildLoadMoreFooterHtml('inc', visibleList.length, list.length) : '');
 
+  if (typeof bindLoadMoreButton === 'function') bindLoadMoreButton(el, 'inc', renderIncRecentLogs);
   el.querySelectorAll('[data-jump-debt]').forEach(row => {
     row.addEventListener('click', () => {
       const debtBtn = document.querySelector('.input-type-btn[data-input-type="debt"]');

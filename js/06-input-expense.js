@@ -931,6 +931,12 @@ function syncExpFilterDropdowns() {
 function renderExpRecentLogs() {
   const el = document.getElementById('expRecentLogs');
   if (!el) return;
+  if (typeof syncRecentLogBoxDOM === 'function' && !syncRecentLogBoxDOM('exp')) {
+    const summaryEl = document.getElementById('expFilterSummary');
+    if (summaryEl) summaryEl.textContent = `총 ${(state.expenseTransactions || []).length}건`;
+    if (el.innerHTML) el.innerHTML = '';
+    return;
+  }
   syncExpFilterDropdowns();
 
   const fCat = document.getElementById('expFilterCat').value || 'ALL';
@@ -971,7 +977,9 @@ function renderExpRecentLogs() {
     return;
   }
 
-  el.innerHTML = list.map(tx => {
+  const logSt = typeof getRecentLogPanelState === 'function' ? getRecentLogPanelState('exp') : { limit: 20 };
+  const visibleList = list.slice(0, logSt.limit);
+  el.innerHTML = visibleList.map(tx => {
     const instTag = tx.installment > 1 ? ` · ${tx.installment}개월${tx.interestFree ? '(무이자)' : ''}` : '';
     const benTag = tx.benefit > 0 ? ` · 혜택 +${fmtNum(tx.benefit)}원` : '';
     const discTag = tx.discountAmt > 0 ? ` · 할인 -${fmtNum(tx.discountAmt)}원` : '';
@@ -993,8 +1001,9 @@ function renderExpRecentLogs() {
         </div>
       </div>
     `;
-  }).join('');
+  }).join('') + (typeof buildLoadMoreFooterHtml === 'function' ? buildLoadMoreFooterHtml('exp', visibleList.length, list.length) : '');
 
+  if (typeof bindLoadMoreButton === 'function') bindLoadMoreButton(el, 'exp', renderExpRecentLogs);
   el.querySelectorAll('[data-quick-exp-cat]').forEach(badge => {
     badge.addEventListener('click', e => {
       e.stopPropagation();
@@ -1002,6 +1011,7 @@ function renderExpRecentLogs() {
       const catSel = document.getElementById('expFilterCat');
       if (!catSel) return;
       catSel.value = (catSel.value === catVal) ? 'ALL' : catVal;
+      if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('exp');
       renderExpRecentLogs();
     });
   });
@@ -1100,10 +1110,11 @@ document.getElementById('expTaxBtn').addEventListener('click', () => setExpTaxUI
 document.getElementById('expCancelEditBtn').addEventListener('click', resetExpEditMode);
 document.getElementById('expCancelEditTopBtn').addEventListener('click', resetExpEditMode);
 
-document.getElementById('expFilterCat').addEventListener('change', renderExpRecentLogs);
-document.getElementById('expFilterPay').addEventListener('change', renderExpRecentLogs);
+const rerenderExpFilter = () => { if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('exp'); renderExpRecentLogs(); };
+document.getElementById('expFilterCat').addEventListener('change', rerenderExpFilter);
+document.getElementById('expFilterPay').addEventListener('change', rerenderExpFilter);
 const expFilterUserEl = document.getElementById('expFilterUser');
-if (expFilterUserEl) expFilterUserEl.addEventListener('change', renderExpRecentLogs);
+if (expFilterUserEl) expFilterUserEl.addEventListener('change', rerenderExpFilter);
 document.getElementById('expFilterDateMode').addEventListener('change', e => {
   if (e.target.value === 'custom' && !expFilterCustomDate) {
     expFilterCustomDate = getTodayISO();

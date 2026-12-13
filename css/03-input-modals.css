@@ -615,3 +615,53 @@
 
   .toast { position: fixed; bottom: calc(var(--nav-h) + 14px); left: 50%; transform: translateX(-50%) translateY(20px); background: var(--text); color: var(--bg); padding: 8px 16px; font-size: 12.5px; font-weight: 700; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; z-index: 400; }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* v36.44 Recent Logs Lazy-Render Accordion & Load More */
+  .recent-log-box .recent-log-head {
+    cursor: pointer;
+    user-select: none;
+    margin-bottom: 10px;
+    transition: opacity 0.14s ease;
+  }
+  .recent-log-box .recent-log-head:hover {
+    opacity: 0.88;
+  }
+  .recent-log-box.collapsed .recent-log-head {
+    margin-bottom: 0;
+  }
+  .recent-log-box.collapsed .recent-log-body {
+    display: none;
+  }
+  .recent-log-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .recent-log-toggle-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 800;
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    color: var(--text-sub);
+    white-space: nowrap;
+  }
+  .recent-load-more-wrap {
+    display: flex;
+    justify-content: center;
+    margin-top: 10px;
+    padding-top: 4px;
+  }
+  .recent-load-more-btn {
+    width: 100%;
+    max-width: 320px;
+    padding: 8px 14px;
+    font-size: 12px;
+    font-weight: 800;
+    border-radius: 10px;
+  }

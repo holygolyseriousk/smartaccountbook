@@ -71,6 +71,7 @@ function renderAll() {
 ensureCategoryHierarchy(state);
 syncAccountRegistryToApp(state);
 bindCommaInputs();
+if (typeof bindRecentLogAccordions === 'function') bindRecentLogAccordions();
 setExpDateValue(getTodayISO());
 setIncDateValue(getTodayISO());
 setPayDateValue(getTodayISO());

@@ -690,6 +690,12 @@ function resolveSecTxProductName(tx) {
 function renderSecRecentLogs() {
   const el = document.getElementById('secRecentLogs');
   if (!el) return;
+  if (typeof syncRecentLogBoxDOM === 'function' && !syncRecentLogBoxDOM('sec')) {
+    const summaryEl = document.getElementById('secFilterSummary');
+    if (summaryEl) summaryEl.textContent = `총 ${(state.secTransactions || []).length}건`;
+    if (el.innerHTML) el.innerHTML = '';
+    return;
+  }
 
   const typeSel = document.getElementById('secFilterType');
   const instSel = document.getElementById('secFilterInst');
@@ -762,7 +768,9 @@ function renderSecRecentLogs() {
     return;
   }
 
-  el.innerHTML = txs.map(tx => {
+  const logSt = typeof getRecentLogPanelState === 'function' ? getRecentLogPanelState('sec') : { limit: 20 };
+  const visibleTxs = txs.slice(0, logSt.limit);
+  el.innerHTML = visibleTxs.map(tx => {
     const isTrade = tx.txType === 'buy' || tx.txType === 'sell';
     const titleStr = isTrade
       ? `${tx.itemName}${tx.ticker ? ` (${tx.ticker})` : ''}`
@@ -814,8 +822,9 @@ function renderSecRecentLogs() {
         </div>
       </div>
     `;
-  }).join('');
+  }).join('') + (typeof buildLoadMoreFooterHtml === 'function' ? buildLoadMoreFooterHtml('sec', visibleTxs.length, txs.length) : '');
 
+  if (typeof bindLoadMoreButton === 'function') bindLoadMoreButton(el, 'sec', renderSecRecentLogs);
   el.querySelectorAll('[data-edit-sectx]').forEach(row => {
     row.addEventListener('click', () => startEditSecTx(row.dataset.editSectx));
   });
