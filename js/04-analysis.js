@@ -402,31 +402,74 @@ function renderTaxProgressSubAnalysis() {
       })();
   const refAnnualSalary = Number(state.annualSalaryOverride) > 0 ? Number(state.annualSalaryOverride) : autoAnnualSalary;
 
-  // 2) Card / Cash Income Deduction (from expenseTransactions where includeTax !== false in y up to m)
-  let creditSpend = 0, checkCashSpend = 0, taxExcludedSpend = 0;
+  // 2) 2-Track Year-End Tax Classification (Track A: Card/Cash Income Deduction, Track B: Special Tax Credits)
+  let creditSpend = 0, debitSpend = 0, cashSpend = 0;
+  let cultureSpend = 0, transitSpend = 0, marketSpend = 0, taxExcludedSpend = 0;
+  let medicalSpend = 0, educationSpend = 0, donationSpend = 0, rentSpend = 0;
+
   (state.expenseTransactions || []).forEach(tx => {
     const tYM = (tx.date || '').slice(0, 7);
     if (!tYM.startsWith(yearPrefix) || tYM > curKey) return;
     if (!isUserSelected(tx.user || primaryUser)) return;
     const amt = Number(tx.netAmount) || 0;
-    if (tx.includeTax === false) { taxExcludedSpend += amt; return; }
-    if (tx.payType === '신용카드') creditSpend += amt;
-    else checkCashSpend += amt;
+    if (!(amt > 0)) return;
+
+    const cls = typeof classifyExpenseForYearEndTax === 'function'
+      ? classifyExpenseForYearEndTax(tx, refAnnualSalary)
+      : { cardBucket: tx.includeTax === false ? 'excluded' : (tx.payType === '신용카드' ? 'credit' : 'debit'), specialCredits: [] };
+
+    if (cls.cardBucket === 'credit') creditSpend += amt;
+    else if (cls.cardBucket === 'debit') debitSpend += amt;
+    else if (cls.cardBucket === 'cash') cashSpend += amt;
+    else if (cls.cardBucket === 'culture') cultureSpend += amt;
+    else if (cls.cardBucket === 'transit') transitSpend += amt;
+    else if (cls.cardBucket === 'market') marketSpend += amt;
+    else taxExcludedSpend += amt;
+
+    (cls.specialCredits || []).forEach(sk => {
+      if (sk === 'medical') medicalSpend += amt;
+      else if (sk === 'education') educationSpend += amt;
+      else if (sk === 'donation') donationSpend += amt;
+      else if (sk === 'rent') rentSpend += amt;
+    });
   });
-  const totalTaxSpend = creditSpend + checkCashSpend;
+
+  const checkCashSpend = debitSpend + cashSpend;
+  const totalTaxSpend = creditSpend + checkCashSpend + cultureSpend + transitSpend + marketSpend;
   const threshold25 = Math.round(refAnnualSalary * 0.25);
   const thresholdPct = threshold25 > 0 ? Math.min(100, (totalTaxSpend / threshold25) * 100) : 0;
 
-  // Credit card fills 25% threshold first, then check/cash gets 30% on excess
-  const creditInThresh = Math.min(creditSpend, threshold25);
-  const remThresh = Math.max(0, threshold25 - creditInThresh);
-  const checkInThresh = Math.min(checkCashSpend, remThresh);
-  const creditExcess = Math.max(0, creditSpend - creditInThresh);
-  const checkExcess = Math.max(0, checkCashSpend - checkInThresh);
+  // Legal 25% threshold consumption order (lowest rate first: credit 15% -> debit/cash 30% -> culture 30% -> transit 40% -> market 40%)
+  let remT = threshold25;
+  const consumeThresh = (v) => { const used = Math.min(v, remT); remT = Math.max(0, remT - used); return Math.max(0, v - used); };
+  const creditExcess  = consumeThresh(creditSpend);
+  const checkExcess   = consumeThresh(checkCashSpend);
+  const cultureExcess = consumeThresh(cultureSpend);
+  const transitExcess = consumeThresh(transitSpend);
+  const marketExcess  = consumeThresh(marketSpend);
+
   const rawCardDed = Math.round(creditExcess * 0.15 + checkExcess * 0.30);
   const cardDedLimit = refAnnualSalary <= 70000000 ? 3000000 : 2500000;
   const estCardDed = Math.min(rawCardDed, cardDedLimit);
   const cardDedPct = cardDedLimit > 0 ? Math.min(100, (estCardDed / cardDedLimit) * 100) : 0;
+
+  const rawAddDed = Math.round(cultureExcess * 0.30 + transitExcess * 0.40 + marketExcess * 0.40);
+  const addDedLimit = refAnnualSalary <= 70000000 ? 3000000 : 2000000;
+  const estAddDed = Math.min(rawAddDed, addDedLimit);
+  const addDedPct = addDedLimit > 0 ? Math.min(100, (estAddDed / addDedLimit) * 100) : 0;
+
+  // Track B: Special Tax Credits
+  const medThresh3 = Math.round(refAnnualSalary * 0.03);
+  const medPct = medThresh3 > 0 ? Math.min(100, (medicalSpend / medThresh3) * 100) : 0;
+  const medExcess = Math.max(0, medicalSpend - medThresh3);
+  const estMedCredit = Math.round(medExcess * 0.15);
+  const estEduCredit = Math.round(educationSpend * 0.15);
+  const estDonCredit = donationSpend > 10000000
+    ? Math.round(10000000 * 0.15 + (donationSpend - 10000000) * 0.30)
+    : Math.round(donationSpend * 0.15);
+  const rentRate = refAnnualSalary <= 55000000 ? 0.17 : (refAnnualSalary <= 80000000 ? 0.15 : 0);
+  const estRentCredit = Math.round(Math.min(rentSpend, 10000000) * rentRate);
+  const totalSpecialCredit = estMedCredit + estEduCredit + estDonCredit + estRentCredit;
 
   // 3) Pension Tax Credit (from ast_pen)
   const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
@@ -482,11 +525,14 @@ function renderTaxProgressSubAnalysis() {
       </div>
     </div>
 
-    <!-- 1. 소득공제 진행률 (신용/체크카드 등) -->
+    <!-- 1. 소득공제 진행률 (신용/체크/현금 + 대중교통/전통시장/문화 추가한도) -->
     <div class="tax-card">
       <div class="tax-card-head">
-        <span>■ 신용·체크카드 소득공제 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(지출 탭 '연말정산 포함' 내역 기준)</span></span>
-        <span class="cat-level-pill" style="color:var(--col-asset);">총급여 25% 문턱 ${fmtCompact(threshold25)}원</span>
+        <span>■ 신용·체크카드 소득공제 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(분류 매핑 + '연말정산 포함' 기준)</span></span>
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+          <button type="button" class="btn-mini accent" id="taxOpenMapSettingsBtn">연말정산 분류 설정</button>
+          <span class="cat-level-pill" style="color:var(--col-asset);">25% 문턱 ${fmtCompact(threshold25)}원</span>
+        </div>
       </div>
 
       <div class="tax-gauge-block">
@@ -498,23 +544,78 @@ function renderTaxProgressSubAnalysis() {
           <div class="tax-bar-fill" style="width:${thresholdPct.toFixed(1)}%; background:${thresholdPct >= 100 ? 'var(--col-income)' : 'var(--col-expense)'};"></div>
         </div>
         <div class="tax-gauge-sub">
-          <span>신용카드 ${fmtNum(creditSpend)}원 · 체크/계좌이체 ${fmtNum(checkCashSpend)}원${taxExcludedSpend > 0 ? ` (제외 ${fmtCompact(taxExcludedSpend)})` : ''}</span>
+          <span>신용 ${fmtCompact(creditSpend)} · 체크 ${fmtCompact(debitSpend)} · 현금 ${fmtCompact(cashSpend)} · 추가(${fmtCompact(transitSpend + marketSpend + cultureSpend)})${taxExcludedSpend > 0 ? ` · 제외 ${fmtCompact(taxExcludedSpend)}` : ''}</span>
           <span>${totalTaxSpend >= threshold25 ? `문턱 초과 +${fmtNum(totalTaxSpend - threshold25)}원 (공제 구간 진입)` : `문턱까지 ${fmtNum(threshold25 - totalTaxSpend)}원 남음`}</span>
         </div>
       </div>
 
       <div class="tax-gauge-block">
         <div class="tax-gauge-top">
-          <span>② 카드 소득공제 기본한도 채움률 (${refAnnualSalary <= 70000000 ? '300만원' : '250만원'} 한도)</span>
+          <span>② 기본한도 채움률 (${refAnnualSalary <= 70000000 ? '300만원' : '250만원'} 한도)</span>
           <span style="color:var(--col-asset);">${cardDedPct.toFixed(1)}% (${fmtNum(estCardDed)} / ${fmtNum(cardDedLimit)}원)</span>
         </div>
         <div class="tax-bar-track">
           <div class="tax-bar-fill" style="width:${cardDedPct.toFixed(1)}%; background:var(--col-asset);"></div>
         </div>
         <div class="tax-gauge-sub">
-          <span>초과분 공제: 신용(15%) ${fmtNum(Math.round(creditExcess * 0.15))}원 + 체크/현금(30%) ${fmtNum(Math.round(checkExcess * 0.30))}원</span>
-          <span>잔여 공제한도 ${fmtNum(Math.max(0, cardDedLimit - estCardDed))}원</span>
+          <span>초과분 공제: 신용(15%) ${fmtNum(Math.round(creditExcess * 0.15))}원 + 직불·현금(30%) ${fmtNum(Math.round(checkExcess * 0.30))}원</span>
+          <span>잔여 기본한도 ${fmtNum(Math.max(0, cardDedLimit - estCardDed))}원</span>
         </div>
+      </div>
+
+      <div class="tax-gauge-block">
+        <div class="tax-gauge-top">
+          <span>③ 추가한도 통합 채움률 (대중교통·전통시장·도서공연 · ${refAnnualSalary <= 70000000 ? '300만원' : '200만원'} 한도)</span>
+          <span style="color:#d97706;">${addDedPct.toFixed(1)}% (${fmtNum(estAddDed)} / ${fmtNum(addDedLimit)}원)</span>
+        </div>
+        <div class="tax-bar-track">
+          <div class="tax-bar-fill" style="width:${addDedPct.toFixed(1)}%; background:#d97706;"></div>
+        </div>
+        <div class="tax-gauge-sub">
+          <span>대중교통(40%) ${fmtCompact(transitSpend)} · 전통시장(40%) ${fmtCompact(marketSpend)} · 도서공연(30%) ${fmtCompact(cultureSpend)}${refAnnualSalary > 70000000 ? ' (7천만 초과 문화비 일반분)' : ''}</span>
+          <span>잔여 추가한도 ${fmtNum(Math.max(0, addDedLimit - estAddDed))}원</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 1-B. 특별 세액공제 진행률 (의료비·교육비·기부금·월세) -->
+    <div class="tax-card">
+      <div class="tax-card-head">
+        <span>■ 특별 세액공제 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(지출 분류 매핑 기준 · 의료비는 카드공제 중복)</span></span>
+        <span class="cat-level-pill" style="color:var(--col-expense);">예상 세액공제 +${fmtNum(totalSpecialCredit)}원</span>
+      </div>
+
+      <div class="tax-gauge-block">
+        <div class="tax-gauge-top">
+          <span>① 의료비 세액공제 (총급여 3% 문턱 ${fmtCompact(medThresh3)}원 초과분 × 15% · 카드 중복)</span>
+          <span style="color:${medicalSpend > medThresh3 ? 'var(--col-income)' : 'var(--col-expense)'};">${medPct.toFixed(1)}% (${fmtNum(medicalSpend)} / ${fmtNum(medThresh3)}원)</span>
+        </div>
+        <div class="tax-bar-track">
+          <div class="tax-bar-fill" style="width:${medPct.toFixed(1)}%; background:${medicalSpend > medThresh3 ? 'var(--col-income)' : '#e11d48'};"></div>
+        </div>
+        <div class="tax-gauge-sub">
+          <span>${medicalSpend > medThresh3 ? `문턱 초과 +${fmtNum(medExcess)}원 → 예상 세액공제 +${fmtNum(estMedCredit)}원` : `문턱까지 ${fmtNum(Math.max(0, medThresh3 - medicalSpend))}원 남음`}</span>
+          <span>카드·현금 소득공제에도 중복 합산됨</span>
+        </div>
+      </div>
+
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
+        <table class="detail-table" style="min-width:420px;">
+          <thead>
+            <tr>
+              <th>세액공제 항목</th>
+              <th>카드소득공제 중복</th>
+              <th>${y}년 지출 누적</th>
+              <th>예상 세액공제</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td class="td-main">의료비 (15%)</td><td><span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">중복 가능</span></td><td>${fmtNum(medicalSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estMedCredit)}원</td></tr>
+            <tr><td class="td-main">교육비 (15%)</td><td><span class="cat-mgr-count">선택(미취학·교복)</span></td><td>${fmtNum(educationSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estEduCredit)}원</td></tr>
+            <tr><td class="td-main">기부금 (15~30%)</td><td><span class="cat-mgr-count">카드 제외</span></td><td>${fmtNum(donationSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estDonCredit)}원</td></tr>
+            <tr><td class="td-main">월세 (${rentRate > 0 ? `${Math.round(rentRate * 100)}%` : '대상외'})</td><td><span class="cat-mgr-count">카드 제외</span></td><td>${fmtNum(rentSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estRentCredit)}원</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
@@ -619,6 +720,12 @@ function renderTaxProgressSubAnalysis() {
       saveState();
       renderTaxProgressSubAnalysis();
       showToast('기준 연간 총급여를 자동 추정 모드로 전환했습니다.');
+    });
+  }
+  const openTaxMapBtn = document.getElementById('taxOpenMapSettingsBtn');
+  if (openTaxMapBtn) {
+    openTaxMapBtn.addEventListener('click', () => {
+      if (typeof openTaxMappingModal === 'function') openTaxMappingModal();
     });
   }
   const jumpBtn2 = document.getElementById('taxJumpPayrollBtn');

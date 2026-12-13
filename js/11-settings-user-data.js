@@ -509,6 +509,7 @@ document.getElementById('testApiCfgBtn').addEventListener('click', async () => {
   ['closeRentSettingsModal', 'rentRateSettingsModal'],
   ['closeUserSettingsModal', 'userSettingsModal'],
   ['closeDataSettingsModal', 'dataSettingsModal'],
+  ['closeTaxMappingModal', 'taxMappingModal'],
   ['closeApiSettingsModal', 'apiSettingsModal']
 ].forEach(([btnId, modalId]) => {
   document.getElementById(btnId).addEventListener('click', () => closeSettingsModal(modalId));
@@ -553,6 +554,12 @@ function renderSettings() {
 
   const rentBadge = document.getElementById('tileRentSummary');
   if (rentBadge) rentBadge.textContent = `연 ${Number(state.rentConversionRate ?? 0)}%`;
+
+  ensureTaxCategoryRules(state);
+  const taxRuleCount = ['medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded']
+    .reduce((s, k) => s + ((state.taxCategoryRules[k] || []).length), 0);
+  const taxMapBadge = document.getElementById('tileTaxMapSummary');
+  if (taxMapBadge) taxMapBadge.textContent = taxRuleCount > 0 ? `매핑 ${taxRuleCount}개` : '미설정';
 
   refreshApiStatusBadges();
 }
@@ -901,6 +908,8 @@ function buildSettingsBackupPayload(selectedSet = null) {
   const settingsObj = {};
   if (incSet.has('categories')) {
     settingsObj.categories = cleanCategories;
+    ensureTaxCategoryRules(state);
+    settingsObj.taxCategoryRules = JSON.parse(JSON.stringify(state.taxCategoryRules));
   }
   if (incSet.has('accounts')) {
     settingsObj.rentConversionRate = Number(state.rentConversionRate ?? 0);
@@ -943,6 +952,10 @@ function applySettingsBackupPayload(parsed) {
     }));
   }
 
+  if (cfg.taxCategoryRules && typeof cfg.taxCategoryRules === 'object') {
+    state.taxCategoryRules = JSON.parse(JSON.stringify(cfg.taxCategoryRules));
+    ensureTaxCategoryRules(state);
+  }
   // 1. Categories: restore structure while preserving existing history for matched id/name
   if (cfg.categories && typeof cfg.categories === 'object') {
     ['income', 'expense', 'asset', 'debt'].forEach(sec => {
@@ -1505,3 +1518,185 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
   updateTxExportSummary();
   showToast(`데이터 ${addedTotal}건이 복구(${modeLabel})되었습니다.`);
 });
+
+
+/* ================= 5-E. YEAR-END TAX CATEGORY MAPPING MODAL (v36.47) ================= */
+function populateTaxMapCat1Dropdown() {
+  ensureCategoryHierarchy(state);
+  const c1Sel = document.getElementById('taxMapCat1Select');
+  if (!c1Sel) return;
+  const expCats = (state.categories && state.categories.expense) || [];
+  const prev = c1Sel.value;
+  c1Sel.innerHTML = expCats.map(c => `<option value="${c.name}">${c.name}</option>`).join('');
+  if (prev && expCats.some(c => c.name === prev)) c1Sel.value = prev;
+  populateTaxMapCat2Dropdown();
+}
+
+function populateTaxMapCat2Dropdown() {
+  const c1Sel = document.getElementById('taxMapCat1Select');
+  const c2Sel = document.getElementById('taxMapCat2Select');
+  if (!c1Sel || !c2Sel) return;
+  const c1Obj = ((state.categories && state.categories.expense) || []).find(c => c.name === c1Sel.value);
+  const subs = (c1Obj && c1Obj.subcategories) || [];
+  c2Sel.innerHTML = `<option value="__ALL__">중분류 전체 (대분류 일괄)</option>`
+    + subs.map(m => `<option value="${m.name}">${m.name}</option>`).join('');
+  populateTaxMapCat3Dropdown();
+}
+
+function populateTaxMapCat3Dropdown() {
+  const c1Sel = document.getElementById('taxMapCat1Select');
+  const c2Sel = document.getElementById('taxMapCat2Select');
+  const c3Sel = document.getElementById('taxMapCat3Select');
+  if (!c1Sel || !c2Sel || !c3Sel) return;
+  if (c2Sel.value === '__ALL__') {
+    c3Sel.innerHTML = `<option value="__ALL__">소분류 전체</option>`;
+    c3Sel.disabled = true;
+    return;
+  }
+  c3Sel.disabled = false;
+  const c1Obj = ((state.categories && state.categories.expense) || []).find(c => c.name === c1Sel.value);
+  const mObj = ((c1Obj && c1Obj.subcategories) || []).find(m => m.name === c2Sel.value);
+  const items = (mObj && mObj.items) || [];
+  c3Sel.innerHTML = `<option value="__ALL__">소분류 전체 (중분류 일괄)</option>`
+    + items.map(s => `<option value="${s.name}">${s.name}</option>`).join('');
+}
+
+function renderTaxMappingModal() {
+  ensureTaxCategoryRules(state);
+  const bucketSel = document.getElementById('taxMapBucketSelect');
+  if (bucketSel && !bucketSel.options.length && typeof TAX_RULE_BUCKETS !== 'undefined') {
+    bucketSel.innerHTML = TAX_RULE_BUCKETS.map(b => `<option value="${b.key}">${b.label} (${b.short})</option>`).join('');
+  }
+  populateTaxMapCat1Dropdown();
+
+  const kwInp = document.getElementById('taxMarketKeywordsInput');
+  if (kwInp) {
+    kwInp.value = (state.taxCategoryRules.marketKeywords || []).join(', ');
+  }
+
+  const listEl = document.getElementById('taxMapBucketsContainer');
+  if (!listEl || typeof TAX_RULE_BUCKETS === 'undefined') return;
+
+  listEl.innerHTML = TAX_RULE_BUCKETS.map(b => {
+    const arr = state.taxCategoryRules[b.key] || [];
+    const chipsHtml = arr.length
+      ? arr.map((rp, idx) => `
+          <span class="tax-map-chip">
+            <span>${rp}</span>
+            <button type="button" class="tax-map-chip-del" data-tax-del-bucket="${b.key}" data-tax-del-idx="${idx}" title="삭제">&times;</button>
+          </span>
+        `).join('')
+      : `<span style="font-size:11px; color:var(--text-muted);">등록된 지출 분류 없음</span>`;
+    return `
+      <div class="tax-map-bucket-card" style="--bucket-col:${b.color};">
+        <div class="tax-map-bucket-head">
+          <span class="tax-map-bucket-title">${b.label} <span class="exp-tax-badge-mini" style="background:${b.color};">${b.short}</span></span>
+          <span class="cat-mgr-count">${arr.length}개</span>
+        </div>
+        <div class="tax-map-bucket-desc">${b.desc}</div>
+        <div class="tax-map-chips">${chipsHtml}</div>
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('[data-tax-del-bucket]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const bk = btn.dataset.taxDelBucket;
+      const idx = Number(btn.dataset.taxDelIdx);
+      if (!Array.isArray(state.taxCategoryRules[bk])) return;
+      state.taxCategoryRules[bk].splice(idx, 1);
+      saveState();
+      renderTaxMappingModal();
+      renderAll();
+    });
+  });
+}
+
+function openTaxMappingModal() {
+  renderTaxMappingModal();
+  openSettingsModal('taxMappingModal');
+}
+
+const openTaxMapSettingsBtnEl = document.getElementById('openTaxMapSettingsBtn');
+if (openTaxMapSettingsBtnEl) {
+  openTaxMapSettingsBtnEl.addEventListener('click', openTaxMappingModal);
+}
+
+const taxMapCat1SelEl = document.getElementById('taxMapCat1Select');
+if (taxMapCat1SelEl) taxMapCat1SelEl.addEventListener('change', populateTaxMapCat2Dropdown);
+const taxMapCat2SelEl = document.getElementById('taxMapCat2Select');
+if (taxMapCat2SelEl) taxMapCat2SelEl.addEventListener('change', populateTaxMapCat3Dropdown);
+
+const addTaxMapRuleBtnEl = document.getElementById('addTaxMapRuleBtn');
+if (addTaxMapRuleBtnEl) {
+  addTaxMapRuleBtnEl.addEventListener('click', () => {
+    ensureTaxCategoryRules(state);
+    const bk = (document.getElementById('taxMapBucketSelect') && document.getElementById('taxMapBucketSelect').value) || 'medical';
+    const c1 = (document.getElementById('taxMapCat1Select') && document.getElementById('taxMapCat1Select').value) || '';
+    const c2 = (document.getElementById('taxMapCat2Select') && document.getElementById('taxMapCat2Select').value) || '__ALL__';
+    const c3 = (document.getElementById('taxMapCat3Select') && document.getElementById('taxMapCat3Select').value) || '__ALL__';
+    if (!c1) { showToast('먼저 지출 대분류를 선택하세요.'); return; }
+    const path = c2 === '__ALL__' ? c1 : (c3 === '__ALL__' ? `${c1} › ${c2}` : `${c1} › ${c2} › ${c3}`);
+    const arr = state.taxCategoryRules[bk] || [];
+    if (arr.includes(path)) {
+      showToast('이미 해당 항목에 등록된 분류입니다.');
+      return;
+    }
+    arr.push(path);
+    state.taxCategoryRules[bk] = arr;
+    saveState();
+    renderTaxMappingModal();
+    renderAll();
+    showToast(`'${path}' 분류가 추가되었습니다.`);
+  });
+}
+
+const autoSuggestTaxMapBtnEl = document.getElementById('autoSuggestTaxMapBtn');
+if (autoSuggestTaxMapBtnEl) {
+  autoSuggestTaxMapBtnEl.addEventListener('click', () => {
+    if (typeof getSuggestedTaxRulesFromExpenseCategories !== 'function') return;
+    ensureTaxCategoryRules(state);
+    const sug = getSuggestedTaxRulesFromExpenseCategories();
+    let added = 0;
+    Object.keys(sug).forEach(k => {
+      const arr = state.taxCategoryRules[k] || [];
+      sug[k].forEach(p => {
+        if (!arr.includes(p)) { arr.push(p); added++; }
+      });
+      state.taxCategoryRules[k] = arr;
+    });
+    saveState();
+    renderTaxMappingModal();
+    renderAll();
+    showToast(added > 0 ? `현재 지출 분류에서 추천 규칙 ${added}건을 자동 매핑했습니다.` : '새로 추가할 추천 분류가 없습니다. 직접 선택해 추가하세요.');
+  });
+}
+
+const clearAllTaxMapBtnEl = document.getElementById('clearAllTaxMapBtn');
+if (clearAllTaxMapBtnEl) {
+  clearAllTaxMapBtnEl.addEventListener('click', () => {
+    if (!confirm('등록된 모든 연말정산 분류 매핑을 비우시겠습니까? (전통시장 키워드는 유지)')) return;
+    ensureTaxCategoryRules(state);
+    ['medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded'].forEach(k => {
+      state.taxCategoryRules[k] = [];
+    });
+    saveState();
+    renderTaxMappingModal();
+    renderAll();
+    showToast('연말정산 분류 매핑이 초기화되었습니다.');
+  });
+}
+
+const saveTaxMarketKwBtnEl = document.getElementById('saveTaxMarketKwBtn');
+if (saveTaxMarketKwBtnEl) {
+  saveTaxMarketKwBtnEl.addEventListener('click', () => {
+    ensureTaxCategoryRules(state);
+    const raw = (document.getElementById('taxMarketKeywordsInput') && document.getElementById('taxMarketKeywordsInput').value) || '';
+    const kws = [...new Set(raw.split(/[,，\n]/).map(s => s.trim()).filter(Boolean))];
+    state.taxCategoryRules.marketKeywords = kws;
+    saveState();
+    renderTaxMappingModal();
+    renderAll();
+    showToast(`전통시장 자동인식 키워드 ${kws.length}개가 저장되었습니다.`);
+  });
+}

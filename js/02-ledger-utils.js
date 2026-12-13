@@ -2459,3 +2459,154 @@ function bindRecentLogAccordions() {
     });
   });
 }
+
+
+/* ================= YEAR-END TAX 2-TRACK CLASSIFICATION ENGINE (v36.47) ================= */
+const TAX_RULE_BUCKETS = [
+  { key: 'medical',   label: '의료비 세액공제',    short: '의료비(15%)',    color: '#e11d48', track: 'B', desc: '총급여 3% 초과분 15% 세액공제 · 카드/현금 소득공제와 중복 적용' },
+  { key: 'transit',   label: '대중교통 추가공제',  short: '대중교통(40%)',  color: '#0284c7', track: 'A', desc: '버스·지하철·기차 등 40% 추가한도 적용 (택시·주유 제외)' },
+  { key: 'culture',   label: '도서·공연·문화비',   short: '문화비(30%)',    color: '#7c3aed', track: 'A', desc: '총급여 7천만원 이하 시 30% 추가한도 (초과 시 일반 카드분)' },
+  { key: 'market',    label: '전통시장 추가공제',  short: '전통시장(40%)',  color: '#d97706', track: 'A', desc: '분류 매핑 + 입력폼 [전통시장] 토글 + 메모 키워드 자동인식' },
+  { key: 'education', label: '교육비 세액공제',    short: '교육비(15%)',    color: '#0d9488', track: 'B', desc: '교육비 15% 세액공제 (미취학 학원비 등은 연말정산 포함 시 카드 중복)' },
+  { key: 'donation',  label: '기부금 세액공제',    short: '기부금(15~30%)', color: '#16a34a', track: 'B', desc: '기부금 세액공제 · 카드/현금 소득공제에서 자동 제외' },
+  { key: 'rent',      label: '월세 세액공제',      short: '월세(15~17%)',   color: '#2563eb', track: 'B', desc: '월세 세액공제 (총급여 8천만 이하) · 현금영수증 소득공제 자동 제외' },
+  { key: 'excluded',  label: '소득공제 제외',      short: '공제제외',       color: '#64748b', track: 'X', desc: '보험료·세금·공과금·상품권·관리비 등 카드 소득공제 제외 항목' }
+];
+
+function matchTaxRulePath(rulePath, cat1, cat2, cat3) {
+  const parts = String(rulePath || '').split(' › ').map(s => s.trim()).filter(Boolean);
+  if (!parts.length) return false;
+  if (parts.length === 1) return parts[0] === String(cat1 || '').trim();
+  if (parts.length === 2) return parts[0] === String(cat1 || '').trim() && parts[1] === String(cat2 || '').trim();
+  return parts[0] === String(cat1 || '').trim() && parts[1] === String(cat2 || '').trim() && parts[2] === String(cat3 || '').trim();
+}
+
+function getMatchedTaxBucketsForCategory(cat1, cat2, cat3) {
+  ensureTaxCategoryRules(state);
+  const rules = state.taxCategoryRules;
+  const matched = new Set();
+  TAX_RULE_BUCKETS.forEach(b => {
+    const arr = rules[b.key] || [];
+    if (arr.some(rp => matchTaxRulePath(rp, cat1, cat2, cat3))) {
+      matched.add(b.key);
+    }
+  });
+  return matched;
+}
+
+function isTradMarketByKeywordOrPay(memo, payProd, payInst) {
+  ensureTaxCategoryRules(state);
+  const kws = (state.taxCategoryRules.marketKeywords || []).map(k => String(k || '').trim()).filter(Boolean);
+  const hay = `${memo || ''} ${payProd || ''} ${payInst || ''}`.toLowerCase();
+  if (!hay.trim()) return false;
+  if (hay.includes('온누리')) return true;
+  return kws.some(kw => hay.includes(kw.toLowerCase()));
+}
+
+function classifyExpenseForYearEndTax(tx, refAnnualSalary = 60000000) {
+  ensureTaxCategoryRules(state);
+  const matched = getMatchedTaxBucketsForCategory(tx.cat1, tx.cat2, tx.cat3);
+  const specialCredits = [];
+  ['medical', 'education', 'donation', 'rent'].forEach(k => {
+    if (matched.has(k)) specialCredits.push(k);
+  });
+
+  const marketByKw = isTradMarketByKeywordOrPay(tx.memo, tx.payProd, tx.payInst);
+  const isMarket = !!tx.isTradMarket || matched.has('market') || marketByKw;
+  const isCultureEligible = Number(refAnnualSalary || 0) <= 70000000;
+
+  let cardBucket = 'excluded';
+  let cardLabel = '공제제외';
+  let cardColor = '#64748b';
+
+  if (tx.includeTax === false) {
+    cardBucket = 'excluded';
+    cardLabel = '연말정산 제외';
+  } else if (matched.has('excluded') || matched.has('donation') || matched.has('rent')) {
+    cardBucket = 'excluded';
+    cardLabel = matched.has('donation') ? '카드제외(기부)' : (matched.has('rent') ? '카드제외(월세)' : '소득공제 제외');
+  } else if (isMarket) {
+    cardBucket = 'market';
+    cardLabel = '전통시장(40%)';
+    cardColor = '#d97706';
+  } else if (matched.has('transit')) {
+    cardBucket = 'transit';
+    cardLabel = '대중교통(40%)';
+    cardColor = '#0284c7';
+  } else if (matched.has('culture') && isCultureEligible) {
+    cardBucket = 'culture';
+    cardLabel = '문화비(30%)';
+    cardColor = '#7c3aed';
+  } else {
+    const pt = String(tx.payType || '');
+    if (pt === '신용카드') {
+      cardBucket = 'credit';
+      cardLabel = '신용카드(15%)';
+      cardColor = '#2563eb';
+    } else if (pt === '체크카드') {
+      cardBucket = 'debit';
+      cardLabel = '직불/체크(30%)';
+      cardColor = '#0d9488';
+    } else {
+      cardBucket = 'cash';
+      cardLabel = '현금영수증(30%)';
+      cardColor = '#16a34a';
+    }
+  }
+
+  const badges = [{ text: cardLabel, color: cardColor }];
+  specialCredits.forEach(sk => {
+    const meta = TAX_RULE_BUCKETS.find(b => b.key === sk);
+    if (meta) badges.push({ text: meta.short, color: meta.color });
+  });
+
+  return {
+    cardBucket,
+    cardLabel,
+    specialCredits,
+    isMarketAuto: !tx.isTradMarket && (matched.has('market') || marketByKw),
+    badges
+  };
+}
+
+function getSuggestedTaxRulesFromExpenseCategories() {
+  ensureCategoryHierarchy(state);
+  const sug = { medical: [], transit: [], culture: [], market: [], education: [], donation: [], rent: [], excluded: [] };
+  const addUniq = (k, p) => { if (!sug[k].includes(p)) sug[k].push(p); };
+
+  const expCats = (state.categories && state.categories.expense) || [];
+  expCats.forEach(l1 => {
+    const n1 = String(l1.name || '').trim();
+    const subs = l1.subcategories || [];
+    if (!subs.length) {
+      if (/의료|병원|건강/.test(n1)) addUniq('medical', n1);
+      else if (/기부|후원/.test(n1)) addUniq('donation', n1);
+      else if (/보험|세금/.test(n1)) addUniq('excluded', n1);
+      return;
+    }
+    subs.forEach(l2 => {
+      const n2 = String(l2.name || '').trim();
+      const items = l2.items || [];
+      const p2 = `${n1} › ${n2}`;
+      if (/병원|약국|의료|치과|한의원/.test(n2)) { addUniq('medical', p2); return; }
+      if (/대중교통/.test(n2)) { addUniq('transit', p2); return; }
+      if (/보험|세금|공과금/.test(n2)) { addUniq('excluded', p2); return; }
+      if (/기부|후원/.test(n2)) { addUniq('donation', p2); return; }
+      if (/교육|학원|등록금/.test(n2)) { addUniq('education', p2); return; }
+
+      items.forEach(l3 => {
+        const n3 = String(l3.name || '').trim();
+        const p3 = `${n1} › ${n2} › ${n3}`;
+        if (/병원|약국|치과|한의원|안경|렌즈|의료|진료/.test(n3)) addUniq('medical', p3);
+        else if (/버스|지하철|전철|기차|KTX|SRT|철도|대중교통/.test(n3)) addUniq('transit', p3);
+        else if (/도서|서적|책|연극|공연|뮤지컬|전시|박물관|미술관|영화/.test(n3)) addUniq('culture', p3);
+        else if (/전통시장|재래시장|온누리/.test(n3)) addUniq('market', p3);
+        else if (/학원|등록금|수업료|교복|교육/.test(n3)) addUniq('education', p3);
+        else if (/기부|후원|헌금/.test(n3)) addUniq('donation', p3);
+        else if (/월세/.test(n3)) addUniq('rent', p3);
+        else if (/보험|세금|재산세|자동차세|공과금|관리비|전기|수도|가스|통신|상품권/.test(n3)) addUniq('excluded', p3);
+      });
+    });
+  });
+  return sug;
+}

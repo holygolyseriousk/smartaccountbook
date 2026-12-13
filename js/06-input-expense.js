@@ -509,9 +509,19 @@ function syncExpPerfAutoFromCard(forceResetOverride = false) {
   }
 }
 
+let expTradMarket = false;
+
 function setExpTaxUI(isOn) {
   expIncludeTax = !!isOn;
   setColorToggleBtn(document.getElementById('expTaxBtn'), expIncludeTax);
+  updateExpBenefitAndPreview();
+}
+
+function setExpTradMarketUI(isOn) {
+  expTradMarket = !!isOn;
+  const btn = document.getElementById('expTradMarketBtn');
+  if (btn) setColorToggleBtn(btn, expTradMarket);
+  updateExpBenefitAndPreview();
 }
 
 function updateExpInstallmentLock() {
@@ -677,9 +687,26 @@ function updateExpBenefitAndPreview() {
 
   const mutedBen = tierStatus.missed || isDailyCountExceeded || (expBenefitAuto && benAmt === 0 && (isSvcMonthCapped || isCardTotalCapped));
 
+  let taxBadgeHtml = '';
+  if (typeof classifyExpenseForYearEndTax === 'function') {
+    const refSal = Number(state.annualSalaryOverride) > 0 ? Number(state.annualSalaryOverride) : 60000000;
+    const taxRes = classifyExpenseForYearEndTax({
+      cat1: document.getElementById('expCat1').value,
+      cat2: document.getElementById('expCat2').value,
+      cat3: document.getElementById('expCat3').value,
+      payType: document.getElementById('expPayType').value,
+      payInst: document.getElementById('expPayInst').value,
+      payProd: document.getElementById('expPayProd').value,
+      includeTax: expIncludeTax,
+    isTradMarket: expTradMarket,
+      isTradMarket: expTradMarket,
+      memo: (document.getElementById('expMemoInput') && document.getElementById('expMemoInput').value) || ''
+    }, refSal);
+    taxBadgeHtml = ' · 연말정산:' + taxRes.badges.map(b => `<span class="exp-tax-badge-mini" style="background:${b.color};">${b.text}</span>`).join('');
+  }
   document.getElementById('expPreviewBox').innerHTML = `
     <span>실결제금액: <strong style="color:var(--col-expense);">${fmtNum(netAmt)}원</strong>${discAmt > 0 ? ` (할인 -${fmtNum(discAmt)}원)` : ''}${monthlyPart}</span>
-    <span>${bTypeLabel} 혜택: <strong style="color:${mutedBen ? 'var(--text-muted)' : (bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)')};">+${fmtNum(benAmt)}원</strong> ${previewNotes.join(' ')} · ${perfTxt}</span>
+    <span>${bTypeLabel} 혜택: <strong style="color:${mutedBen ? 'var(--text-muted)' : (bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)')};">+${fmtNum(benAmt)}원</strong> ${previewNotes.join(' ')} · ${perfTxt}${taxBadgeHtml}</span>
   `;
 }
 
@@ -841,7 +868,10 @@ function resetExpEditMode() {
   setExpDiscountUI(false);
   expPerfManualOverride = false;
   syncExpPerfAutoFromCard(true);
-  setExpTaxUI(true);
+  expIncludeTax = true;
+  setColorToggleBtn(document.getElementById('expTaxBtn'), true);
+  expTradMarket = false;
+  if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), false);
   document.getElementById('expMemoInput').value = '';
   setExpBenefitMode(true);
   updateExpInstallmentLock();
@@ -874,7 +904,10 @@ function startEditExpTx(txId) {
   const editExclMatch = findCardPerfExclusionMatch(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3);
   expPerfManualOverride = (tx.includePerf !== false) === Boolean(editExclMatch);
   setExpPerfUI(tx.includePerf !== false, editExclMatch, expPerfManualOverride);
-  setExpTaxUI(tx.includeTax !== false);
+  expIncludeTax = tx.includeTax !== false;
+  setColorToggleBtn(document.getElementById('expTaxBtn'), expIncludeTax);
+  expTradMarket = !!tx.isTradMarket;
+  if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), expTradMarket);
   document.getElementById('expMemoInput').value = tx.memo || '';
 
   updateExpBenefitAndPreview();
@@ -983,6 +1016,7 @@ function renderExpRecentLogs() {
     const instTag = tx.installment > 1 ? ` · ${tx.installment}개월${tx.interestFree ? '(무이자)' : ''}` : '';
     const benTag = tx.benefit > 0 ? ` · 혜택 +${fmtNum(tx.benefit)}원` : '';
     const discTag = tx.discountAmt > 0 ? ` · 할인 -${fmtNum(tx.discountAmt)}원` : '';
+    const marketTag = tx.isTradMarket ? ' · 전통시장(40%)' : '';
     return `
       <div class="log-row-item ${editingExpTxId === tx.id ? 'editing-row' : ''}" data-edit-exptx="${tx.id}">
         <div class="log-left">
@@ -992,7 +1026,7 @@ function renderExpRecentLogs() {
             <strong>${tx.cat2} › ${tx.cat3}</strong>
             <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>
           </div>
-          <div class="log-sub-line">${tx.payInst} · ${tx.payProd}${instTag}${discTag}${benTag}${tx.memo ? ` | ${tx.memo}` : ''}</div>
+          <div class="log-sub-line">${tx.payInst} · ${tx.payProd}${instTag}${discTag}${benTag}${marketTag}${tx.memo ? ` | ${tx.memo}` : ''}</div>
         </div>
         <div class="log-right">
           <div class="log-amount" style="color:var(--col-expense);">-${fmtNum(tx.netAmount)}원</div>
@@ -1041,7 +1075,10 @@ function renderExpRecentLogs() {
       const copyExclMatch = findCardPerfExclusionMatch(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3);
       expPerfManualOverride = (tx.includePerf !== false) === Boolean(copyExclMatch);
       setExpPerfUI(tx.includePerf !== false, copyExclMatch, expPerfManualOverride);
-      setExpTaxUI(tx.includeTax !== false);
+      expIncludeTax = tx.includeTax !== false;
+      setColorToggleBtn(document.getElementById('expTaxBtn'), expIncludeTax);
+      expTradMarket = !!tx.isTradMarket;
+      if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), expTradMarket);
       document.getElementById('expMemoInput').value = tx.memo || '';
       updateExpBenefitAndPreview();
       renderExpRecentLogs();
@@ -1107,6 +1144,10 @@ document.getElementById('expPerfBtn').addEventListener('click', () => {
   setExpPerfUI(!expIncludePerf, matchedExcl, true);
 });
 document.getElementById('expTaxBtn').addEventListener('click', () => setExpTaxUI(!expIncludeTax));
+const expTradMarketBtnEl = document.getElementById('expTradMarketBtn');
+if (expTradMarketBtnEl) expTradMarketBtnEl.addEventListener('click', () => setExpTradMarketUI(!expTradMarket));
+const expMemoInpEl = document.getElementById('expMemoInput');
+if (expMemoInpEl) expMemoInpEl.addEventListener('input', updateExpBenefitAndPreview);
 document.getElementById('expCancelEditBtn').addEventListener('click', resetExpEditMode);
 document.getElementById('expCancelEditTopBtn').addEventListener('click', resetExpEditMode);
 

@@ -123,6 +123,36 @@ function calcAssetGroupTotal(group) {
   return stockSum + cashSum + npsSum;
 }
 
+function getDefaultTaxCategoryRules() {
+  return {
+    medical: [],
+    transit: [],
+    culture: [],
+    market: [],
+    education: [],
+    donation: [],
+    rent: [],
+    excluded: [],
+    marketKeywords: ['시장', '전통시장', '온누리', '중앙시장']
+  };
+}
+
+function ensureTaxCategoryRules(targetState) {
+  if (!targetState) return;
+  const def = getDefaultTaxCategoryRules();
+  if (!targetState.taxCategoryRules || typeof targetState.taxCategoryRules !== 'object') {
+    targetState.taxCategoryRules = def;
+    return;
+  }
+  const r = targetState.taxCategoryRules;
+  ['medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded'].forEach(k => {
+    if (!Array.isArray(r[k])) r[k] = [];
+  });
+  if (!Array.isArray(r.marketKeywords)) {
+    r.marketKeywords = def.marketKeywords.slice();
+  }
+}
+
 function getDefaultState() {
   const now = new Date();
   const s = {
@@ -138,6 +168,7 @@ function getDefaultState() {
     expenseTransactions: [],
     annualSalaryOverride: 0,
     nationalPensionBase: { amount: 0, asOfDate: '', memo: '' },
+    taxCategoryRules: getDefaultTaxCategoryRules(),
     payrollRecords: [],
     incomeTransactions: [],
     debtTransactions: [],
@@ -188,7 +219,7 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed.assetDetails && parsed.investAccounts && Array.isArray(parsed.secTransactions)) { if (!Array.isArray(parsed.expenseTransactions)) parsed.expenseTransactions = []; if (!Array.isArray(parsed.incomeTransactions)) parsed.incomeTransactions = []; if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = []; if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = []; if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = []; if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0; if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = []; if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers(); if (!Array.isArray(parsed.payrollRecords)) parsed.payrollRecords = []; if (typeof parsed.annualSalaryOverride !== 'number') parsed.annualSalaryOverride = 0; if (!parsed.nationalPensionBase || typeof parsed.nationalPensionBase !== 'object') parsed.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' }; if (typeof parsed.currentDay !== 'number' || parsed.currentDay < 1) parsed.currentDay = new Date().getDate(); return parsed; }
+      if (parsed.assetDetails && parsed.investAccounts && Array.isArray(parsed.secTransactions)) { if (!Array.isArray(parsed.expenseTransactions)) parsed.expenseTransactions = []; if (!Array.isArray(parsed.incomeTransactions)) parsed.incomeTransactions = []; if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = []; if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = []; if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = []; if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0; if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = []; if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers(); if (!Array.isArray(parsed.payrollRecords)) parsed.payrollRecords = []; if (typeof parsed.annualSalaryOverride !== 'number') parsed.annualSalaryOverride = 0; if (!parsed.nationalPensionBase || typeof parsed.nationalPensionBase !== 'object') parsed.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' }; if (typeof parsed.currentDay !== 'number' || parsed.currentDay < 1) parsed.currentDay = new Date().getDate(); ensureTaxCategoryRules(parsed); return parsed; }
     }
   } catch (e) {}
   return getDefaultState();
@@ -249,6 +280,7 @@ function ensureCategoryHierarchy(targetState) {
       }
     });
   });
+  ensureTaxCategoryRules(targetState);
 }
 
 /* ================= ACCOUNT HIERARCHY & #HASHTAG AUTO-CLASSIFICATION ENGINE (v25) ================= */
