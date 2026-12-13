@@ -585,8 +585,10 @@ function zeroAllDataOnly(targetState) {
   targetState.debtTransactions = [];
   targetState.assetTransactions = [];
   targetState.virtualIncomeTransactions = [];
+  targetState.autoDepositInterestTxs = [];
   targetState.payrollRecords = [];
   targetState.annualSalaryOverride = 0;
+  targetState.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' };
   targetState.logs = [];
   targetState.lastPriceSync = null;
 
@@ -623,6 +625,8 @@ function zeroAllDataOnly(targetState) {
   (targetState.assetDetails || []).forEach(grp => {
     if (grp.baseItems) grp.baseItems = [];
     grp.items = [];
+    if (Array.isArray(grp.disposedItems)) grp.disposedItems = [];
+    if (grp.nationalPensionTotal !== undefined) grp.nationalPensionTotal = 0;
     if (grp.accountMeta) grp.accountMeta = {};
   });
 }
@@ -648,6 +652,8 @@ function clearSavedSettingsOnly(targetState) {
   targetState.investAccounts = [];
   targetState.users = [];
   targetState.rentConversionRate = 0;
+  targetState.annualSalaryOverride = 0;
+  targetState.taxCategoryRules = getDefaultTaxCategoryRules();
 }
 
 function snapshotPresetSetup(curState) {
@@ -655,12 +661,15 @@ function snapshotPresetSetup(curState) {
   const clone = (v) => {
     try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; }
   };
+  ensureTaxCategoryRules(curState);
   return {
     categories: clone(curState.categories),
     accountHierarchy: clone(curState.accountHierarchy),
     paymentHierarchy: clone(curState.paymentHierarchy),
     users: clone(curState.users),
-    rentConvRate: curState.rentConversionRate
+    rentConvRate: curState.rentConversionRate,
+    taxCategoryRules: clone(curState.taxCategoryRules),
+    annualSalaryOverride: Number(curState.annualSalaryOverride) || 0
   };
 }
 
@@ -671,7 +680,14 @@ function applyPresetSetup(targetState, snap) {
   if (snap.paymentHierarchy) targetState.paymentHierarchy = snap.paymentHierarchy;
   if (snap.users) targetState.users = snap.users;
   if (typeof snap.rentConvRate === 'number' && !isNaN(snap.rentConvRate)) {
-    targetState.rentConvRate = snap.rentConvRate;
+    targetState.rentConversionRate = snap.rentConvRate;
+  }
+  if (snap.taxCategoryRules && typeof snap.taxCategoryRules === 'object') {
+    targetState.taxCategoryRules = snap.taxCategoryRules;
+    ensureTaxCategoryRules(targetState);
+  }
+  if (typeof snap.annualSalaryOverride === 'number' && snap.annualSalaryOverride > 0) {
+    targetState.annualSalaryOverride = snap.annualSalaryOverride;
   }
 }
 
@@ -681,10 +697,21 @@ document.getElementById('clearAllDataBtn').addEventListener('click', () => {
   state = getEmptyState();
   applyPresetSetup(state, keepSetup);
   zeroAllDataOnly(state);
+  // Preserve Year-End Tax mapping & optional salary setting across data-only reset
+  if (keepSetup && keepSetup.taxCategoryRules) {
+    state.taxCategoryRules = keepSetup.taxCategoryRules;
+    ensureTaxCategoryRules(state);
+  }
+  if (keepSetup && keepSetup.annualSalaryOverride > 0) {
+    state.annualSalaryOverride = keepSetup.annualSalaryOverride;
+  }
   ensureCategoryHierarchy(state);
   syncAccountRegistryToApp(state);
   recomputeAllDerivedLedgers();
   zeroAllDataOnly(state);
+  if (keepSetup && keepSetup.annualSalaryOverride > 0) {
+    state.annualSalaryOverride = keepSetup.annualSalaryOverride;
+  }
   saveState();
   resetExpEditMode();
   resetIncEditMode();
@@ -699,7 +726,7 @@ document.getElementById('clearAllDataBtn').addEventListener('click', () => {
 });
 
 document.getElementById('resetDataBtn').addEventListener('click', () => {
-  if (!confirm('저장된 모든 설정 데이터(계좌·카드·분류·사용자·임대전환율)를 삭제하시겠습니까?')) return;
+  if (!confirm('저장된 모든 설정 데이터(계좌·카드·분류·사용자·연말정산·임대전환율)를 삭제하시겠습니까?')) return;
   clearSavedSettingsOnly(state);
   saveState();
   renderAll();
@@ -737,8 +764,8 @@ function downloadTextFile(filename, content) {
   }, 100);
 }
 
-const ALL_SETTINGS_SECTIONS = ['categories', 'accounts', 'users'];
-const SETTINGS_SECTION_LABELS = { categories: '분류', accounts: '계좌', users: '사용자' };
+const ALL_SETTINGS_SECTIONS = ['categories', 'accounts', 'users', 'tax'];
+const SETTINGS_SECTION_LABELS = { categories: '분류', accounts: '계좌', users: '사용자', tax: '연말정산' };
 const selectedSettingsCats = new Set(ALL_SETTINGS_SECTIONS);
 
 function setDataSubTab(tabKey) {
@@ -785,6 +812,13 @@ function updateSettingsExportSummary() {
   }
   if (selectedSettingsCats.has('users')) {
     parts.push(`사용자 ${(state.users || []).length}명`);
+  }
+  if (selectedSettingsCats.has('tax')) {
+    ensureTaxCategoryRules(state);
+    const taxCnt = ['medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded']
+      .reduce((s, k) => s + ((state.taxCategoryRules[k] || []).length), 0);
+    const kwCnt = (state.taxCategoryRules.marketKeywords || []).length;
+    parts.push(`연말정산 ${taxCnt}개(키워드 ${kwCnt})`);
   }
   el.innerHTML = `<span>대상: <strong style="color:var(--col-teal);">${parts.join(' · ')}</strong></span><span style="font-size:11px; color:var(--text-muted);">.txt 파일</span>`;
 }
@@ -908,8 +942,6 @@ function buildSettingsBackupPayload(selectedSet = null) {
   const settingsObj = {};
   if (incSet.has('categories')) {
     settingsObj.categories = cleanCategories;
-    ensureTaxCategoryRules(state);
-    settingsObj.taxCategoryRules = JSON.parse(JSON.stringify(state.taxCategoryRules));
   }
   if (incSet.has('accounts')) {
     settingsObj.rentConversionRate = Number(state.rentConversionRate ?? 0);
@@ -924,9 +956,16 @@ function buildSettingsBackupPayload(selectedSet = null) {
       note: u.note || ''
     }));
   }
+  if (incSet.has('tax')) {
+    ensureTaxCategoryRules(state);
+    settingsObj.taxCategoryRules = JSON.parse(JSON.stringify(state.taxCategoryRules));
+    if (Number(state.annualSalaryOverride) > 0) {
+      settingsObj.annualSalaryOverride = Number(state.annualSalaryOverride);
+    }
+  }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.46',
+    appVersion: 'v36.50',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -955,6 +994,9 @@ function applySettingsBackupPayload(parsed) {
   if (cfg.taxCategoryRules && typeof cfg.taxCategoryRules === 'object') {
     state.taxCategoryRules = JSON.parse(JSON.stringify(cfg.taxCategoryRules));
     ensureTaxCategoryRules(state);
+  }
+  if (typeof cfg.annualSalaryOverride === 'number' && cfg.annualSalaryOverride >= 0) {
+    state.annualSalaryOverride = cfg.annualSalaryOverride;
   }
   // 1. Categories: restore structure while preserving existing history for matched id/name
   if (cfg.categories && typeof cfg.categories === 'object') {
@@ -1274,12 +1316,31 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
         location: it.location || '',
         propType: it.propType || '부동산',
         currentValue: Number(it.currentValue) || 0,
+        deposit: Number(it.deposit) || 0,
         monthlyRent: Number(it.monthlyRent) || 0,
         lawdCd: it.lawdCd || '',
         complexName: it.complexName || '',
         areaSqm: Number(it.areaSqm) || 0,
-        lastRealPriceDate: it.lastRealPriceDate || ''
+        lastRealPriceDate: it.lastRealPriceDate || '',
+        note: it.note || ''
       }));
+    }
+  }
+  if (selectedExportCats.has('securities')) {
+    const secCurPrices = {};
+    (state.assetDetails || []).forEach(grp => {
+      if (grp.catId !== 'ast_sec' && grp.catId !== 'ast_pen') return;
+      (grp.items || []).forEach(it => {
+        if (Number(it.curPrice) > 0) {
+          secCurPrices[`${it.institution}|${it.account}|${it.name}`] = Number(it.curPrice);
+        }
+      });
+    });
+    if (Object.keys(secCurPrices).length) {
+      extraMeta.secCurPrices = secCurPrices;
+    }
+    if (state.lastPriceSync) {
+      extraMeta.lastPriceSync = state.lastPriceSync;
     }
   }
   if (selectedExportCats.has('payroll') && Number(state.annualSalaryOverride) > 0) {
@@ -1288,7 +1349,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.46',
+    appVersion: 'v36.50',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1321,6 +1382,7 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
         if (cfg.categories) secLabels.push('분류');
         if (Array.isArray(cfg.accountHierarchy) || Array.isArray(cfg.paymentHierarchy)) secLabels.push('계좌');
         if (Array.isArray(cfg.users)) secLabels.push(`사용자 ${cfg.users.length}명`);
+        if (cfg.taxCategoryRules || typeof cfg.annualSalaryOverride === 'number') secLabels.push('연말정산');
         if (!secLabels.length) {
           pendingImportTxPayload = null;
           if (modeWrap) modeWrap.style.display = 'none';
@@ -1467,7 +1529,7 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
     });
   });
 
-  // Restore extra metadata (국민연금 기존적립분, 부동산 실거래가 메타, 연봉 오버라이드)
+  // Restore extra metadata (국민연금 기존적립분, 부동산 실거래가 메타, 증권 최신현재가, 연봉 오버라이드)
   const meta = pendingImportTxPayload.meta;
   if (meta && typeof meta === 'object') {
     if (meta.nationalPensionBase && typeof meta.nationalPensionBase === 'object') {
@@ -1476,6 +1538,17 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
     if (typeof meta.annualSalaryOverride === 'number' && meta.annualSalaryOverride > 0) {
       state.annualSalaryOverride = meta.annualSalaryOverride;
     }
+    if (meta.lastPriceSync) {
+      state.lastPriceSync = meta.lastPriceSync;
+    }
+  }
+
+  ensureCategoryHierarchy(state);
+  recomputeAllDerivedLedgers();
+
+  // Apply item-level metadata AFTER ledger replay builds items, then re-sync Dashboard totals
+  if (meta && typeof meta === 'object') {
+    let needSecondRecompute = false;
     if (Array.isArray(meta.realestateMeta) && meta.realestateMeta.length) {
       const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
       if (reGrp && Array.isArray(reGrp.items)) {
@@ -1488,19 +1561,34 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
             if (rm.location) target.location = rm.location;
             if (rm.propType) target.propType = rm.propType;
             if (Number(rm.currentValue) > 0) target.currentValue = Number(rm.currentValue);
+            if (Number(rm.deposit) > 0) target.deposit = Number(rm.deposit);
             if (Number(rm.monthlyRent) > 0) target.monthlyRent = Number(rm.monthlyRent);
             if (rm.lawdCd) target.lawdCd = rm.lawdCd;
             if (rm.complexName) target.complexName = rm.complexName;
             if (Number(rm.areaSqm) > 0) target.areaSqm = Number(rm.areaSqm);
             if (rm.lastRealPriceDate) target.lastRealPriceDate = rm.lastRealPriceDate;
+            if (rm.note) target.note = rm.note;
+            needSecondRecompute = true;
           }
         });
       }
     }
+    if (meta.secCurPrices && typeof meta.secCurPrices === 'object') {
+      (state.assetDetails || []).forEach(grp => {
+        if (grp.catId !== 'ast_sec' && grp.catId !== 'ast_pen') return;
+        (grp.items || []).forEach(it => {
+          const k = `${it.institution}|${it.account}|${it.name}`;
+          if (Number(meta.secCurPrices[k]) > 0) {
+            it.curPrice = Number(meta.secCurPrices[k]);
+            needSecondRecompute = true;
+          }
+        });
+      });
+    }
+    if (needSecondRecompute) {
+      recomputeAllDerivedLedgers();
+    }
   }
-
-  ensureCategoryHierarchy(state);
-  recomputeAllDerivedLedgers();
   saveState();
   resetExpEditMode();
   resetIncEditMode();
