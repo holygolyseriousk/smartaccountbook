@@ -666,7 +666,7 @@ function renderPayOtherDedsEditor() {
     ${payDraftOtherDeds.map((it, idx) => `
       <div class="payroll-dyn-row ded-row">
         <input type="text" data-pod-name="${idx}" value="${String(it.name || '').split('"').join('&quot;')}" placeholder="예: 상조회비, 사내대출" />
-        <input type="text" inputmode="numeric" data-pod-amt="${idx}" value="${Number(it.amount) > 0 ? formatCommaInputStr(it.amount, false) : ''}" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+        <input type="text" inputmode="text" data-pod-amt="${idx}" value="${Number(it.amount) !== 0 ? formatCommaInputStr(it.amount, false, true) : ''}" placeholder="0 (환급 시 -입력)" style="text-align:right; font-variant-numeric:tabular-nums;" />
         <button type="button" class="svc-tlim-remove" data-pod-del="${idx}" title="삭제">&times;</button>
       </div>
     `).join('')}
@@ -677,7 +677,7 @@ function renderPayOtherDedsEditor() {
   });
   el.querySelectorAll('[data-pod-amt]').forEach(inp => {
     inp.addEventListener('input', () => {
-      const fmt = formatCommaInputStr(inp.value, false);
+      const fmt = formatCommaInputStr(inp.value, false, true);
       if (inp.value !== fmt) inp.value = fmt;
       payDraftOtherDeds[Number(inp.dataset.podAmt)].amount = parseNum(fmt);
       updatePayrollSummaryPreview();
@@ -731,7 +731,7 @@ function updatePayrollSummaryPreview() {
     </div>
     <div class="payroll-sum-tile">
       <div class="ps-lbl">공제 합계</div>
-      <div class="ps-val" style="color:var(--col-expense);">-${fmtNum(totalDeductions)}원</div>
+      <div class="ps-val" style="color:${totalDeductions < 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${totalDeductions < 0 ? `+${fmtNum(Math.abs(totalDeductions))}원 (환급)` : `-${fmtNum(totalDeductions)}원`}</div>
       <div class="ps-sub">세금 ${fmtCompact(taxSum)} · 4대보험 ${fmtCompact(insSum)}</div>
     </div>
     <div class="payroll-sum-tile" style="border-color:var(--col-income); background:rgba(22,163,74,0.06);">
@@ -802,12 +802,12 @@ function populatePayrollForm(rec, asEdit = true) {
   payDraftEarnings = (rec.earnings || []).map(e => ({ name: e.name, amount: Number(e.amount) || 0, taxable: e.taxable !== false }));
   payDraftOtherDeds = (rec.otherDeductions || []).map(o => ({ name: o.name, amount: Number(o.amount) || 0 }));
   const d = rec.deductions || {};
-  setCommaVal('payDedIncomeTax', d.incomeTax || '', false);
-  setCommaVal('payDedLocalTax', d.localIncomeTax || '', false);
-  setCommaVal('payDedPension', d.nationalPension || '', false);
-  setCommaVal('payDedHealth', d.healthInsurance || '', false);
-  setCommaVal('payDedLongCare', d.longTermCare || '', false);
-  setCommaVal('payDedEmployment', d.employmentInsurance || '', false);
+  setCommaVal('payDedIncomeTax', d.incomeTax ? d.incomeTax : '', false, true);
+  setCommaVal('payDedLocalTax', d.localIncomeTax ? d.localIncomeTax : '', false, true);
+  setCommaVal('payDedPension', d.nationalPension ? d.nationalPension : '', false, true);
+  setCommaVal('payDedHealth', d.healthInsurance ? d.healthInsurance : '', false, true);
+  setCommaVal('payDedLongCare', d.longTermCare ? d.longTermCare : '', false, true);
+  setCommaVal('payDedEmployment', d.employmentInsurance ? d.employmentInsurance : '', false, true);
   document.getElementById('payMemoInput').value = asEdit ? (rec.memo || '') : '';
 
   renderPayEarningsEditor();
@@ -987,7 +987,7 @@ async function handlePayrollScanFile(file) {
   try {
     const { mimeType, base64 } = await prepareImageForGeminiScan(file);
     const promptText = `한국어 월급명세서(급여명세서) 이미지를 분석하여 아래 JSON 스키마로만 정확히 응답해 주세요. 마크다운 코드블록이나 설명 문구는 절대 넣지 마세요.
-금액은 모두 쉼표 없는 원 단위 정수(number)로 변환하세요. 인식되지 않은 항목은 0 또는 빈 배열로 두세요.
+금액은 모두 쉼표 없는 원 단위 정수(number)로 변환하세요. 연말정산 환급 등으로 공제항목이 음수(-)로 표기된 경우 반드시 음수 정수(예: -120000)로 유지하세요. 인식되지 않은 항목은 0 또는 빈 배열로 두세요.
 식대(보통 월 20만원 이하), 자가운전보조금/차량유지비, 육아수당, 연구활동비 등 비과세 성격 항목은 taxable: false로, 기본급/직무수당/상여금/연장수당 등 과세 항목은 taxable: true로 설정하세요.
 {
 "payDate": "YYYY-MM-DD 또는 빈 문자열",
@@ -1052,15 +1052,15 @@ async function handlePayrollScanFile(file) {
         .map(x => ({ name: String(x.name || '지급항목'), amount: Math.max(0, Math.round(Number(x.amount) || 0)), taxable: x.taxable !== false }));
     }
     const d = parsed.deductions || {};
-    setCommaVal('payDedIncomeTax', Math.max(0, Math.round(Number(d.incomeTax) || 0)) || '', false);
-    setCommaVal('payDedLocalTax', Math.max(0, Math.round(Number(d.localIncomeTax) || 0)) || '', false);
-    setCommaVal('payDedPension', Math.max(0, Math.round(Number(d.nationalPension) || 0)) || '', false);
-    setCommaVal('payDedHealth', Math.max(0, Math.round(Number(d.healthInsurance) || 0)) || '', false);
-    setCommaVal('payDedLongCare', Math.max(0, Math.round(Number(d.longTermCare) || 0)) || '', false);
-    setCommaVal('payDedEmployment', Math.max(0, Math.round(Number(d.employmentInsurance) || 0)) || '', false);
+    setCommaVal('payDedIncomeTax', Math.round(Number(d.incomeTax) || 0) || '', false, true);
+    setCommaVal('payDedLocalTax', Math.round(Number(d.localIncomeTax) || 0) || '', false, true);
+    setCommaVal('payDedPension', Math.round(Number(d.nationalPension) || 0) || '', false, true);
+    setCommaVal('payDedHealth', Math.round(Number(d.healthInsurance) || 0) || '', false, true);
+    setCommaVal('payDedLongCare', Math.round(Number(d.longTermCare) || 0) || '', false, true);
+    setCommaVal('payDedEmployment', Math.round(Number(d.employmentInsurance) || 0) || '', false, true);
 
     payDraftOtherDeds = Array.isArray(parsed.otherDeductions)
-      ? parsed.otherDeductions.filter(x => x && (x.name || Number(x.amount) > 0)).map(x => ({ name: String(x.name || '기타공제'), amount: Math.max(0, Math.round(Number(x.amount) || 0)) }))
+      ? parsed.otherDeductions.filter(x => x && (x.name || Number(x.amount) !== 0)).map(x => ({ name: String(x.name || '기타공제'), amount: Math.round(Number(x.amount) || 0) }))
       : [];
 
     renderPayEarningsEditor();
@@ -1107,7 +1107,7 @@ document.getElementById('payrollEntryForm').addEventListener('submit', e => {
     .filter(it => (it.name || '').trim() || (Number(it.amount) || 0) > 0)
     .map(it => ({ name: (it.name || '지급항목').trim(), amount: Number(it.amount) || 0, taxable: it.taxable !== false }));
   const cleanOtherDeds = payDraftOtherDeds
-    .filter(it => (it.name || '').trim() || (Number(it.amount) || 0) > 0)
+    .filter(it => (it.name || '').trim() || (Number(it.amount) || 0) !== 0)
     .map(it => ({ name: (it.name || '기타공제').trim(), amount: Number(it.amount) || 0 }));
 
   const payId = editingPayrollId || `pay_${Date.now()}`;
@@ -1211,7 +1211,7 @@ function renderPayrollRecentLogs() {
             <strong>세전 ${fmtNum(p.grossPay)}원</strong>
             <span style="font-size:11px; color:var(--text-muted);">(${p.user || '본인'})</span>
           </div>
-          <div class="log-sub-line">과세 ${fmtNum(p.taxablePay)}원 · 공제 -${fmtNum(p.totalDeductions)}원 (기납부세 ${fmtNum(taxSum)}원) · ${p.bank} ${p.account}</div>
+          <div class="log-sub-line">과세 ${fmtNum(p.taxablePay)}원 · 공제 ${p.totalDeductions < 0 ? `+${fmtNum(Math.abs(p.totalDeductions))}원(환급)` : `-${fmtNum(p.totalDeductions)}원`} (기납부세 ${fmtNum(taxSum)}원) · ${p.bank} ${p.account}</div>
         </div>
         <div class="log-right">
           <div class="log-amount" style="color:var(--col-income);">+${fmtNum(p.netPay)}원</div>

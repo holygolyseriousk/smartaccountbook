@@ -1243,44 +1243,50 @@ function parseNum(val) {
   return Number.isFinite(n) ? n : 0;
 }
 
-function formatCommaInputStr(raw, allowDecimal = false) {
-  let s = String(raw ?? '').replace(/,/g, '');
+function formatCommaInputStr(raw, allowDecimal = false, allowNegative = false) {
+  let s = String(raw ?? '').replace(/,/g, '').trim();
+  const isNeg = allowNegative && s.startsWith('-');
+  if (isNeg) s = s.slice(1);
   if (allowDecimal) {
     s = s.replace(/[^0-9.]/g, '');
+    if (!s) return isNeg ? '-' : '';
     const parts = s.split('.');
     const intPart = parts[0].replace(/^0+(?=\d)/, '');
     const formattedInt = intPart ? Number(intPart).toLocaleString('ko-KR') : (parts.length > 1 ? '0' : '');
-    if (parts.length > 1) {
-      return `${formattedInt}.${parts.slice(1).join('')}`;
-    }
-    return formattedInt;
+    const out = parts.length > 1 ? `${formattedInt}.${parts.slice(1).join('')}` : formattedInt;
+    return isNeg ? `-${out}` : out;
   } else {
     s = s.replace(/[^0-9]/g, '');
-    if (!s) return '';
-    return Number(s).toLocaleString('ko-KR');
+    if (!s) return isNeg ? '-' : '';
+    const out = Number(s).toLocaleString('ko-KR');
+    return isNeg ? `-${out}` : out;
   }
 }
 
-function setCommaVal(elOrId, val, allowDecimal = false) {
+function setCommaVal(elOrId, val, allowDecimal = false, allowNegative = false) {
   const el = typeof elOrId === 'string' ? document.getElementById(elOrId) : elOrId;
   if (!el) return;
   if (val === '' || val === null || val === undefined) { el.value = ''; return; }
-  el.value = formatCommaInputStr(val, allowDecimal);
+  el.value = formatCommaInputStr(val, allowDecimal, allowNegative);
 }
 
 function bindCommaInputs() {
   document.querySelectorAll('[data-comma-input]').forEach(inp => {
-    const allowDec = inp.dataset.commaInput === 'dec';
+    const mode = inp.dataset.commaInput || 'int';
+    const allowDec = mode === 'dec' || mode === 'signed-dec';
+    const allowNeg = mode === 'signed-int' || mode === 'signed-dec';
     inp.addEventListener('input', () => {
       const raw = inp.value;
       const start = inp.selectionStart ?? raw.length;
-      const digitsBeforeCursor = raw.slice(0, start).replace(/[^0-9.]/g, '').length;
-      const formatted = formatCommaInputStr(raw, allowDec);
+      const keepRe = allowNeg ? /[^0-9.-]/g : /[^0-9.]/g;
+      const matchRe = allowNeg ? /[0-9.-]/ : /[0-9.]/;
+      const charsBeforeCursor = raw.slice(0, start).replace(keepRe, '').length;
+      const formatted = formatCommaInputStr(raw, allowDec, allowNeg);
       if (inp.value !== formatted) {
         inp.value = formatted;
         let pos = 0, seen = 0;
-        while (pos < formatted.length && seen < digitsBeforeCursor) {
-          if (/[0-9.]/.test(formatted[pos])) seen++;
+        while (pos < formatted.length && seen < charsBeforeCursor) {
+          if (matchRe.test(formatted[pos])) seen++;
           pos++;
         }
         try { inp.setSelectionRange(pos, pos); } catch (e) {}
