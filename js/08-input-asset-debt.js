@@ -279,8 +279,12 @@ function setDebtRepayUI(repayType) {
   const limWrap = document.getElementById('debtCreditLimitWrap');
   if (limWrap) limWrap.style.display = isCreditLine ? '' : 'none';
   const amtLbl = document.getElementById('debtAmountLabel');
+  const amtInp = document.getElementById('debtAmountInput');
   if (amtLbl && isStart) {
-    amtLbl.textContent = isCreditLine ? '인출/사용 금액 (원 · 사용액만 부채 반영)' : '부채 금액 (원)';
+    amtLbl.textContent = isCreditLine ? '인출/사용 금액 (원 · 0원 가능, 사용액만 부채 반영)' : '부채 금액 (원)';
+  }
+  if (amtInp) {
+    amtInp.placeholder = isCreditLine ? '0 (미사용 시 0원 입력 가능)' : '0';
   }
   updateDebtPreview();
 }
@@ -447,7 +451,7 @@ function populateDebtFormFromTx(tx, isEdit) {
   syncUserDropdowns({ debtor: tx.debtor || (state.users[0] && state.users[0].name) || '본인' });
   document.getElementById('creditorInput').value = tx.creditor || '';
   refreshDebtFormDropdowns({ category: tx.category, propertyName: tx.propertyName || '', bank: tx.bank, account: tx.account });
-  setCommaVal('debtAmountInput', tx.amount || '', false);
+  setCommaVal('debtAmountInput', (tx.amount === 0 && tx.repayType === 'credit_line') ? '0' : (tx.amount || ''), false);
   setCommaVal('debtCreditLimitInput', tx.creditLimit || '', false);
   setCommaVal('debtRateInput', tx.rate ?? '', true);
   setDebtRepayUI(tx.repayType || 'bullet');
@@ -553,7 +557,7 @@ function renderDebtRecentLogs() {
           </div>
         </div>
         <div class="log-right">
-          <div class="log-amount" style="color:${isRepay ? 'var(--col-income)' : 'var(--col-debt)'};">${isRepay ? '-' : '+'}${fmtNum(tx.amount)}원</div>
+          <div class="log-amount" style="color:${isRepay ? 'var(--col-income)' : ((Number(tx.amount) || 0) === 0 ? 'var(--text-muted)' : 'var(--col-debt)')};">${(Number(tx.amount) || 0) === 0 ? '0원' : `${isRepay ? '-' : '+'}${fmtNum(tx.amount)}원`}</div>
           <button type="button" class="btn-copy" data-copy-debttx="${tx.id}">복사</button>
           <button type="button" class="btn-danger" data-del-debttx="${tx.id}">삭제</button>
         </div>
@@ -682,10 +686,16 @@ document.getElementById('debtFilterResetBtn').addEventListener('click', () => {
 
 document.getElementById('debtEntryForm').addEventListener('submit', e => {
   e.preventDefault();
-  const amt = parseNum(document.getElementById('debtAmountInput').value);
-  if (!(amt > 0)) { showToast('금액을 입력하세요.'); return; }
-
   const action = document.getElementById('debtActionType').value || 'start';
+  const repayTypeCur = action === 'repay' ? '' : (document.getElementById('debtRepayType').value || 'bullet');
+  const isCreditLineStart = action === 'start' && repayTypeCur === 'credit_line';
+  const rawAmtStr = String(document.getElementById('debtAmountInput').value || '').trim();
+  const amt = rawAmtStr === '' ? 0 : (parseNum(rawAmtStr) || 0);
+  if (isCreditLineStart) {
+    if (amt < 0 || !Number.isFinite(amt)) { showToast('올바른 사용 금액을 입력하세요.'); return; }
+  } else {
+    if (!(amt > 0)) { showToast('금액을 입력하세요.'); return; }
+  }
   const catSelVal = document.getElementById('debtCatSelect').value;
   const category = catSelVal === '__NEW__' ? document.getElementById('debtNewCatInput').value.trim() : catSelVal;
   if (!category) { showToast('신규 부채종류명을 입력하세요.'); return; }

@@ -74,7 +74,7 @@ const ASSET_CAT_TREE = {
 
 const DEBT_CAT_TREE = {
   '임대보증금': ['전세보증금', '월세보증금'],
-  '신용/담보대출': ['신용대출', '주택담보대출', '전세자금대출', '마이너스통장'],
+  '일반대출': ['신용대출', '주택담보대출', '전세자금대출', '마이너스통장'],
   '카드할부': ['무이자할부', '유이자할부']
 };
 let editingDebtTxId = null;
@@ -170,7 +170,7 @@ function getDefaultState() {
       ],
       debt: [
         { id: 'dbt_1', name: '임대보증금', history: {}, subcategories: [], reason: '' },
-        { id: 'dbt_2', name: '신용/담보대출', history: {}, subcategories: [], reason: '' },
+        { id: 'dbt_2', name: '일반대출', history: {}, subcategories: [], reason: '' },
         { id: 'dbt_3', name: '카드할부', history: {}, subcategories: [], reason: '' }
       ]
     },
@@ -196,6 +196,22 @@ function loadState() {
 
 function ensureCategoryHierarchy(targetState) {
   if (!targetState || !targetState.categories) return;
+  // v36.45 Migration: rename '신용/담보대출' -> '일반대출' across saved categories, transactions, and account tags
+  (targetState.categories.debt || []).forEach(cat => {
+    if (cat.id === 'dbt_2' && cat.name === '신용/담보대출') {
+      cat.name = '일반대출';
+    }
+  });
+  (targetState.debtTransactions || []).forEach(tx => {
+    if (tx && tx.category === '신용/담보대출') tx.category = '일반대출';
+  });
+  (targetState.accountHierarchy || []).forEach(inst => {
+    (inst.products || []).forEach(prod => {
+      if (Array.isArray(prod.hashtags)) {
+        prod.hashtags = prod.hashtags.map(t => (t === '#신용/담보대출' || t === '신용/담보대출') ? '#일반대출' : t);
+      }
+    });
+  });
   let uidSeq = 1;
   const mkId = prefix => `${prefix}_${Date.now()}_${uidSeq++}`;
 
