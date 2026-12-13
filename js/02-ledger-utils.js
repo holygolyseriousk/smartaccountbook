@@ -39,6 +39,14 @@ function calcDepositAfterTaxInterest({ amount = 0, rate = 0, startDate = '', end
   return { gross, tax, net, months, taxRate };
 }
 
+function calcInstallmentRoundsCount(startDate, endDate) {
+  if (!startDate || !endDate || endDate <= startDate) return 12;
+  const [sy, sm, sd] = startDate.split('-').map(Number);
+  const [ey, em, ed] = endDate.split('-').map(Number);
+  const diffM = (ey - sy) * 12 + (em - sm) + ((ed - sd) >= 15 ? 1 : 0);
+  return Math.max(1, Math.min(120, diffM));
+}
+
 function recomputeDepositMaturityAndInterest() {
   const cutoffIso = getActiveCutoffDateISO();
   const autoInterests = [];
@@ -76,12 +84,19 @@ function recomputeDepositMaturityAndInterest() {
     );
     if (isManuallyDisposed) return;
 
+    const dType = tx.depositType || (/적금/.test(String(tx.account || tx.itemName || '')) ? 'installment' : 'deposit');
+    let effPrincipal = Number(tx.amount) || 0;
+    if (dType === 'installment') {
+      const mAmt = Number(tx.monthlyAmount) || Number(tx.amount) || 0;
+      const rounds = Array.isArray(tx.paidRounds) ? tx.paidRounds.length : calcInstallmentRoundsCount(tx.date, tx.endDate);
+      effPrincipal = mAmt * Math.max(1, rounds);
+    }
     const calc = calcDepositAfterTaxInterest({
-      amount: tx.amount,
+      amount: effPrincipal,
       rate: tx.rate,
       startDate: tx.date,
       endDate: tx.endDate,
-      depositType: tx.depositType || (/적금/.test(String(tx.account || tx.itemName || '')) ? 'installment' : 'deposit'),
+      depositType: dType,
       taxType: tx.taxType || 'normal'
     });
 
@@ -760,15 +775,29 @@ function recomputeNonSecAssetDetails() {
       }
       const row = targetMap.get(key);
       if (dir > 0) {
-        row.balance += amt;
-        row.origPrincipal += amt;
+        if (tx.depositType) row.depositType = tx.depositType;
+        if (tx.taxType) row.taxType = tx.taxType;
         if (Number(tx.rate) > 0) row.rate = Number(tx.rate);
         if (tx.endDate) {
           row.endDate = tx.endDate;
           row.period = `${tx.date || ''} ~ ${tx.endDate}`;
         }
-        if (tx.depositType) row.depositType = tx.depositType;
-        if (tx.taxType) row.taxType = tx.taxType;
+        if (gType === 'deposit' && row.depositType === 'installment') {
+          const totalR = Number(tx.totalRounds) || calcInstallmentRoundsCount(tx.date, tx.endDate);
+          const mAmt = Number(tx.monthlyAmount) || amt;
+          const paidArr = Array.isArray(tx.paidRounds)
+            ? [...new Set(tx.paidRounds.map(Number).filter(n => n >= 1 && n <= totalR))].sort((a, b) => a - b)
+            : [1];
+          row.sourceAssetTxId = tx.id;
+          row.monthlyAmount = mAmt;
+          row.totalRounds = totalR;
+          row.paidRounds = paidArr;
+          row.balance = mAmt * paidArr.length;
+          row.origPrincipal = mAmt * totalR;
+        } else {
+          row.balance += amt;
+          row.origPrincipal += amt;
+        }
         row.isDisposed = false;
         row.disposeLabel = '';
       } else {
@@ -819,7 +848,7 @@ function recomputeNonSecAssetDetails() {
       row.disposeLabel = '만기상환';
     }
     const calc = calcDepositAfterTaxInterest({
-      amount: row.isDisposed ? row.origPrincipal : row.balance,
+      amount: (row.depositType === 'installment' || row.isDisposed) ? row.origPrincipal : row.balance,
       rate: row.rate,
       startDate: row.startDate,
       endDate: row.endDate,
@@ -1087,21 +1116,41 @@ function recomputeDebtLedgerAndFinanceCost() {
   const cutoffIso = getActiveCutoffDateISO();
   const cutoffY = Number(cutoffIso.slice(0, 4));
   const cutoffM = Number(cutoffIso.slice(5, 7));
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const catBalanceSum = {};
+  const catsWithTxs = new Set();
 
   allTxs.forEach(tx => {
     if ((tx.action || 'start') !== 'start') return;
+    if (tx.category) catsWithTxs.add(tx.category);
+
+    const isStarted = !tx.startDate || tx.startDate <= cutoffIso;
     const repays = getLinkedRepaysForLoan(tx, allTxs).filter(r => !r.startDate || r.startDate <= cutoffIso);
     const totalRepaid = repays.reduce((s, r) => s + (Number(r.amount) || 0), 0);
     const origAmt = Number(tx.amount) || 0;
-    const remBal = Math.max(0, origAmt - totalRepaid);
+
+    let remBal = isStarted ? Math.max(0, origAmt - totalRepaid) : 0;
+    if (isStarted && tx.category !== '임대보증금' && (tx.repayType === 'equal' || tx.repayType === 'principal')) {
+      const sched = computeLoanInterestForMonth(tx, cutoffY, cutoffM, repays);
+      if (tx.endDate && cutoffIso > tx.endDate) {
+        remBal = 0;
+      } else {
+        remBal = Math.max(0, Math.min(remBal, sched.balance));
+      }
+    }
+
     tx._remainingBalance = remBal;
-    tx._isFullyRepaid = remBal <= 0 && totalRepaid > 0;
+    tx._isFullyRepaid = isStarted && remBal <= 0 && (totalRepaid > 0 || (tx.endDate && cutoffIso > tx.endDate && (tx.repayType === 'equal' || tx.repayType === 'principal')));
     const lastRepay = repays.slice().sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''))[0];
     tx._repayModeLabel = lastRepay ? (lastRepay.repayMode === 'early' ? '조기상환' : '만기상환') : '';
 
+    if (isStarted && tx.category && tx.category !== '카드할부') {
+      catBalanceSum[tx.category] = (catBalanceSum[tx.category] || 0) + remBal;
+    }
+
     // Compute cumulative interest from startDate up to cutoffYM (or full repayment month)
     let cumInt = 0;
-    if (tx.category !== '임대보증금' && tx.startDate && (Number(tx.rate) || 0) > 0) {
+    if (isStarted && tx.category !== '임대보증금' && tx.startDate && (Number(tx.rate) || 0) > 0) {
       const [sy, sm] = tx.startDate.split('-').map(Number);
       const endLimitY = tx._isFullyRepaid && lastRepay && lastRepay.startDate ? Number(lastRepay.startDate.slice(0, 4)) : cutoffY;
       const endLimitM = tx._isFullyRepaid && lastRepay && lastRepay.startDate ? Number(lastRepay.startDate.slice(5, 7)) : cutoffM;
@@ -1115,6 +1164,15 @@ function recomputeDebtLedgerAndFinanceCost() {
       }
     }
     tx._cumulativeInterest = Math.round(cumInt);
+  });
+
+  // Sync actual remaining balances (scheduled amortization + credit_line used balance only) into Dashboard debt categories
+  (state.categories.debt || []).forEach(cat => {
+    if (cat.id === 'dbt_3' || cat.name === '카드할부') return;
+    if (catsWithTxs.has(cat.name)) {
+      cat.history = cat.history || {};
+      cat.history[curKey] = Math.max(0, Math.round(catBalanceSum[cat.name] || 0));
+    }
   });
 }
 

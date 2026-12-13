@@ -459,11 +459,14 @@ function renderAssetDetailModal() {
               ${acctItems.map(it => {
                 const isDisp = !!it.isDisposed;
                 const dBadge = isDisp ? `<span class="disposed-pill ${it.disposeLabel === '만기상환' ? 'matured' : ''}">${it.disposeLabel || '처분완료'}</span>` : '';
+                const isInst = group.type === 'deposit' && it.depositType === 'installment' && !!it.sourceAssetTxId;
+                const roundInfo = isInst ? ` (${(it.paidRounds || []).length}/${it.totalRounds || 12}회)` : '';
                 const typeTag = group.type === 'deposit'
-                  ? `<span class="cat-mgr-count" style="margin-left:4px;">${it.depositType === 'installment' ? '적금' : '예금'} · ${taxLabels[it.taxType || 'normal'] || '과세'}</span>`
+                  ? `<span class="cat-mgr-count" style="margin-left:4px;">${it.depositType === 'installment' ? '적금' : '예금'} · ${taxLabels[it.taxType || 'normal'] || '과세'}${roundInfo}</span>`
                   : '';
+                const instHint = isInst ? ' <span style="font-size:10px; color:var(--col-teal); font-weight:700;">회차체크▸</span>' : '';
                 const netInt = Number(it.netInterest) || Math.round((isDisp ? (it.origPrincipal || 0) : it.balance) * (it.rate / 100) * 0.846);
-                return `<tr class="${isDisp ? 'disposed-row' : ''}"><td class="td-main">${it.product}${typeTag}${dBadge}</td><td>${it.period}</td><td style="color:var(--col-income); font-weight:800;">연 ${Number(it.rate).toFixed(2)}%</td><td class="td-main">${fmtNum(it.balance)}원</td><td style="color:var(--col-asset); font-weight:700;">${fmtNum(netInt)}원</td></tr>`;
+                return `<tr class="${isDisp ? 'disposed-row' : ''}${isInst ? ' stock-row-clickable' : ''}"${isInst ? ` data-open-inst-tx="${it.sourceAssetTxId}" title="클릭하여 적금 회차별 납입 체크"` : ''}><td class="td-main">${it.product}${typeTag}${dBadge}${instHint}</td><td>${it.period}</td><td style="color:var(--col-income); font-weight:800;">연 ${Number(it.rate).toFixed(2)}%</td><td class="td-main">${fmtNum(it.balance)}원</td><td style="color:var(--col-asset); font-weight:700;">${fmtNum(netInt)}원</td></tr>`;
               }).join('')}
             </tbody></table></div>
           </div>
@@ -477,9 +480,15 @@ function renderAssetDetailModal() {
         <div class="detail-stat"><div class="detail-stat-label">가중평균 이율</div><div class="detail-stat-val" style="color:var(--col-income);">연 ${avgRate.toFixed(2)}%</div></div>
         <div class="detail-stat"><div class="detail-stat-label">예상 세후이자 합계</div><div class="detail-stat-val" style="color:var(--col-asset);">${fmtNum(estNetInterest)}원</div></div>
       </div>
+      <div id="inlineInstRoundsSlot"></div>
       ${singleHeaderHtml}
       ${groupedHtml}
     `;
+    if (group.type === 'deposit') {
+      body.querySelectorAll('[data-open-inst-tx]').forEach(row => {
+        row.addEventListener('click', () => openInlineInstallmentRoundsEditor(body, row.dataset.openInstTx));
+      });
+    }
     return;
   }
 
@@ -1741,4 +1750,101 @@ function bindNationalPensionEvents(container, penGroup) {
       showToast('국민연금 기존 적립분이 반영되었습니다.');
     });
   });
+}
+
+
+/* ================= INSTALLMENT SAVINGS ROUNDS CHECKER (v36.41) ================= */
+function openInlineInstallmentRoundsEditor(container, txId) {
+  const tx = (state.assetTransactions || []).find(t => t.id === txId);
+  const slot = container.querySelector('#inlineInstRoundsSlot');
+  if (!tx || !slot) return;
+
+  const totalR = Number(tx.totalRounds) || calcInstallmentRoundsCount(tx.date, tx.endDate);
+  const mAmt = Number(tx.monthlyAmount) || Number(tx.amount) || 0;
+  if (!Array.isArray(tx.paidRounds)) tx.paidRounds = [1];
+
+  const renderBox = () => {
+    const paidSet = new Set(tx.paidRounds.map(Number).filter(n => n >= 1 && n <= totalR));
+    const paidCnt = paidSet.size;
+    const totalPaid = mAmt * paidCnt;
+    const targetTotal = mAmt * totalR;
+    const startParts = (tx.date || getTodayISO()).split('-').map(Number);
+    const sy = startParts[0] || state.currentYear;
+    const sm = startParts[1] || state.currentMonth;
+
+    const badgesHtml = Array.from({ length: totalR }, (_, idx) => {
+      const rNo = idx + 1;
+      const mo = shiftYM(sy, sm, idx);
+      const ymLbl = `${String(mo.y).slice(2)}.${pad2(mo.m)}`;
+      const isPaid = paidSet.has(rNo);
+      return `
+        <button type="button" class="inst-round-badge ${isPaid ? 'paid' : ''}" data-toggle-round="${rNo}">
+          <span>${rNo}회차</span>
+          <span class="ir-ym">${ymLbl}${isPaid ? ' ✓' : ''}</span>
+        </button>
+      `;
+    }).join('');
+
+    slot.innerHTML = `
+      <div class="cat-editor-box" style="border-left:4px solid var(--col-teal); margin-bottom:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+          <strong style="font-size:13px; color:var(--text);">■ ${tx.itemName || tx.account || '적금'} 월 납입 회차 체크</strong>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            <button type="button" class="btn-mini" id="instCheckToTodayBtn">기준일까지 체크</button>
+            <button type="button" class="btn-mini accent" id="instCheckAllBtn">전체 납입</button>
+            <button type="button" class="btn-mini" id="instCloseRoundsBtn">닫기</button>
+          </div>
+        </div>
+        <div style="font-size:11.5px; color:var(--text-sub); display:flex; gap:10px; flex-wrap:wrap; font-variant-numeric:tabular-nums;">
+          <span>월 납입금: <strong>${fmtNum(mAmt)}원</strong></span>
+          <span>납입 진행: <strong style="color:var(--col-teal);">${paidCnt} / ${totalR}회차</strong></span>
+          <span>총 납입액(자산반영): <strong style="color:var(--col-asset);">${fmtNum(totalPaid)}원</strong> / ${fmtNum(targetTotal)}원</span>
+        </div>
+        <div class="inst-rounds-grid">${badgesHtml}</div>
+      </div>
+    `;
+
+    const commitRounds = (nextArr) => {
+      tx.totalRounds = totalR;
+      tx.monthlyAmount = mAmt;
+      tx.paidRounds = [...new Set(nextArr)].sort((a, b) => a - b);
+      recomputeAllDerivedLedgers();
+      saveState();
+      renderAssetDetailModal();
+      renderAll();
+      // Re-open the inline editor so user can keep clicking rounds smoothly
+      const newBody = document.getElementById('assetModalBody');
+      if (newBody) openInlineInstallmentRoundsEditor(newBody, txId);
+    };
+
+    slot.querySelectorAll('[data-toggle-round]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const rNo = Number(btn.dataset.toggleRound);
+        const nextSet = new Set(tx.paidRounds.map(Number));
+        if (nextSet.has(rNo)) nextSet.delete(rNo);
+        else nextSet.add(rNo);
+        commitRounds([...nextSet]);
+      });
+    });
+
+    slot.querySelector('#instCheckAllBtn').addEventListener('click', () => {
+      commitRounds(Array.from({ length: totalR }, (_, i) => i + 1));
+    });
+
+    slot.querySelector('#instCheckToTodayBtn').addEventListener('click', () => {
+      const cutYM = ymKey(state.currentYear, state.currentMonth);
+      const arr = [];
+      for (let i = 0; i < totalR; i++) {
+        const mo = shiftYM(sy, sm, i);
+        if (ymKey(mo.y, mo.m) <= cutYM) arr.push(i + 1);
+      }
+      commitRounds(arr.length ? arr : [1]);
+    });
+
+    slot.querySelector('#instCloseRoundsBtn').addEventListener('click', () => {
+      slot.innerHTML = '';
+    });
+  };
+
+  renderBox();
 }

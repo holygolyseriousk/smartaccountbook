@@ -540,3 +540,92 @@
     border-color: var(--col-teal);
     color: #fff;
   }
+
+  /* v36.41 Installment Savings Rounds Grid & Expense 3-Group Accordion */
+  .inst-rounds-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .inst-round-badge {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 6px 4px;
+    border-radius: 9px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: all 0.13s ease;
+    font-variant-numeric: tabular-nums;
+  }
+  .inst-round-badge:hover {
+    border-color: var(--col-teal);
+    color: var(--col-teal);
+  }
+  .inst-round-badge.paid {
+    background: var(--col-teal);
+    border-color: var(--col-teal);
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(13, 148, 136, 0.25);
+  }
+  .inst-round-badge .ir-ym {
+    font-size: 9.5px;
+    font-weight: 600;
+    opacity: 0.85;
+  }
+  .exp-group-accordion {
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    margin-bottom: 11px;
+    overflow: hidden;
+    box-shadow: var(--shadow-soft);
+  }
+  .exp-group-header {
+    display: grid;
+    grid-template-columns: minmax(140px, 1.8fr) repeat(3, minmax(72px, 1fr));
+    gap: 6px;
+    padding: 10px 12px;
+    background: var(--surface-3);
+    border-left: 5px solid var(--grp-accent, var(--col-expense));
+    align-items: center;
+    cursor: pointer;
+    user-select: none;
+  }
+  .exp-group-accordion.collapsed .exp-group-body {
+    display: none;
+  }
+  .exp-group-accordion.collapsed .exp-group-caret {
+    transform: rotate(-90deg);
+  }
+  .exp-group-caret {
+    font-size: 10px;
+    color: var(--text-muted);
+    transition: transform 0.15s ease;
+    display: inline-block;
+    width: 12px;
+    text-align: center;
+  }
+  .exp-group-body {
+    padding: 8px 8px 2px 8px;
+    background: var(--surface-2);
+  }
+  .exp-group-body .inst-block {
+    margin-bottom: 8px;
+  }
+  @media (max-width: 600px) {
+    .exp-group-header .prev { display: none !important; }
+    .exp-group-header {
+      grid-template-columns: minmax(115px, 1.55fr) repeat(2, minmax(76px, 1fr));
+      gap: 4px;
+      padding-left: 10px;
+      padding-right: 10px;
+    }
+  }

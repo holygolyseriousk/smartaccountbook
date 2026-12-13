@@ -650,24 +650,32 @@ function renderExpenseSubAnalysis() {
   const savingAmt = cashIncCur - totalExpCur;
   const savingRate = cashIncCur > 0 ? (savingAmt / cashIncCur) * 100 : 0;
 
-  const filteredPayStats = ufActive ? computeFilteredPaymentStats(y, m, prev, next) : null;
+  // Always compute installment-split actual monthly billing amounts (실결제 금액)
+  const filteredPayStats = computeFilteredPaymentStats(y, m, prev, next);
+  const hasRecordedExpTxs = (state.expenseTransactions || []).length > 0;
 
   const hierarchy = state.paymentHierarchy || [];
   let grandPrev = 0, grandCur = 0, grandNext = 0, grandBenefit = 0;
+  let cardPrevSum = 0, cardCurSum = 0, cardNextSum = 0, cardBlockCount = 0;
+  let cashPrevSum = 0, cashCurSum = 0, cashNextSum = 0, cashBlockCount = 0;
+  const cardBlocksArr = [];
+  const cashBlocksArr = [];
 
-  const instBlocksHtml = hierarchy.map((inst, instIdx) => {
+  hierarchy.forEach((inst, instIdx) => {
     let instPrev = 0, instCur = 0, instNext = 0;
     let instHasActivity = false;
+    const isCardInst = !!inst.isCardCompany || (inst.methods || []).some(mm => mm.name === '신용카드' || mm.name === '체크카드');
 
     const methodsHtml = (inst.methods || []).map(method => {
       let mPrev = 0, mCur = 0, mNext = 0;
       let methodHasActivity = false;
 
       const productsHtml = (method.products || []).map(prod => {
-        const fStat = ufActive ? (filteredPayStats.get(`${inst.name}|${method.name}|${prod.name}`) || null) : null;
-        const pPrev = ufActive ? (fStat ? fStat.prev : 0) : getHistoryValue(prod, prev.y, prev.m);
-        const pCur  = ufActive ? (fStat ? fStat.cur  : 0) : getHistoryValue(prod, y, m);
-        const pNext = ufActive ? (fStat ? fStat.next : 0) : getHistoryValue(prod, next.y, next.m);
+        const fStat = filteredPayStats.get(`${inst.name}|${method.name}|${prod.name}`) || null;
+        const useSplitBilling = ufActive || hasRecordedExpTxs;
+        const pPrev = useSplitBilling ? (fStat ? fStat.prev : 0) : getHistoryValue(prod, prev.y, prev.m);
+        const pCur  = useSplitBilling ? (fStat ? fStat.cur  : 0) : getHistoryValue(prod, y, m);
+        const pNext = useSplitBilling ? (fStat ? fStat.next : 0) : getHistoryValue(prod, next.y, next.m);
         const prevPerfAmt = ufActive ? (fStat ? fStat.prevPerf : 0) : getPerfValue(prod, prev.y, prev.m);
         const curPerfAmt  = ufActive ? (fStat ? fStat.curPerf  : 0) : getPerfValue(prod, y, m);
 
@@ -804,10 +812,10 @@ function renderExpenseSubAnalysis() {
       </span>
     ` : '';
 
-    return `
+    const blockHtml = `
       <div class="inst-block collapsed" data-inst-id="${inst.id}" data-inst-idx="${instIdx}" ${reorderMode ? 'draggable="true"' : ''}>
         <div class="inst-header">
-          <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge">총합계</span>${instOrdBtns}</div>
+          <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge">실결제</span>${instOrdBtns}</div>
           <div class="num-cell prev">${fmtNum(instPrev)}원</div>
           <div class="num-cell cur">${fmtNum(instCur)}원</div>
           <div class="num-cell next">${fmtNum(instNext)}원</div>
@@ -815,10 +823,18 @@ function renderExpenseSubAnalysis() {
         <div class="inst-body">${methodsHtml}</div>
       </div>
     `;
-  }).join('');
+    if (isCardInst) {
+      cardPrevSum += instPrev; cardCurSum += instCur; cardNextSum += instNext; cardBlockCount++;
+      cardBlocksArr.push(blockHtml);
+    } else {
+      cashPrevSum += instPrev; cashCurSum += instCur; cashNextSum += instNext; cashBlockCount++;
+      cashBlocksArr.push(blockHtml);
+    }
+  });
 
   // Financial Cost (대출 이자 상환분) block for 전월 / 당월 / 익월
   let finCostBlockHtml = '';
+  let fcPrevTot = 0, fcCurTot = 0, fcNextTot = 0, fcLoanCnt = 0;
   if (typeof getMonthlyFinanceCostBreakdown === 'function') {
     const uFn = ufActive ? isUserSelected : null;
     const fcPrev = getMonthlyFinanceCostBreakdown(prev.y, prev.m, uFn);
@@ -853,23 +869,34 @@ function renderExpenseSubAnalysis() {
         </div>
       `).join('');
 
-      finCostBlockHtml = `
-        <div class="inst-block collapsed" data-inst-id="fin_cost_block">
-          <div class="inst-header" style="border-left-color:var(--col-debt);">
-            <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>금융비용 (대출 이자)</span><span class="inst-badge" style="background:var(--col-debt);">${loanMap.size}건</span></div>
-            <div class="num-cell prev">${fmtNum(fcPrev.total)}원</div>
-            <div class="num-cell cur" style="color:var(--col-debt);">${fmtNum(fcCur.total)}원</div>
-            <div class="num-cell next">${fmtNum(fcNext.total)}원</div>
-          </div>
-          <div class="inst-body">${fcRowsHtml}</div>
-        </div>
-      `;
+      fcPrevTot = fcPrev.total; fcCurTot = fcCur.total; fcNextTot = fcNext.total; fcLoanCnt = loanMap.size;
+      finCostBlockHtml = `<div class="inst-block" style="margin-bottom:6px;">${fcRowsHtml}</div>`;
     }
   }
 
-  const finalInstBlocksHtml = (instBlocksHtml.trim() || finCostBlockHtml)
-    ? (instBlocksHtml + finCostBlockHtml)
-    : `<div class="sharp-box" style="text-align:center; padding:22px 12px; color:var(--text-muted); font-size:12.5px; font-weight:700;">선택한 사용자(${getSelectedUsersLabel()})의 전월·당월·익월 결제 내역이 없습니다.</div>`;
+  const buildExpGroupAcc = (title, accent, countTxt, pSum, cSum, nSum, innerHtml, emptyMsg) => `
+    <div class="exp-group-accordion collapsed" style="--grp-accent:${accent};">
+      <div class="exp-group-header">
+        <div class="inst-title-cell">
+          <span class="exp-group-caret">▼</span>
+          <span>${title}</span>
+          <span class="inst-badge" style="background:${accent};">${countTxt}</span>
+        </div>
+        <div class="num-cell prev">${fmtNum(pSum)}원</div>
+        <div class="num-cell cur" style="color:${accent};">${fmtNum(cSum)}원</div>
+        <div class="num-cell next">${fmtNum(nSum)}원</div>
+      </div>
+      <div class="exp-group-body">
+        ${innerHtml || `<div style="padding:10px 8px; font-size:12px; color:var(--text-muted); text-align:center;">${emptyMsg}</div>`}
+      </div>
+    </div>
+  `;
+
+  const finalInstBlocksHtml = [
+    buildExpGroupAcc('카드사용액', 'var(--col-expense)', `${cardBlockCount}개사`, cardPrevSum, cardCurSum, cardNextSum, cardBlocksArr.join(''), '카드 결제 내역이 없습니다.'),
+    buildExpGroupAcc('현금사용액', 'var(--col-teal)', `${cashBlockCount}개`, cashPrevSum, cashCurSum, cashNextSum, cashBlocksArr.join(''), '현금·계좌이체 결제 내역이 없습니다.'),
+    buildExpGroupAcc('금융비용 (대출 이자)', 'var(--col-debt)', `${fcLoanCnt}건`, fcPrevTot, fcCurTot, fcNextTot, finCostBlockHtml, '해당 월 발생한 대출 이자가 없습니다.')
+  ].join('');
 
   // Build Tablet/Landscape-only User Expense Analysis
   ensureUsersList(state);
@@ -1034,6 +1061,9 @@ function renderExpenseSubAnalysis() {
     </div>
   `;
 
+  document.querySelectorAll('#expenseAnalysisContainer .exp-group-header').forEach(hdr => {
+    hdr.addEventListener('click', () => hdr.parentElement.classList.toggle('collapsed'));
+  });
   document.querySelectorAll('#expenseAnalysisContainer .inst-header').forEach(hdr => {
     hdr.addEventListener('click', () => hdr.parentElement.classList.toggle('collapsed'));
   });
@@ -1067,6 +1097,6 @@ function renderExpenseSubAnalysis() {
     });
   }
   const expBtn = document.getElementById('expandAllInstBtn'), colBtn = document.getElementById('collapseAllInstBtn');
-  if (expBtn) expBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.remove('collapsed')));
-  if (colBtn) colBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.add('collapsed')));
+  if (expBtn) expBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block').forEach(b => b.classList.remove('collapsed')));
+  if (colBtn) colBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block').forEach(b => b.classList.add('collapsed')));
 }
