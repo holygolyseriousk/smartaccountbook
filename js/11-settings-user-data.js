@@ -730,19 +730,57 @@ function downloadTextFile(filename, content) {
   }, 100);
 }
 
+const ALL_SETTINGS_SECTIONS = ['categories', 'accounts', 'users'];
+const SETTINGS_SECTION_LABELS = { categories: '분류', accounts: '계좌', users: '사용자' };
+const selectedSettingsCats = new Set(ALL_SETTINGS_SECTIONS);
+
 function setDataSubTab(tabKey) {
   document.querySelectorAll('#dataSubTabs .data-sub-tab').forEach(b => {
     b.classList.toggle('active', b.dataset.dsub === tabKey);
   });
-  ['settings', 'txdata', 'reset'].forEach(k => {
-    document.getElementById(`data-sub-${k}`).classList.toggle('active', k === tabKey);
+  ['backup', 'restore', 'reset'].forEach(k => {
+    const panel = document.getElementById(`data-sub-${k}`);
+    if (panel) panel.classList.toggle('active', k === tabKey);
   });
-  if (tabKey === 'txdata') updateTxExportSummary();
+  if (tabKey === 'backup') {
+    updateSettingsExportSummary();
+    updateTxExportSummary();
+  }
 }
 
 document.querySelectorAll('#dataSubTabs .data-sub-tab').forEach(btn => {
   btn.addEventListener('click', () => setDataSubTab(btn.dataset.dsub));
 });
+
+function updateSettingsExportPillsUI() {
+  const allSelected = ALL_SETTINGS_SECTIONS.every(k => selectedSettingsCats.has(k));
+  document.querySelectorAll('#dataExportSetPills .data-cat-pill').forEach(btn => {
+    const k = btn.dataset.setcat;
+    if (k === 'all') btn.classList.toggle('active', allSelected);
+    else btn.classList.toggle('active', selectedSettingsCats.has(k));
+  });
+}
+
+function updateSettingsExportSummary() {
+  const el = document.getElementById('dataSetMatchSummary');
+  if (!el) return;
+  if (!selectedSettingsCats.size) {
+    el.innerHTML = `<span style="color:var(--col-expense);">백업할 기본설정 항목을 1개 이상 선택하세요.</span>`;
+    return;
+  }
+  const parts = [];
+  if (selectedSettingsCats.has('categories')) {
+    const cnt = ['income', 'expense', 'asset', 'debt'].reduce((s, sec) => s + ((state.categories[sec] || []).length), 0);
+    parts.push(`분류 ${cnt}개`);
+  }
+  if (selectedSettingsCats.has('accounts')) {
+    parts.push(`계좌/금융사 ${(state.accountHierarchy || []).length}개`);
+  }
+  if (selectedSettingsCats.has('users')) {
+    parts.push(`사용자 ${(state.users || []).length}명`);
+  }
+  el.innerHTML = `<span>대상: <strong style="color:var(--col-teal);">${parts.join(' · ')}</strong></span><span style="font-size:11px; color:var(--text-muted);">.txt 파일</span>`;
+}
 
 function initDataManagementModal() {
   const y = state.currentYear, m = state.currentMonth;
@@ -752,14 +790,18 @@ function initDataManagementModal() {
   document.getElementById('dataExpEndDisp').textContent = formatCompactDateDisplay(dataExpEndIso);
   pendingImportTxPayload = null;
   document.getElementById('importTxFileInput').value = '';
-  document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 파일을 선택하세요)';
+  document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
   document.getElementById('confirmImportTxBtn').disabled = true;
+  const modeWrap = document.getElementById('dataImportModeWrap');
+  if (modeWrap) modeWrap.style.display = 'none';
+  updateSettingsExportPillsUI();
+  updateSettingsExportSummary();
   updateExportCatPillsUI();
   updateTxExportSummary();
 }
 
 /* ---- 1) 현재 설정 세팅값 텍스트 백업 / 복원 ---- */
-function buildSettingsBackupPayload() {
+function buildSettingsBackupPayload(selectedSet = null) {
   ensureCategoryHierarchy(state);
   const cleanCategories = {};
   ['income', 'expense', 'asset', 'debt'].forEach(sec => {
@@ -854,22 +896,31 @@ function buildSettingsBackupPayload() {
     }))
   }));
 
+  const incSet = selectedSet instanceof Set ? selectedSet : new Set(ALL_SETTINGS_SECTIONS);
+  const includedSections = ALL_SETTINGS_SECTIONS.filter(k => incSet.has(k));
+  const settingsObj = {};
+  if (incSet.has('categories')) {
+    settingsObj.categories = cleanCategories;
+  }
+  if (incSet.has('accounts')) {
+    settingsObj.rentConversionRate = Number(state.rentConversionRate ?? 0);
+    settingsObj.accountHierarchy = cleanAccounts;
+    settingsObj.paymentHierarchy = cleanPayments;
+  }
+  if (incSet.has('users')) {
+    settingsObj.users = (state.users || getDefaultUsers()).map(u => ({
+      id: u.id,
+      name: u.name,
+      color: u.color || '#2563eb',
+      note: u.note || ''
+    }));
+  }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36',
+    appVersion: 'v36.46',
     exportedAt: new Date().toISOString(),
-    settings: {
-      rentConversionRate: Number(state.rentConversionRate ?? 0),
-      users: (state.users || getDefaultUsers()).map(u => ({
-        id: u.id,
-        name: u.name,
-        color: u.color || '#2563eb',
-        note: u.note || ''
-      })),
-      categories: cleanCategories,
-      accountHierarchy: cleanAccounts,
-      paymentHierarchy: cleanPayments
-    }
+    includedSections,
+    settings: settingsObj
   };
 }
 
@@ -1045,69 +1096,33 @@ function applySettingsBackupPayload(parsed) {
   renderAll();
 }
 
-document.getElementById('genSettingsTextBtn').addEventListener('click', () => {
-  const jsonStr = JSON.stringify(buildSettingsBackupPayload(), null, 2);
-  const ta = document.getElementById('settingsBackupTextarea');
-  ta.value = jsonStr;
-  ta.scrollTop = 0;
-  showToast('현재 설정 세팅값이 텍스트로 생성되었습니다.');
-});
-
-document.getElementById('copySettingsTextBtn').addEventListener('click', async () => {
-  const ta = document.getElementById('settingsBackupTextarea');
-  if (!ta.value.trim()) {
-    ta.value = JSON.stringify(buildSettingsBackupPayload(), null, 2);
-  }
-  try {
-    await navigator.clipboard.writeText(ta.value);
-    showToast('설정 백업 텍스트가 클립보드에 복사되었습니다.');
-  } catch (e) {
-    ta.select();
-    document.execCommand('copy');
-    showToast('설정 백업 텍스트가 복사되었습니다.');
-  }
-});
-
-document.getElementById('downloadSettingsTxtBtn').addEventListener('click', () => {
-  const ta = document.getElementById('settingsBackupTextarea');
-  const text = ta.value.trim() || JSON.stringify(buildSettingsBackupPayload(), null, 2);
-  ta.value = text;
-  const stamp = getTodayISO().replace(/-/g, '');
-  downloadTextFile(`smartview_설정백업_${stamp}.txt`, text);
-  showToast('설정 백업 .txt 파일이 저장되었습니다.');
-});
-
-document.getElementById('uploadSettingsTxtBtn').addEventListener('click', () => {
-  document.getElementById('uploadSettingsTxtInput').click();
-});
-
-document.getElementById('uploadSettingsTxtInput').addEventListener('change', e => {
-  const file = e.target.files && e.target.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    document.getElementById('settingsBackupTextarea').value = String(reader.result || '');
-    showToast(`'${file.name}' 파일을 불러왔습니다. '텍스트로 설정 복원'을 눌러 적용하세요.`);
-  };
-  reader.readAsText(file, 'utf-8');
-  e.target.value = '';
-});
-
-document.getElementById('restoreSettingsTextBtn').addEventListener('click', () => {
-  const raw = document.getElementById('settingsBackupTextarea').value.trim();
-  if (!raw) { showToast('복원할 설정 텍스트를 먼저 붙여넣어 주세요.'); return; }
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed.type !== 'smartview_settings_v1' || !parsed.settings) {
-      showToast('설정 백업 형식이 아닙니다. (smartview_settings_v1 필요)');
-      return;
+document.querySelectorAll('#dataExportSetPills .data-cat-pill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const k = btn.dataset.setcat;
+    if (k === 'all') {
+      const allSel = ALL_SETTINGS_SECTIONS.every(t => selectedSettingsCats.has(t));
+      if (allSel) selectedSettingsCats.clear();
+      else ALL_SETTINGS_SECTIONS.forEach(t => selectedSettingsCats.add(t));
+    } else {
+      if (selectedSettingsCats.has(k)) selectedSettingsCats.delete(k);
+      else selectedSettingsCats.add(k);
     }
-    if (!confirm('입력한 텍스트로 현재 분류·계좌·수수료·결제수단·임대전환율 설정을 복원하시겠습니까?')) return;
-    applySettingsBackupPayload(parsed);
-    showToast('설정 세팅값이 성공적으로 복원되었습니다.');
-  } catch (err) {
-    showToast('텍스트 파싱 오류: 올바른 JSON 백업 텍스트인지 확인하세요.');
-  }
+    updateSettingsExportPillsUI();
+    updateSettingsExportSummary();
+  });
+});
+
+document.getElementById('exportSettingsTxtBtn').addEventListener('click', () => {
+  if (!selectedSettingsCats.size) { showToast('백업할 기본설정 항목을 1개 이상 선택하세요.'); return; }
+  const payload = buildSettingsBackupPayload(selectedSettingsCats);
+  const secs = payload.includedSections || [];
+  const tag = secs.length === ALL_SETTINGS_SECTIONS.length
+    ? '전체'
+    : secs.map(k => SETTINGS_SECTION_LABELS[k] || k).join('_');
+  const stamp = getTodayISO().replace(/-/g, '');
+  const filename = `smartview_기본설정_${tag}_${stamp}.txt`;
+  downloadTextFile(filename, JSON.stringify(payload, null, 2));
+  showToast(`기본설정(${tag})이 '${filename}' 파일로 백업되었습니다.`);
 });
 
 /* ---- 2) 입력데이터값 입력분류별·기간별 .txt 내보내기 / 복원 ---- */
@@ -1231,14 +1246,42 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
     ? '전체'
     : (catsArr.length === 1 ? DATA_TX_META[catsArr[0]].label : `${DATA_TX_META[catsArr[0]].label}외${catsArr.length - 1}`);
 
+  const extraMeta = {};
+  if (selectedExportCats.has('asset') || selectedExportCats.has('payroll')) {
+    if (state.nationalPensionBase && typeof state.nationalPensionBase === 'object') {
+      extraMeta.nationalPensionBase = JSON.parse(JSON.stringify(state.nationalPensionBase));
+    }
+  }
+  if (selectedExportCats.has('asset')) {
+    const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+    if (reGrp && Array.isArray(reGrp.items) && reGrp.items.length) {
+      extraMeta.realestateMeta = reGrp.items.map(it => ({
+        sourceAssetTxId: it.sourceAssetTxId || '',
+        name: it.name || '',
+        location: it.location || '',
+        propType: it.propType || '부동산',
+        currentValue: Number(it.currentValue) || 0,
+        monthlyRent: Number(it.monthlyRent) || 0,
+        lawdCd: it.lawdCd || '',
+        complexName: it.complexName || '',
+        areaSqm: Number(it.areaSqm) || 0,
+        lastRealPriceDate: it.lastRealPriceDate || ''
+      }));
+    }
+  }
+  if (selectedExportCats.has('payroll') && Number(state.annualSalaryOverride) > 0) {
+    extraMeta.annualSalaryOverride = Number(state.annualSalaryOverride) || 0;
+  }
+
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36',
+    appVersion: 'v36.46',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
     counts,
     totalCount: total,
+    meta: extraMeta,
     data
   };
 
@@ -1254,30 +1297,56 @@ document.getElementById('pickImportTxFileBtn').addEventListener('click', () => {
 document.getElementById('importTxFileInput').addEventListener('change', e => {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
+  const modeWrap = document.getElementById('dataImportModeWrap');
   const reader = new FileReader();
   reader.onload = () => {
     try {
       const parsed = JSON.parse(String(reader.result || ''));
-      if (!parsed || parsed.type !== 'smartview_transactions_v1' || !parsed.data || typeof parsed.data !== 'object') {
-        pendingImportTxPayload = null;
-        document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">오류: 올바른 입력데이터 .txt 파일이 아닙니다.</span>`;
-        document.getElementById('confirmImportTxBtn').disabled = true;
+      if (parsed && parsed.type === 'smartview_settings_v1' && parsed.settings) {
+        const cfg = parsed.settings;
+        const secLabels = [];
+        if (cfg.categories) secLabels.push('분류');
+        if (Array.isArray(cfg.accountHierarchy) || Array.isArray(cfg.paymentHierarchy)) secLabels.push('계좌');
+        if (Array.isArray(cfg.users)) secLabels.push(`사용자 ${cfg.users.length}명`);
+        if (!secLabels.length) {
+          pendingImportTxPayload = null;
+          if (modeWrap) modeWrap.style.display = 'none';
+          document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">복구할 기본설정 항목이 비어 있습니다.</span>`;
+          document.getElementById('confirmImportTxBtn').disabled = true;
+          return;
+        }
+        pendingImportTxPayload = parsed;
+        if (modeWrap) modeWrap.style.display = 'none';
+        document.getElementById('importTxFileInfo').innerHTML = `<strong>${file.name}</strong> [기본설정 백업]<br/><span style="color:var(--col-teal);">포함 항목: ${secLabels.join(' · ')}</span>`;
+        document.getElementById('confirmImportTxBtn').disabled = false;
         return;
       }
-      const includedTypes = ALL_TX_TYPES.filter(k => Array.isArray(parsed.data[k]));
-      if (!includedTypes.length) {
-        pendingImportTxPayload = null;
-        document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">복원할 입력데이터 항목이 비어 있습니다.</span>`;
-        document.getElementById('confirmImportTxBtn').disabled = true;
+
+      if (parsed && parsed.type === 'smartview_transactions_v1' && parsed.data && typeof parsed.data === 'object') {
+        const includedTypes = ALL_TX_TYPES.filter(k => Array.isArray(parsed.data[k]));
+        if (!includedTypes.length) {
+          pendingImportTxPayload = null;
+          if (modeWrap) modeWrap.style.display = 'none';
+          document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">복구할 데이터 항목이 비어 있습니다.</span>`;
+          document.getElementById('confirmImportTxBtn').disabled = true;
+          return;
+        }
+        pendingImportTxPayload = parsed;
+        if (modeWrap) modeWrap.style.display = '';
+        const summaryStr = includedTypes.map(k => `${DATA_TX_META[k].label} ${parsed.data[k].length}건`).join(' · ');
+        const periodStr = (parsed.period && parsed.period.label) ? ` [${parsed.period.label}]` : '';
+        document.getElementById('importTxFileInfo').innerHTML = `<strong>${file.name}</strong> [데이터 백업]${periodStr}<br/><span style="color:var(--col-income);">${summaryStr}</span>`;
+        document.getElementById('confirmImportTxBtn').disabled = false;
         return;
       }
-      pendingImportTxPayload = parsed;
-      const summaryStr = includedTypes.map(k => `${DATA_TX_META[k].label} ${parsed.data[k].length}건`).join(' · ');
-      const periodStr = (parsed.period && parsed.period.label) ? ` [${parsed.period.label}]` : '';
-      document.getElementById('importTxFileInfo').innerHTML = `<strong>${file.name}</strong>${periodStr}<br/><span style="color:var(--col-income);">${summaryStr}</span>`;
-      document.getElementById('confirmImportTxBtn').disabled = false;
+
+      pendingImportTxPayload = null;
+      if (modeWrap) modeWrap.style.display = 'none';
+      document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">오류: 올바른 가계자산관리앱 .txt 백업 파일이 아닙니다.</span>`;
+      document.getElementById('confirmImportTxBtn').disabled = true;
     } catch (err) {
       pendingImportTxPayload = null;
+      if (modeWrap) modeWrap.style.display = 'none';
       document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">파일 읽기 오류: 올바른 .txt 백업 파일인지 확인하세요.</span>`;
       document.getElementById('confirmImportTxBtn').disabled = true;
     }
@@ -1287,17 +1356,35 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
 });
 
 document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
-  if (!pendingImportTxPayload || !pendingImportTxPayload.data) {
-    showToast('먼저 복원할 .txt 파일을 선택하세요.');
+  if (!pendingImportTxPayload) {
+    showToast('먼저 복구할 .txt 파일을 선택하세요.');
+    return;
+  }
+
+  // Case A: Settings Backup (.txt)
+  if (pendingImportTxPayload.type === 'smartview_settings_v1' && pendingImportTxPayload.settings) {
+    if (!confirm('선택한 기본설정 .txt 파일로 해당 설정 항목을 복구하시겠습니까?')) return;
+    applySettingsBackupPayload(pendingImportTxPayload);
+    pendingImportTxPayload = null;
+    document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
+    document.getElementById('confirmImportTxBtn').disabled = true;
+    updateSettingsExportSummary();
+    showToast('기본설정이 성공적으로 복구되었습니다.');
+    return;
+  }
+
+  // Case B: Transactions Data Backup (.txt)
+  if (!pendingImportTxPayload.data) {
+    showToast('복구할 데이터가 없습니다.');
     return;
   }
   const mode = document.getElementById('dataImportMode').value || 'merge';
   const data = pendingImportTxPayload.data;
   const includedTypes = ALL_TX_TYPES.filter(k => Array.isArray(data[k]));
-  const modeLabel = mode === 'replace' ? '분류별 덮어쓰기' : '병합 복원';
+  const modeLabel = mode === 'replace' ? '분류별 덮어쓰기' : '병합 복구';
   const catLabels = includedTypes.map(k => `${DATA_TX_META[k].label}(${data[k].length}건)`).join(', ');
 
-  if (!confirm(`[${modeLabel}] 방식으로 ${catLabels} 데이터를 복원하시겠습니까?`)) return;
+  if (!confirm(`[${modeLabel}] 방식으로 ${catLabels} 데이터를 복구하시겠습니까?`)) return;
 
   let addedTotal = 0;
 
@@ -1367,6 +1454,39 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
     });
   });
 
+  // Restore extra metadata (국민연금 기존적립분, 부동산 실거래가 메타, 연봉 오버라이드)
+  const meta = pendingImportTxPayload.meta;
+  if (meta && typeof meta === 'object') {
+    if (meta.nationalPensionBase && typeof meta.nationalPensionBase === 'object') {
+      state.nationalPensionBase = JSON.parse(JSON.stringify(meta.nationalPensionBase));
+    }
+    if (typeof meta.annualSalaryOverride === 'number' && meta.annualSalaryOverride > 0) {
+      state.annualSalaryOverride = meta.annualSalaryOverride;
+    }
+    if (Array.isArray(meta.realestateMeta) && meta.realestateMeta.length) {
+      const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+      if (reGrp && Array.isArray(reGrp.items)) {
+        meta.realestateMeta.forEach(rm => {
+          const target = reGrp.items.find(it =>
+            (rm.sourceAssetTxId && it.sourceAssetTxId === rm.sourceAssetTxId) ||
+            (rm.name && it.name === rm.name)
+          );
+          if (target) {
+            if (rm.location) target.location = rm.location;
+            if (rm.propType) target.propType = rm.propType;
+            if (Number(rm.currentValue) > 0) target.currentValue = Number(rm.currentValue);
+            if (Number(rm.monthlyRent) > 0) target.monthlyRent = Number(rm.monthlyRent);
+            if (rm.lawdCd) target.lawdCd = rm.lawdCd;
+            if (rm.complexName) target.complexName = rm.complexName;
+            if (Number(rm.areaSqm) > 0) target.areaSqm = Number(rm.areaSqm);
+            if (rm.lastRealPriceDate) target.lastRealPriceDate = rm.lastRealPriceDate;
+          }
+        });
+      }
+    }
+  }
+
+  ensureCategoryHierarchy(state);
   recomputeAllDerivedLedgers();
   saveState();
   resetExpEditMode();
@@ -1378,8 +1498,10 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
   renderAll();
 
   pendingImportTxPayload = null;
-  document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 파일을 선택하세요)';
+  document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
   document.getElementById('confirmImportTxBtn').disabled = true;
+  const modeWrap = document.getElementById('dataImportModeWrap');
+  if (modeWrap) modeWrap.style.display = 'none';
   updateTxExportSummary();
-  showToast(`입력데이터 ${addedTotal}건이 복원(${modeLabel})되었습니다.`);
+  showToast(`데이터 ${addedTotal}건이 복구(${modeLabel})되었습니다.`);
 });
