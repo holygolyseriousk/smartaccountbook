@@ -511,3 +511,32 @@
       display: flex;
     }
   }
+
+  /* v36.37 Disposed / Matured Asset Row Styling */
+  .detail-table tr.disposed-row td {
+    opacity: 0.56;
+    color: var(--text-muted);
+  }
+  .disposed-pill {
+    display: inline-block;
+    font-size: 9.5px;
+    font-weight: 800;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    color: var(--text-muted);
+    margin-left: 4px;
+    vertical-align: middle;
+  }
+  .disposed-pill.matured {
+    background: rgba(13, 148, 136, 0.12);
+    border-color: rgba(13, 148, 136, 0.35);
+    color: var(--col-teal);
+  }
+  .repay-seg-btn.active[data-dep-type],
+  .repay-seg-btn.active[data-tax-type] {
+    background: var(--col-teal);
+    border-color: var(--col-teal);
+    color: #fff;
+  }

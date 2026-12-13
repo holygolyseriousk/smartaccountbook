@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.36" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.36" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.36" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.36" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.36" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.36" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.37" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.37" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.37" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.37" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.37" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.37" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.36</span>
+      <span class="version-text">v36.37</span>
     </div>
   </header>
 
@@ -862,7 +862,7 @@
             <!-- 구분: 취득 / 매도 -->
             <div class="action-seg-bar" id="assetActionSeg">
               <button type="button" class="action-seg-btn active" data-asset-action="acquire">자산 취득 (+)</button>
-              <button type="button" class="action-seg-btn" data-asset-action="dispose">자산 매도 (-)</button>
+              <button type="button" class="action-seg-btn" data-asset-action="dispose">자산 처분 (-)</button>
             </div>
             <input type="hidden" id="assetActionType" value="acquire" />
 
@@ -903,8 +903,9 @@
 
               <div class="exp-col-stack">
                 <div class="field">
-                  <label>자산명 / 물건명</label>
+                  <label id="assetItemNameLabel">자산명 / 물건명</label>
                   <input type="text" id="assetItemNameInput" placeholder="예: 판교 오피스텔, 정기예금 1호, KRX 금현물" />
+                  <select id="assetDisposeTargetSelect" style="display:none;"></select>
                 </div>
 
                 <div class="debt-cat-acct-row">
@@ -952,6 +953,58 @@
               </div>
             </div>
 
+            <!-- 예적금 전용 옵션: 예금/적금 · 과세/저율과세/비과세 -->
+            <div id="assetDepositOptsBox" class="exp-sub-card" style="display:none; margin-bottom:9px; padding:8px 10px;">
+              <div style="display:grid; grid-template-columns:1fr 1.5fr; gap:8px; align-items:end;">
+                <div class="field">
+                  <label>상품 유형</label>
+                  <div class="repay-seg" id="assetDepTypeSeg">
+                    <button type="button" class="repay-seg-btn active" data-dep-type="deposit" style="height:32px; font-size:11.5px;">예금</button>
+                    <button type="button" class="repay-seg-btn" data-dep-type="installment" style="height:32px; font-size:11.5px;">적금</button>
+                  </div>
+                  <input type="hidden" id="assetDepTypeVal" value="deposit" />
+                </div>
+                <div class="field">
+                  <label>과세 구분 (세후이자 자동계산)</label>
+                  <div class="repay-seg" id="assetTaxTypeSeg" style="grid-template-columns:repeat(3, 1fr);">
+                    <button type="button" class="repay-seg-btn active" data-tax-type="normal" style="height:32px; font-size:11px;">과세 15.4%</button>
+                    <button type="button" class="repay-seg-btn" data-tax-type="low" style="height:32px; font-size:11px;">저율 1.4%</button>
+                    <button type="button" class="repay-seg-btn" data-tax-type="exempt" style="height:32px; font-size:11px;">비과세 0%</button>
+                  </div>
+                  <input type="hidden" id="assetTaxTypeVal" value="normal" />
+                </div>
+              </div>
+            </div>
+
+            <!-- 부동산 처분 전용: 수수료 · 제세공과금 -->
+            <div id="assetDisposeReCostBox" class="exp-sub-card" style="display:none; margin-bottom:9px; padding:8px 10px;">
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                <div class="field">
+                  <label>처분 수수료 (중개보수 등 · 원)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="assetDisposeFeeInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                </div>
+                <div class="field">
+                  <label>제세공과금 (양도세 등 · 원)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="assetDisposeTaxInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                </div>
+              </div>
+            </div>
+
+            <!-- 예적금 수기 처분 전용: 중도해지 체크배지 · 최종 이자 -->
+            <div id="assetEarlyCancelBox" class="exp-sub-card" style="display:none; margin-bottom:9px; padding:8px 10px;">
+              <div style="display:grid; grid-template-columns:auto 1fr; gap:10px; align-items:end;">
+                <div class="field">
+                  <label>해지 구분</label>
+                  <button type="button" id="assetEarlyCancelBtn" class="color-toggle-btn on opt-pill-btn" style="height:34px; font-size:12px;">중도해지</button>
+                  <input type="hidden" id="assetEarlyCancelVal" value="1" />
+                </div>
+                <div class="field" id="assetFinalInterestWrap">
+                  <label>최종 수령 이자 (세후 · 원 · 금융소득 반영)</label>
+                  <input type="text" inputmode="numeric" data-comma-input="int" id="assetFinalInterestInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+                </div>
+              </div>
+            </div>
+
             <!-- 미리보기 바 -->
             <div id="assetPreviewBox" class="sec-preview-box" style="border-left-color:var(--col-teal); margin-bottom:10px;"></div>
 
@@ -973,7 +1026,7 @@
             <select id="assetFilterAction" title="구분별 필터">
               <option value="ALL">전체 구분</option>
               <option value="acquire">취득</option>
-              <option value="dispose">매도</option>
+              <option value="dispose">처분</option>
             </select>
             <select id="assetFilterCat" title="자산종류별 필터"></select>
             <select id="assetFilterBank" title="금융사별 필터"></select>
@@ -1830,17 +1883,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.36"></script>
-  <script src="js/02-ledger-utils.js?v=36.36"></script>
-  <script src="js/03-dashboard.js?v=36.36"></script>
-  <script src="js/04-analysis.js?v=36.36"></script>
-  <script src="js/05-invest.js?v=36.36"></script>
-  <script src="js/06-input-expense.js?v=36.36"></script>
-  <script src="js/07-input-income-payroll.js?v=36.36"></script>
-  <script src="js/08-input-asset-debt.js?v=36.36"></script>
-  <script src="js/09-input-securities.js?v=36.36"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.36"></script>
-  <script src="js/11-settings-user-data.js?v=36.36"></script>
-  <script src="js/12-app-init.js?v=36.36"></script>
+  <script src="js/01-state.js?v=36.37"></script>
+  <script src="js/02-ledger-utils.js?v=36.37"></script>
+  <script src="js/03-dashboard.js?v=36.37"></script>
+  <script src="js/04-analysis.js?v=36.37"></script>
+  <script src="js/05-invest.js?v=36.37"></script>
+  <script src="js/06-input-expense.js?v=36.37"></script>
+  <script src="js/07-input-income-payroll.js?v=36.37"></script>
+  <script src="js/08-input-asset-debt.js?v=36.37"></script>
+  <script src="js/09-input-securities.js?v=36.37"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.37"></script>
+  <script src="js/11-settings-user-data.js?v=36.37"></script>
+  <script src="js/12-app-init.js?v=36.37"></script>
 </body>
 </html>

@@ -5,6 +5,103 @@
    qty, account cash (예수금), pension YTD deposits (연말정산 잔여한도),
    and syncs totals into Dashboard & Invest Analysis.
 */
+function isTabletDateMode() {
+  return typeof window !== 'undefined' && window.innerWidth >= 768;
+}
+
+function getActiveCutoffDateISO() {
+  const y = Number(state.currentYear) || new Date().getFullYear();
+  const m = Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+  if (isTabletDateMode()) {
+    const d = Math.max(1, Math.min(maxD, Number(state.currentDay) || maxD));
+    return `${y}-${pad2(m)}-${pad2(d)}`;
+  }
+  return `${y}-${pad2(m)}-${pad2(maxD)}`;
+}
+
+function calcDepositAfterTaxInterest({ amount = 0, rate = 0, startDate = '', endDate = '', depositType = 'deposit', taxType = 'normal' }) {
+  const principal = Number(amount) || 0;
+  const r = (Number(rate) || 0) / 100;
+  let months = 12;
+  if (startDate && endDate && endDate > startDate) {
+    const [sy, sm, sd] = startDate.split('-').map(Number);
+    const [ey, em, ed] = endDate.split('-').map(Number);
+    const diffM = (ey - sy) * 12 + (em - sm) + ((ed - sd) >= 15 ? 1 : 0);
+    months = Math.max(1, diffM);
+  }
+  const gross = depositType === 'installment'
+    ? Math.round(principal * r * ((months + 1) / 24))
+    : Math.round(principal * r * (months / 12));
+  const taxRate = taxType === 'exempt' ? 0 : (taxType === 'low' ? 0.014 : 0.154);
+  const tax = Math.round(gross * taxRate);
+  const net = Math.max(0, gross - tax);
+  return { gross, tax, net, months, taxRate };
+}
+
+function recomputeDepositMaturityAndInterest() {
+  const cutoffIso = getActiveCutoffDateISO();
+  const autoInterests = [];
+
+  const assetTxs = (state.assetTransactions || []).slice();
+  const depAcquires = assetTxs.filter(tx =>
+    (tx.action || 'acquire') === 'acquire' && /예금|적금|예적금|청약/.test(String(tx.category || ''))
+  );
+  const depDisposes = assetTxs.filter(tx =>
+    (tx.action || 'acquire') === 'dispose' && /예금|적금|예적금|청약/.test(String(tx.category || ''))
+  );
+
+  // 1) Manual early cancel / manual dispose with finalInterest -> add to 금융소득
+  depDisposes.forEach(tx => {
+    const fi = Number(tx.finalInterest) || 0;
+    if (fi > 0 && tx.date) {
+      autoInterests.push({
+        id: `dint_man_${tx.id}`,
+        date: tx.date,
+        user: tx.owner || '본인',
+        cat1: '금융소득',
+        cat2: '예적금 이자',
+        amount: fi,
+        memo: `${tx.itemName || tx.category} ${tx.isEarlyCancel ? '중도해지' : '해지'} 이자`
+      });
+    }
+  });
+
+  // 2) Auto maturity for deposits whose endDate <= cutoffIso and not manually disposed
+  depAcquires.forEach(tx => {
+    if (!tx.endDate) return;
+    const isManuallyDisposed = depDisposes.some(d =>
+      (d.targetAssetTxId && d.targetAssetTxId === tx.id) ||
+      (d.bank === tx.bank && d.account === tx.account && (d.itemName || d.category) === (tx.itemName || tx.category) && (d.date || '') >= (tx.date || ''))
+    );
+    if (isManuallyDisposed) return;
+
+    const calc = calcDepositAfterTaxInterest({
+      amount: tx.amount,
+      rate: tx.rate,
+      startDate: tx.date,
+      endDate: tx.endDate,
+      depositType: tx.depositType || (/적금/.test(String(tx.account || tx.itemName || '')) ? 'installment' : 'deposit'),
+      taxType: tx.taxType || 'normal'
+    });
+
+    if (calc.net > 0) {
+      autoInterests.push({
+        id: `dint_mat_${tx.id}`,
+        date: tx.endDate,
+        user: tx.owner || '본인',
+        cat1: '금융소득',
+        cat2: '예적금 이자',
+        amount: calc.net,
+        isAutoMaturity: true,
+        memo: `${tx.itemName || tx.account || tx.category} 만기상환 세후이자`
+      });
+    }
+  });
+
+  state.autoDepositInterestTxs = autoInterests;
+}
+
 function recomputeSecuritiesFromLedger() {
   const secGroup = (state.assetDetails || []).find(g => g.catId === 'ast_sec');
   const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
@@ -55,11 +152,10 @@ function recomputeSecuritiesFromLedger() {
   });
 
   const curYear = Number(state.currentYear);
-  const cutoffYM = ymKey(state.currentYear, state.currentMonth);
+  const cutoffIso = getActiveCutoffDateISO();
 
   sortedTxs.forEach(tx => {
-    const txYM = (tx.date || '').slice(0, 7);
-    if (txYM && txYM > cutoffYM) return; // 미래 예정 거래는 선택 월 기준에서 제외
+    if (tx.date && tx.date > cutoffIso) return; // 기준일 이후 예정 거래 제외
     const acctKey = `${tx.institution}|${tx.account}`;
     const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
     const groupCatId = tx.groupCatId || (accInfo ? accInfo.groupCatId : 'ast_sec');
@@ -230,6 +326,12 @@ function recomputeSecuritiesDividendIncome() {
   if (!finIncCat) return;
 
   const divByYM = getSecuritiesDividendMapByYM(null);
+  const depIntByYM = {};
+  (state.autoDepositInterestTxs || []).forEach(tx => {
+    const ym = (tx.date || '').slice(0, 7);
+    if (!ym) return;
+    depIntByYM[ym] = (depIntByYM[ym] || 0) + (Number(tx.amount) || 0);
+  });
   const manualFinByYM = {};
   (state.incomeTransactions || []).forEach(tx => {
     if (tx.cat1 !== '금융소득') return;
@@ -243,6 +345,7 @@ function recomputeSecuritiesDividendIncome() {
   const allKeys = new Set([
     ...Object.keys(baseMap),
     ...Object.keys(divByYM),
+    ...Object.keys(depIntByYM),
     ...Object.keys(manualFinByYM),
     ...Object.keys(finIncCat.history || {}),
     ymKey(state.currentYear, state.currentMonth)
@@ -252,8 +355,9 @@ function recomputeSecuritiesDividendIncome() {
   allKeys.forEach(k => {
     const baseVal = Number(baseMap[k]) || 0;
     const divVal = Number(divByYM[k]) || 0;
+    const depIntVal = Number(depIntByYM[k]) || 0;
     const manVal = Number(manualFinByYM[k]) || 0;
-    nextHistory[k] = baseVal + divVal + manVal;
+    nextHistory[k] = baseVal + divVal + depIntVal + manVal;
   });
   finIncCat.history = nextHistory;
 
@@ -601,7 +705,7 @@ function recomputeNonSecAssetDetails() {
   const depGrp = (state.assetDetails || []).find(g => g.type === 'deposit' || g.catId === 'ast_dep');
   const cashGrp = (state.assetDetails || []).find(g => g.type === 'cash' || g.catId === 'ast_cash');
   const etcGrp = (state.assetDetails || []).find(g => g.type === 'etc' || g.catId === 'ast_etc');
-  const cutoffYM = ymKey(state.currentYear, state.currentMonth);
+  const cutoffIso = getActiveCutoffDateISO();
 
   const classifyGroup = (catName) => {
     const n = String(catName || '').trim();
@@ -620,12 +724,12 @@ function recomputeNonSecAssetDetails() {
   );
 
   sorted.forEach(tx => {
-    const txYM = (tx.date || '').slice(0, 7);
-    if (txYM && txYM > cutoffYM) return;
+    if (tx.date && tx.date > cutoffIso) return;
     const gType = classifyGroup(tx.category);
     if (!gType) return;
 
-    const dir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
+    const act = tx.action || 'acquire';
+    const dir = act === 'dispose' ? -1 : 1;
     const amt = Number(tx.amount) || 0;
     const bank = (tx.bank || '직접입력').trim();
     const acct = (tx.account || '기본 계좌').trim();
@@ -635,25 +739,49 @@ function recomputeNonSecAssetDetails() {
     if (gType === 'deposit' || gType === 'cash') {
       const targetMap = gType === 'deposit' ? depMap : cashMap;
       if (!targetMap.has(key)) {
+        const autoDepType = tx.depositType || (/적금/.test(`${acct} ${prod}`) ? 'installment' : 'deposit');
         targetMap.set(key, {
+          sourceAssetTxId: tx.id,
           institution: bank,
           bank,
           account: acct,
           product: prod,
+          startDate: tx.date || '',
+          endDate: tx.endDate || '',
+          depositType: autoDepType,
+          taxType: tx.taxType || 'normal',
           period: tx.endDate ? `${tx.date || ''} ~ ${tx.endDate}` : (tx.category || (gType === 'deposit' ? '예적금' : '입출금')),
           rate: Number(tx.rate) || 0,
-          balance: 0
+          balance: 0,
+          origPrincipal: 0,
+          isDisposed: false,
+          disposeLabel: ''
         });
       }
       const row = targetMap.get(key);
-      row.balance += dir * amt;
       if (dir > 0) {
+        row.balance += amt;
+        row.origPrincipal += amt;
         if (Number(tx.rate) > 0) row.rate = Number(tx.rate);
-        if (tx.endDate) row.period = `${tx.date || ''} ~ ${tx.endDate}`;
+        if (tx.endDate) {
+          row.endDate = tx.endDate;
+          row.period = `${tx.date || ''} ~ ${tx.endDate}`;
+        }
+        if (tx.depositType) row.depositType = tx.depositType;
+        if (tx.taxType) row.taxType = tx.taxType;
+        row.isDisposed = false;
+        row.disposeLabel = '';
+      } else {
+        row.balance = Math.max(0, row.balance - amt);
+        if (row.balance <= 0) {
+          row.isDisposed = true;
+          row.disposeLabel = tx.isEarlyCancel ? '중도해지' : '처분완료';
+        }
       }
     } else {
       if (!etcMap.has(key)) {
         etcMap.set(key, {
+          sourceAssetTxId: tx.id,
           institution: bank,
           account: acct,
           name: prod,
@@ -661,18 +789,72 @@ function recomputeNonSecAssetDetails() {
           tags: tx.category ? [`#${tx.category.replace(/\s+/g, '')}`] : [],
           qty: 1,
           avgPrice: 0,
-          curPrice: 0
+          curPrice: 0,
+          isDisposed: false,
+          disposeLabel: ''
         });
       }
       const row = etcMap.get(key);
-      row.avgPrice = Math.max(0, row.avgPrice + dir * amt);
-      row.curPrice = row.avgPrice;
+      if (dir > 0) {
+        row.avgPrice += amt;
+        row.curPrice = row.avgPrice;
+        row.isDisposed = false;
+        row.disposeLabel = '';
+      } else {
+        row.avgPrice = Math.max(0, row.avgPrice - amt);
+        row.curPrice = row.avgPrice;
+        if (row.curPrice <= 0) {
+          row.isDisposed = true;
+          row.disposeLabel = '처분완료';
+        }
+      }
     }
   });
 
-  if (depGrp) depGrp.items = [...depMap.values()].filter(it => it.balance > 0);
-  if (cashGrp) cashGrp.items = [...cashMap.values()].filter(it => it.balance > 0);
-  if (etcGrp) etcGrp.items = [...etcMap.values()].filter(it => it.curPrice > 0);
+  // Auto-maturity for deposit items whose endDate <= cutoffIso
+  depMap.forEach(row => {
+    if (!row.isDisposed && row.endDate && row.endDate <= cutoffIso) {
+      row.balance = 0;
+      row.isDisposed = true;
+      row.disposeLabel = '만기상환';
+    }
+    const calc = calcDepositAfterTaxInterest({
+      amount: row.isDisposed ? row.origPrincipal : row.balance,
+      rate: row.rate,
+      startDate: row.startDate,
+      endDate: row.endDate,
+      depositType: row.depositType,
+      taxType: row.taxType
+    });
+    row.netInterest = calc.net;
+  });
+
+  if (depGrp) {
+    depGrp.items = [...depMap.values()].filter(it => !it.isDisposed && it.balance > 0);
+    depGrp.disposedItems = [...depMap.values()].filter(it => it.isDisposed);
+  }
+  if (cashGrp) {
+    cashGrp.items = [...cashMap.values()].filter(it => !it.isDisposed && it.balance > 0);
+    cashGrp.disposedItems = [...cashMap.values()].filter(it => it.isDisposed);
+  }
+  if (etcGrp) {
+    etcGrp.items = [...etcMap.values()].filter(it => !it.isDisposed && it.curPrice > 0);
+    etcGrp.disposedItems = [...etcMap.values()].filter(it => it.isDisposed);
+  }
+
+  // Sync active deposit/cash/etc totals to Dashboard for current YM
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const syncCat = (catId, grp) => {
+    if (!grp) return;
+    const cat = (state.categories.asset || []).find(c => c.id === catId);
+    if (cat && (grp.items.length || (grp.disposedItems && grp.disposedItems.length))) {
+      cat.history = cat.history || {};
+      cat.history[curKey] = calcAssetGroupTotal(grp);
+    }
+  };
+  syncCat('ast_dep', depGrp);
+  syncCat('ast_cash', cashGrp);
+  syncCat('ast_etc', etcGrp);
 }
 
 function recomputeNationalPension() {
@@ -735,6 +917,7 @@ function recomputeNationalPension() {
 function recomputeAllDerivedLedgers() {
   recomputeSecuritiesFromLedger();
   recomputeNationalPension();
+  recomputeDepositMaturityAndInterest();
   recomputeNonSecAssetDetails();
   recomputeSecuritiesDividendIncome();
   recomputeSecuritiesCapitalGainIncome();
@@ -1032,6 +1215,7 @@ document.getElementById('todayMonthBtn').addEventListener('click', () => {
   const now = new Date();
   state.currentYear = now.getFullYear();
   state.currentMonth = now.getMonth() + 1;
+  state.currentDay = now.getDate();
   recomputeAllDerivedLedgers();
   saveState();
   renderAll();

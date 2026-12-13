@@ -131,10 +131,22 @@ function renderIncomeSubAnalysis() {
       isSecCapGain: true
     }));
 
+  const depIntIncTxs = (state.autoDepositInterestTxs || []).map(tx => ({
+    id: tx.id,
+    date: tx.date,
+    user: tx.user || primaryUser,
+    cat1: '금융소득',
+    cat2: '예적금 이자',
+    amount: Number(tx.amount) || 0,
+    isVirtual: false,
+    isDepInt: true
+  }));
+
   const allIncTxs = [
     ...(state.incomeTransactions || []).map(t => ({ ...t, isVirtual: false })),
     ...(state.virtualIncomeTransactions || []).map(t => ({ ...t, isVirtual: true })),
     ...secDivIncTxs,
+    ...depIntIncTxs,
     ...secCapGainIncTxs
   ].filter(t => isUserSelected(t.user || primaryUser));
 

@@ -127,6 +127,13 @@ function getFilteredCatValue(secKey, cat, y, m) {
           return sum + (Number(tx.amount) || 0);
         }, 0)
       : 0;
+    const depIntSum = (cat.id === 'inc_2' || cat.name === '금융소득')
+      ? (state.autoDepositInterestTxs || []).reduce((sum, tx) => {
+          if (!(tx.date || '').startsWith(key)) return sum;
+          if (!isUserSelected(tx.user || primaryUser)) return sum;
+          return sum + (Number(tx.amount) || 0);
+        }, 0)
+      : 0;
     const capGainSum = (cat.id === 'inc_4' || cat.name === '양도·기타소득')
       ? Math.max(0, (state.secTransactions || []).reduce((sum, tx) => {
           if (tx.txType !== 'sell') return sum;
@@ -137,7 +144,7 @@ function getFilteredCatValue(secKey, cat, y, m) {
           return sum + (Number(tx._realizedGain) || 0);
         }, 0))
       : 0;
-    return cashSum + virtSum + divSum + capGainSum;
+    return cashSum + virtSum + divSum + depIntSum + capGainSum;
   }
 
   if (secKey === 'asset') {
@@ -204,7 +211,8 @@ function renderDashboard() {
   renderUserFilterBarInto('dashUserFilterBar');
   const { currentYear: y, currentMonth: m } = state;
   const prev = getPrevYM(y, m, 1);
-  document.getElementById('headerDateLabel').textContent = `${y}.${pad2(m)}`;
+  const hdrIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : `${y}-${pad2(m)}-01`;
+  document.getElementById('headerDateLabel').textContent = (typeof isTabletDateMode === 'function' && isTabletDateMode()) ? hdrIso.replace(/-/g, '.') : `${y}.${pad2(m)}`;
   const ml = document.getElementById('inputMonthLabel');
   if (ml) ml.textContent = `${y}.${pad2(m)}`;
 
@@ -461,6 +469,19 @@ function buildWheel(listEl, values, formatter, selectedVal, onChange) {
 }
 
 document.getElementById('dateTriggerBtn').addEventListener('click', () => {
+  if (typeof isTabletDateMode === 'function' && isTabletDateMode()) {
+    openFullDatePicker(getActiveCutoffDateISO(), iso => {
+      const [ny, nm, nd] = iso.split('-').map(Number);
+      state.currentYear = ny;
+      state.currentMonth = nm;
+      state.currentDay = nd;
+      recomputeAllDerivedLedgers();
+      saveState();
+      renderAll();
+      showToast(`${ny}.${pad2(nm)}.${pad2(nd)} 기준으로 변경되었습니다.`);
+    });
+    return;
+  }
   tempYear = state.currentYear; tempMonth = state.currentMonth;
   updatePickerPreview();
   document.getElementById('dialModal').classList.add('open');
