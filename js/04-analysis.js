@@ -817,8 +817,58 @@ function renderExpenseSubAnalysis() {
     `;
   }).join('');
 
-  const finalInstBlocksHtml = instBlocksHtml.trim()
-    ? instBlocksHtml
+  // Financial Cost (대출 이자 상환분) block for 전월 / 당월 / 익월
+  let finCostBlockHtml = '';
+  if (typeof getMonthlyFinanceCostBreakdown === 'function') {
+    const uFn = ufActive ? isUserSelected : null;
+    const fcPrev = getMonthlyFinanceCostBreakdown(prev.y, prev.m, uFn);
+    const fcCur  = getMonthlyFinanceCostBreakdown(y, m, uFn);
+    const fcNext = getMonthlyFinanceCostBreakdown(next.y, next.m, uFn);
+    if (fcPrev.total > 0 || fcCur.total > 0 || fcNext.total > 0) {
+      grandPrev += fcPrev.total;
+      grandCur  += fcCur.total;
+      grandNext += fcNext.total;
+
+      const loanMap = new Map();
+      const mergeFc = (fc, field) => {
+        fc.rows.forEach(r => {
+          if (!loanMap.has(r.id)) {
+            loanMap.set(r.id, { name: r.name, category: r.category, rate: r.rate, prev: 0, cur: 0, next: 0 });
+          }
+          loanMap.get(r.id)[field] = r.interest;
+        });
+      };
+      mergeFc(fcPrev, 'prev');
+      mergeFc(fcCur, 'cur');
+      mergeFc(fcNext, 'next');
+
+      const fcRowsHtml = [...loanMap.values()].map(lr => `
+        <div class="product-block">
+          <div class="product-top-row" style="margin-bottom:0;">
+            <div class="product-name"><span class="product-dot" style="background:var(--col-debt);"></span><span>${lr.name}</span><span class="cat-mgr-count">연 ${lr.rate.toFixed(2)}%</span></div>
+            <div class="num-cell prev">${fmtNum(lr.prev)}원</div>
+            <div class="num-cell cur">${fmtNum(lr.cur)}원</div>
+            <div class="num-cell next">${fmtNum(lr.next)}원</div>
+          </div>
+        </div>
+      `).join('');
+
+      finCostBlockHtml = `
+        <div class="inst-block collapsed" data-inst-id="fin_cost_block">
+          <div class="inst-header" style="border-left-color:var(--col-debt);">
+            <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>금융비용 (대출 이자)</span><span class="inst-badge" style="background:var(--col-debt);">${loanMap.size}건</span></div>
+            <div class="num-cell prev">${fmtNum(fcPrev.total)}원</div>
+            <div class="num-cell cur" style="color:var(--col-debt);">${fmtNum(fcCur.total)}원</div>
+            <div class="num-cell next">${fmtNum(fcNext.total)}원</div>
+          </div>
+          <div class="inst-body">${fcRowsHtml}</div>
+        </div>
+      `;
+    }
+  }
+
+  const finalInstBlocksHtml = (instBlocksHtml.trim() || finCostBlockHtml)
+    ? (instBlocksHtml + finCostBlockHtml)
     : `<div class="sharp-box" style="text-align:center; padding:22px 12px; color:var(--text-muted); font-size:12.5px; font-weight:700;">선택한 사용자(${getSelectedUsersLabel()})의 전월·당월·익월 결제 내역이 없습니다.</div>`;
 
   // Build Tablet/Landscape-only User Expense Analysis

@@ -1,7 +1,7 @@
 /* js/08-input-asset-debt.js — 부채 입력(시작/상환/임대보증금), 자산 입력(취득/매도) */
 
 /* ---- Dedicated Debt Input Logic (v19: 시작/상환 + No 카드할부 + 임대보증금 Property & 전월세전환율) ---- */
-const REPAY_LABELS = { bullet: '만기일시', equal: '원리금' };
+const REPAY_LABELS = { bullet: '만기일시', equal: '원리금균등', principal: '원금균등', credit_line: '한도대출' };
 const DEBT_ACTION_LABELS = { start: '시작', repay: '상환' };
 
 function getDebtCategoryList() {
@@ -32,16 +32,136 @@ function getDebtAccountsMap() {
   return map;
 }
 
+function getCollateralAssetsByType(colType) {
+  const list = [];
+  if (colType === '부동산') {
+    const grp = (state.assetDetails || []).find(g => g.type === 'realestate');
+    ((grp && grp.items) || []).filter(it => !it.isDisposed).forEach(it => {
+      list.push({ label: `${it.name} (${fmtCompact(it.currentValue || it.buyPrice)}원)`, value: it.name });
+    });
+  } else if (colType === '예적금') {
+    const grp = (state.assetDetails || []).find(g => g.type === 'deposit');
+    ((grp && grp.items) || []).filter(it => !it.isDisposed).forEach(it => {
+      const nm = `${it.bank || ''} ${it.account || it.product}`.trim();
+      list.push({ label: `${nm} (${fmtCompact(it.balance)}원)`, value: nm });
+    });
+  } else if (colType === '증권') {
+    const secGrp = (state.assetDetails || []).find(g => g.catId === 'ast_sec');
+    const penGrp = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
+    [...((secGrp && secGrp.items) || []), ...((penGrp && penGrp.items) || [])].forEach(it => {
+      const nm = `${it.institution || ''} ${it.name}`.trim();
+      list.push({ label: `${nm} (${fmtNum(it.qty)}주)`, value: nm });
+    });
+  }
+  return list;
+}
+
+function refreshDebtCollateralAssets(preserveVal = null) {
+  const typeSel = document.getElementById('debtCollateralTypeSelect');
+  const assetSel = document.getElementById('debtCollateralAssetSelect');
+  const customInp = document.getElementById('debtCollateralCustomInput');
+  if (!typeSel || !assetSel || !customInp) return;
+
+  const colType = typeSel.value || '부동산';
+  const items = getCollateralAssetsByType(colType);
+  assetSel.innerHTML = items.map(it => `<option value="${it.value}">${it.label}</option>`).join('') + `<option value="__CUSTOM__">직접입력</option>`;
+
+  if (preserveVal && items.some(it => it.value === preserveVal)) {
+    assetSel.value = preserveVal;
+    customInp.style.display = 'none';
+    customInp.value = '';
+  } else if (preserveVal && preserveVal !== '__CUSTOM__') {
+    assetSel.value = '__CUSTOM__';
+    customInp.style.display = '';
+    customInp.value = preserveVal;
+  } else if (items.length) {
+    assetSel.value = items[0].value;
+    customInp.style.display = 'none';
+    customInp.value = '';
+  } else {
+    assetSel.value = '__CUSTOM__';
+    customInp.style.display = '';
+  }
+  updateDebtPreview();
+}
+
+function setDebtLoanKindUI(kind) {
+  const val = kind === 'collateral' ? 'collateral' : 'credit';
+  const valEl = document.getElementById('debtLoanKindVal');
+  if (valEl) valEl.value = val;
+  document.querySelectorAll('#debtLoanKindSeg .repay-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.loanKind === val));
+  const colWrap = document.getElementById('debtCollateralWrap');
+  if (colWrap) colWrap.style.display = val === 'collateral' ? '' : 'none';
+  if (val === 'collateral') refreshDebtCollateralAssets();
+  updateDebtPreview();
+}
+
+function setDebtRepayModeUI(mode) {
+  const val = mode === 'early' ? 'early' : 'maturity';
+  const valEl = document.getElementById('debtRepayModeVal');
+  if (valEl) valEl.value = val;
+  document.querySelectorAll('#debtRepayModeSeg .repay-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.repayMode === val));
+  updateDebtPreview();
+}
+
+function refreshDebtRepayTargets(preserveId = null) {
+  const sel = document.getElementById('debtRepayTargetSelect');
+  if (!sel) return;
+  const activeLoans = (state.debtTransactions || []).filter(tx => {
+    if ((tx.action || 'start') !== 'start') return false;
+    const rem = tx._remainingBalance !== undefined ? Number(tx._remainingBalance) : (Number(tx.amount) || 0);
+    return rem > 0 || (preserveId && tx.id === preserveId);
+  });
+  if (!activeLoans.length) {
+    sel.innerHTML = `<option value="">상환 가능한 보유 부채가 없습니다</option>`;
+    return;
+  }
+  const prev = preserveId !== null ? preserveId : sel.value;
+  sel.innerHTML = activeLoans.map(tx => {
+    const rem = tx._remainingBalance !== undefined ? Number(tx._remainingBalance) : (Number(tx.amount) || 0);
+    const label = `${tx.category} · ${tx.bank || ''} ${tx.account || tx.propertyName || ''} (잔액 ${fmtCompact(rem)}원)`;
+    return `<option value="${tx.id}" data-cat="${tx.category}" data-bank="${tx.bank || ''}" data-acct="${tx.account || ''}" data-rem="${rem}" data-cumint="${tx._cumulativeInterest || 0}">${label}</option>`;
+  }).join('');
+  if (prev && activeLoans.some(t => t.id === prev)) sel.value = prev;
+  syncSelectedRepayTargetInfo();
+}
+
+function syncSelectedRepayTargetInfo() {
+  const sel = document.getElementById('debtRepayTargetSelect');
+  if (!sel || document.getElementById('debtActionType').value !== 'repay') return;
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt || !opt.value) return;
+  const catSel = document.getElementById('debtCatSelect');
+  if (catSel && opt.dataset.cat && Array.from(catSel.options).some(o => o.value === opt.dataset.cat)) {
+    catSel.value = opt.dataset.cat;
+  }
+  const bankSel = document.getElementById('debtBankSelect');
+  if (bankSel && opt.dataset.bank && Array.from(bankSel.options).some(o => o.value === opt.dataset.bank)) {
+    bankSel.value = opt.dataset.bank;
+    syncDebtAcctDropdown(opt.dataset.acct || null);
+  }
+  updateDebtPreview();
+}
+
+
 function setDebtActionUI(action) {
   const act = action === 'repay' ? 'repay' : 'start';
   document.getElementById('debtActionType').value = act;
   document.querySelectorAll('#debtActionSeg .action-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.debtAction === act));
 
   const isRepay = act === 'repay';
+  const isRentDep = (document.getElementById('debtCatSelect') && document.getElementById('debtCatSelect').value) === '임대보증금';
   document.getElementById('debtStartDateLabel').textContent = isRepay ? '상환날짜' : '시작날짜';
   document.getElementById('debtEndDateField').style.display = isRepay ? 'none' : '';
   document.getElementById('debtRateRepayRow').style.display = isRepay ? 'none' : '';
   document.getElementById('debtAmountLabel').textContent = isRepay ? '상환 금액 (원)' : '부채 금액 (원)';
+  const loanKindBox = document.getElementById('debtLoanKindBox');
+  if (loanKindBox) loanKindBox.style.display = (!isRepay && !isRentDep) ? '' : 'none';
+  const repayTargetBox = document.getElementById('debtRepayTargetBox');
+  if (repayTargetBox) {
+    repayTargetBox.style.display = isRepay ? '' : 'none';
+    if (isRepay) refreshDebtRepayTargets();
+  }
 
   const submitBtn = document.getElementById('debtSubmitBtn');
   if (!editingDebtTxId) {
@@ -96,6 +216,8 @@ function syncDebtCategoryMode(autoApplyDefaults = true) {
 
   const propWrap = document.getElementById('debtPropertyWrap');
   propWrap.style.display = isRentDeposit ? '' : 'none';
+  const loanKindBox = document.getElementById('debtLoanKindBox');
+  if (loanKindBox) loanKindBox.style.display = (!isRepay && !isRentDeposit) ? '' : 'none';
 
   const rateLabel = document.getElementById('debtRateLabel');
   const creditorInp = document.getElementById('creditorInput');
@@ -169,10 +291,18 @@ function updateDebtPreview() {
   const bank = document.getElementById('debtBankSelect').value || '';
 
   if (action === 'repay') {
+    const rSel = document.getElementById('debtRepayTargetSelect');
+    const rOpt = rSel && rSel.options[rSel.selectedIndex];
+    const remBefore = (rOpt && Number(rOpt.dataset.rem)) || 0;
+    const cumInt = (rOpt && Number(rOpt.dataset.cumint)) || 0;
+    const remAfter = Math.max(0, remBefore - amt);
+    const rMode = (document.getElementById('debtRepayModeVal') && document.getElementById('debtRepayModeVal').value) === 'early' ? '조기상환' : '만기상환';
+    const doneNote = remBefore > 0 && remAfter === 0 ? ' · <strong style="color:var(--col-income);">상환완료</strong>' : (remBefore > 0 ? ` · 잔여 ${fmtNum(remAfter)}원` : '');
+    const intNote = cumInt > 0 ? ` · 누적 총이자 ${fmtNum(cumInt)}원` : '';
     box.style.borderLeftColor = 'var(--col-income)';
     box.innerHTML = `
-      <span>부채 상환액: <strong style="color:var(--col-income);">-${fmtNum(amt)}원</strong> (부채 잔액 차감)</span>
-      <span>${catVal === '__NEW__' ? '신규 부채' : catVal} · ${bank}</span>
+      <span>${rMode}액: <strong style="color:var(--col-income);">-${fmtNum(amt)}원</strong>${doneNote}</span>
+      <span>${catVal === '__NEW__' ? '신규 부채' : catVal} · ${bank}${intNote}</span>
     `;
     return;
   }
@@ -201,6 +331,14 @@ function updateDebtPreview() {
   if (repayType === 'bullet') {
     monthlyPayment = Math.round(amt * monthlyRate);
     payLabel = `월 이자 약 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (만기일시 · ${months}개월)`;
+  } else if (repayType === 'credit_line') {
+    monthlyPayment = Math.round(amt * monthlyRate);
+    payLabel = `잔액 기준 월 이자 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (한도대출)`;
+  } else if (repayType === 'principal') {
+    const monPrin = months > 0 ? Math.round(amt / months) : 0;
+    const firstInt = Math.round(amt * monthlyRate);
+    monthlyPayment = monPrin + firstInt;
+    payLabel = `첫달 원리금 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (원금 ${fmtCompact(monPrin)} + 이자 ${fmtCompact(firstInt)} · ${months}개월)`;
   } else {
     if (monthlyRate > 0) {
       const pow = Math.pow(1 + monthlyRate, months);
@@ -208,7 +346,7 @@ function updateDebtPreview() {
     } else {
       monthlyPayment = months > 0 ? Math.round(amt / months) : 0;
     }
-    payLabel = `월 원리금 약 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (${months}개월 균등)`;
+    payLabel = `월 원리금 약 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (원리금균등 · ${months}개월)`;
   }
 
   box.innerHTML = `
@@ -358,18 +496,29 @@ function renderDebtRecentLogs() {
     const virtNote = virtAmt > 0 ? ` · 월 가상수익 +${fmtNum(virtAmt)}원` : '';
     const dateStr = isRepay ? tx.startDate : `${tx.startDate} ~ ${tx.endDate}`;
     const ratePart = isRepay ? '' : ` | ${isRent ? '전환율' : '연'} ${Number(tx.rate || 0).toFixed(2)}% · ${REPAY_LABELS[tx.repayType] || '만기일시'}`;
+    const isFullyDone = !isRepay && !!tx._isFullyRepaid;
+    const loanKindBadge = (!isRepay && !isRent && tx.loanKind)
+      ? `<span class="cat-mgr-count">${tx.loanKind === 'collateral' ? `담보(${tx.collateralAsset || tx.collateralType || '자산'})` : '신용'}</span>`
+      : '';
+    const repayModeBadge = (isRepay && tx.repayMode)
+      ? `<span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">${tx.repayMode === 'early' ? '조기상환' : '만기상환'}</span>`
+      : '';
+    const doneBadge = isFullyDone ? `<span class="disposed-pill matured">상환완료</span>` : '';
+    const cumIntNote = (!isRepay && !isRent && (Number(tx._cumulativeInterest) || 0) > 0)
+      ? ` · 누적총이자 <strong style="color:var(--col-debt);">${fmtNum(tx._cumulativeInterest)}원</strong>`
+      : '';
     return `
-      <div class="log-row-item ${editingDebtTxId === tx.id ? 'editing-row' : ''}" data-edit-debttx="${tx.id}">
+      <div class="log-row-item ${editingDebtTxId === tx.id ? 'editing-row' : ''}" style="${isFullyDone ? 'opacity:0.62;' : ''}" data-edit-debttx="${tx.id}">
         <div class="log-left">
           <div class="log-top-line">
             <span class="tx-badge" style="background:${isRepay ? 'var(--col-income)' : 'var(--col-debt)'};">${DEBT_ACTION_LABELS[act]}</span>
-            <span class="tx-badge" style="background:var(--col-slate);">${tx.category}</span>
+            <span class="tx-badge" style="background:var(--col-slate);">${tx.category}</span>${loanKindBadge}${repayModeBadge}${doneBadge}
             <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${dateStr}</span>${((tx.startDate || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
             <strong>${tx.propertyName || tx.creditor || tx.bank}</strong>
             <span style="font-size:11px; color:var(--text-muted);">(${tx.debtor})</span>
           </div>
           <div class="log-sub-line">
-            ${tx.bank} · ${tx.account}${propTag}${ratePart}${virtNote}${tx.memo ? ` | ${tx.memo}` : ''}
+            ${tx.bank} · ${tx.account}${propTag}${ratePart}${cumIntNote}${virtNote}${tx.memo ? ` | ${tx.memo}` : ''}
           </div>
         </div>
         <div class="log-right">
@@ -452,6 +601,27 @@ document.getElementById('debtAcctSelect').addEventListener('change', e => {
 document.querySelectorAll('#debtRepaySeg .repay-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setDebtRepayUI(btn.dataset.repay));
 });
+document.querySelectorAll('#debtLoanKindSeg .repay-seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => setDebtLoanKindUI(btn.dataset.loanKind));
+});
+document.querySelectorAll('#debtRepayModeSeg .repay-seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => setDebtRepayModeUI(btn.dataset.repayMode));
+});
+const debtColTypeEl = document.getElementById('debtCollateralTypeSelect');
+if (debtColTypeEl) debtColTypeEl.addEventListener('change', () => refreshDebtCollateralAssets());
+const debtColAssetEl = document.getElementById('debtCollateralAssetSelect');
+if (debtColAssetEl) {
+  debtColAssetEl.addEventListener('change', e => {
+    const customInp = document.getElementById('debtCollateralCustomInput');
+    if (customInp) {
+      customInp.style.display = e.target.value === '__CUSTOM__' ? '' : 'none';
+      if (e.target.value === '__CUSTOM__') customInp.focus();
+    }
+    updateDebtPreview();
+  });
+}
+const debtRepayTargetEl = document.getElementById('debtRepayTargetSelect');
+if (debtRepayTargetEl) debtRepayTargetEl.addEventListener('change', syncSelectedRepayTargetInfo);
 document.getElementById('debtAmountInput').addEventListener('input', updateDebtPreview);
 document.getElementById('debtRateInput').addEventListener('input', updateDebtPreview);
 document.querySelectorAll('.debt-quick-btn').forEach(btn => {
@@ -492,6 +662,25 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
   const acctSelVal = document.getElementById('debtAcctSelect').value;
   const account = acctSelVal === '__CUSTOM__' ? (document.getElementById('debtCustomAcctInput').value.trim() || '직접입력') : acctSelVal;
 
+  const loanKind = (action === 'start' && !isRentDeposit)
+    ? ((document.getElementById('debtLoanKindVal') && document.getElementById('debtLoanKindVal').value) || 'credit')
+    : '';
+  const colType = (loanKind === 'collateral' && document.getElementById('debtCollateralTypeSelect'))
+    ? document.getElementById('debtCollateralTypeSelect').value
+    : '';
+  const colSelVal = (loanKind === 'collateral' && document.getElementById('debtCollateralAssetSelect'))
+    ? document.getElementById('debtCollateralAssetSelect').value
+    : '';
+  const colAsset = loanKind === 'collateral'
+    ? (colSelVal === '__CUSTOM__' ? ((document.getElementById('debtCollateralCustomInput') && document.getElementById('debtCollateralCustomInput').value.trim()) || colType) : colSelVal)
+    : '';
+  const targetDebtId = (action === 'repay' && document.getElementById('debtRepayTargetSelect'))
+    ? (document.getElementById('debtRepayTargetSelect').value || '')
+    : '';
+  const repayMode = (action === 'repay' && document.getElementById('debtRepayModeVal'))
+    ? (document.getElementById('debtRepayModeVal').value || 'maturity')
+    : '';
+
   const txObj = {
     id: editingDebtTxId || `dtx_${Date.now()}`,
     action,
@@ -506,6 +695,11 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
     amount: amt,
     rate: action === 'repay' ? 0 : (parseNum(document.getElementById('debtRateInput').value) || 0),
     repayType: action === 'repay' ? '' : (document.getElementById('debtRepayType').value || 'bullet'),
+    loanKind,
+    collateralType: colType,
+    collateralAsset: colAsset,
+    targetDebtId,
+    repayMode,
     memo: document.getElementById('debtMemoInput').value.trim(),
     createdAt: Date.now()
   };

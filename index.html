@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.38" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.38" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.38" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.38" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.38" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.38" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.39" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.39" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.39" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.39" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.39" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.39" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="연/월 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.38</span>
+      <span class="version-text">v36.39</span>
     </div>
   </header>
 
@@ -770,7 +770,53 @@
               </div>
             </div>
 
-            <!-- 중단: 왼쪽(부채금액 + 빠른버튼) | 오른쪽(이율 + 상환방식: 만기일시/원리금) -->
+            <!-- 대출 종류 (신용 / 담보 + 담보 자산 연동) -->
+            <div id="debtLoanKindBox" class="exp-sub-card" style="margin-bottom:9px; padding:8px 10px;">
+              <div style="display:grid; grid-template-columns:0.85fr 1.15fr; gap:8px; align-items:end;">
+                <div class="field">
+                  <label>대출 종류</label>
+                  <div class="repay-seg" id="debtLoanKindSeg">
+                    <button type="button" class="repay-seg-btn active" data-loan-kind="credit" style="height:32px; font-size:11.5px;">신용</button>
+                    <button type="button" class="repay-seg-btn" data-loan-kind="collateral" style="height:32px; font-size:11.5px;">담보</button>
+                  </div>
+                  <input type="hidden" id="debtLoanKindVal" value="credit" />
+                </div>
+                <div class="field" id="debtCollateralWrap" style="display:none;">
+                  <label>담보 자산 (유형 › 보유 자산 선택)</label>
+                  <div class="tier2-grid">
+                    <select id="debtCollateralTypeSelect" title="담보 자산 유형">
+                      <option value="부동산">부동산</option>
+                      <option value="예적금">예적금</option>
+                      <option value="증권">증권</option>
+                      <option value="보험">보험</option>
+                      <option value="기타">기타</option>
+                    </select>
+                    <select id="debtCollateralAssetSelect" title="보유 담보 자산"></select>
+                  </div>
+                  <input type="text" id="debtCollateralCustomInput" placeholder="담보 자산명 직접입력 (예: 삼성생명 종신보험)" style="display:none; margin-top:5px;" />
+                </div>
+              </div>
+            </div>
+
+            <!-- 부채 상환 전용: 상환할 부채 선택 + 만기상환 / 조기상환 -->
+            <div id="debtRepayTargetBox" class="exp-sub-card" style="display:none; margin-bottom:9px; padding:8px 10px;">
+              <div style="display:grid; grid-template-columns:1.35fr 0.85fr; gap:8px; align-items:end;">
+                <div class="field">
+                  <label>상환할 보유 부채 선택</label>
+                  <select id="debtRepayTargetSelect"></select>
+                </div>
+                <div class="field">
+                  <label>상환 구분</label>
+                  <div class="repay-seg" id="debtRepayModeSeg">
+                    <button type="button" class="repay-seg-btn active" data-repay-mode="maturity" style="height:32px; font-size:11.5px;">만기상환</button>
+                    <button type="button" class="repay-seg-btn" data-repay-mode="early" style="height:32px; font-size:11.5px;">조기상환</button>
+                  </div>
+                  <input type="hidden" id="debtRepayModeVal" value="maturity" />
+                </div>
+              </div>
+            </div>
+
+            <!-- 중단: 왼쪽(부채금액 + 빠른버튼) | 오른쪽(이율 + 상환방식 4종) -->
             <div class="debt-mid-grid">
               <div class="exp-sub-card">
                 <div class="field">
@@ -794,9 +840,11 @@
 
                   <div class="field">
                     <label>상환방식</label>
-                    <div class="repay-seg" id="debtRepaySeg">
-                      <button type="button" class="repay-seg-btn active" data-repay="bullet">만기일시</button>
-                      <button type="button" class="repay-seg-btn" data-repay="equal">원리금</button>
+                    <div class="repay-seg" id="debtRepaySeg" style="grid-template-columns:1fr 1fr;">
+                      <button type="button" class="repay-seg-btn active" data-repay="bullet" style="height:30px; font-size:11px;">만기일시</button>
+                      <button type="button" class="repay-seg-btn" data-repay="equal" style="height:30px; font-size:11px;">원리금균등</button>
+                      <button type="button" class="repay-seg-btn" data-repay="principal" style="height:30px; font-size:11px;">원금균등</button>
+                      <button type="button" class="repay-seg-btn" data-repay="credit_line" style="height:30px; font-size:11px;">한도대출</button>
                     </div>
                     <input type="hidden" id="debtRepayType" value="bullet" />
                   </div>
@@ -836,7 +884,9 @@
             <select id="debtFilterRepay" title="상환방식별 필터">
               <option value="ALL">전체 상환방식</option>
               <option value="bullet">만기일시</option>
-              <option value="equal">원리금</option>
+              <option value="equal">원리금균등</option>
+              <option value="principal">원금균등</option>
+              <option value="credit_line">한도대출</option>
             </select>
             <button type="button" id="debtFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
           </div>
@@ -1890,17 +1940,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.38"></script>
-  <script src="js/02-ledger-utils.js?v=36.38"></script>
-  <script src="js/03-dashboard.js?v=36.38"></script>
-  <script src="js/04-analysis.js?v=36.38"></script>
-  <script src="js/05-invest.js?v=36.38"></script>
-  <script src="js/06-input-expense.js?v=36.38"></script>
-  <script src="js/07-input-income-payroll.js?v=36.38"></script>
-  <script src="js/08-input-asset-debt.js?v=36.38"></script>
-  <script src="js/09-input-securities.js?v=36.38"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.38"></script>
-  <script src="js/11-settings-user-data.js?v=36.38"></script>
-  <script src="js/12-app-init.js?v=36.38"></script>
+  <script src="js/01-state.js?v=36.39"></script>
+  <script src="js/02-ledger-utils.js?v=36.39"></script>
+  <script src="js/03-dashboard.js?v=36.39"></script>
+  <script src="js/04-analysis.js?v=36.39"></script>
+  <script src="js/05-invest.js?v=36.39"></script>
+  <script src="js/06-input-expense.js?v=36.39"></script>
+  <script src="js/07-input-income-payroll.js?v=36.39"></script>
+  <script src="js/08-input-asset-debt.js?v=36.39"></script>
+  <script src="js/09-input-securities.js?v=36.39"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.39"></script>
+  <script src="js/11-settings-user-data.js?v=36.39"></script>
+  <script src="js/12-app-init.js?v=36.39"></script>
 </body>
 </html>

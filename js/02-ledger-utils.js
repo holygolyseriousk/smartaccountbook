@@ -1012,12 +1012,148 @@ function recomputeRealEstateFromLedger() {
   }
 }
 
+function computeLoanInterestForMonth(loanTx, targetY, targetM, linkedRepays) {
+  if (!loanTx || loanTx.category === '임대보증금') return { balance: 0, interest: 0 };
+  const principal = Number(loanTx.amount) || 0;
+  const annualRate = (Number(loanTx.rate) || 0) / 100;
+  if (!(principal > 0) || !(annualRate > 0) || !loanTx.startDate) return { balance: 0, interest: 0 };
+
+  const targetYM = ymKey(targetY, targetM);
+  const startYM = (loanTx.startDate || '').slice(0, 7);
+  const endYM = (loanTx.endDate || '').slice(0, 7);
+  if (targetYM < startYM) return { balance: 0, interest: 0 };
+  if (endYM && targetYM > endYM && loanTx.repayType !== 'credit_line') return { balance: 0, interest: 0 };
+
+  // Sum manual repayments strictly before or in targetYM
+  let manualRepaidBefore = 0;
+  let manualRepaidUpTo = 0;
+  (linkedRepays || []).forEach(r => {
+    const rYM = (r.startDate || '').slice(0, 7);
+    const amt = Number(r.amount) || 0;
+    if (rYM < targetYM) manualRepaidBefore += amt;
+    if (rYM <= targetYM) manualRepaidUpTo += amt;
+  });
+
+  const repayType = loanTx.repayType || 'bullet';
+  const rMon = annualRate / 12;
+
+  // For credit_line (한도대출): interest is strictly based on balance in that month
+  if (repayType === 'credit_line') {
+    const bal = Math.max(0, principal - manualRepaidUpTo);
+    return { balance: bal, interest: bal > 0 ? Math.round(bal * rMon) : 0 };
+  }
+
+  // If fully repaid before this month, 0 interest
+  const baseRem = Math.max(0, principal - manualRepaidBefore);
+  if (baseRem <= 0) return { balance: 0, interest: 0 };
+
+  if (repayType === 'bullet') {
+    return { balance: baseRem, interest: Math.round(baseRem * rMon) };
+  }
+
+  const [sy, sm] = loanTx.startDate.split('-').map(Number);
+  const totalMonths = endYM ? Math.max(1, (Number(endYM.slice(0, 4)) - sy) * 12 + (Number(endYM.slice(5, 7)) - sm)) : 12;
+  const elapsed = (targetY - sy) * 12 + (targetM - sm);
+  if (elapsed < 0 || elapsed >= totalMonths) return { balance: 0, interest: 0 };
+
+  if (repayType === 'principal') {
+    const monthlyPrincipal = principal / totalMonths;
+    const schedRem = Math.max(0, principal - monthlyPrincipal * elapsed);
+    const effBal = Math.max(0, Math.min(schedRem, baseRem));
+    return { balance: Math.round(effBal), interest: Math.round(effBal * rMon) };
+  }
+
+  // equal (원리금균등)
+  const powN = Math.pow(1 + rMon, totalMonths);
+  const powK = Math.pow(1 + rMon, elapsed);
+  const schedRem = powN > 1 ? Math.max(0, principal * (powN - powK) / (powN - 1)) : Math.max(0, principal * (1 - elapsed / totalMonths));
+  const effBal = Math.max(0, Math.min(schedRem, baseRem));
+  return { balance: Math.round(effBal), interest: Math.round(effBal * rMon) };
+}
+
+function getLinkedRepaysForLoan(loanTx, allDebtTxs) {
+  return (allDebtTxs || []).filter(r => {
+    if ((r.action || 'start') !== 'repay') return false;
+    if (r.targetDebtId && r.targetDebtId === loanTx.id) return true;
+    if (!r.targetDebtId && r.category === loanTx.category && r.bank === loanTx.bank && r.account === loanTx.account && (r.startDate || '') >= (loanTx.startDate || '')) {
+      return true;
+    }
+    return false;
+  });
+}
+
+function recomputeDebtLedgerAndFinanceCost() {
+  const allTxs = state.debtTransactions || [];
+  const cutoffIso = getActiveCutoffDateISO();
+  const cutoffY = Number(cutoffIso.slice(0, 4));
+  const cutoffM = Number(cutoffIso.slice(5, 7));
+
+  allTxs.forEach(tx => {
+    if ((tx.action || 'start') !== 'start') return;
+    const repays = getLinkedRepaysForLoan(tx, allTxs).filter(r => !r.startDate || r.startDate <= cutoffIso);
+    const totalRepaid = repays.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const origAmt = Number(tx.amount) || 0;
+    const remBal = Math.max(0, origAmt - totalRepaid);
+    tx._remainingBalance = remBal;
+    tx._isFullyRepaid = remBal <= 0 && totalRepaid > 0;
+    const lastRepay = repays.slice().sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''))[0];
+    tx._repayModeLabel = lastRepay ? (lastRepay.repayMode === 'early' ? '조기상환' : '만기상환') : '';
+
+    // Compute cumulative interest from startDate up to cutoffYM (or full repayment month)
+    let cumInt = 0;
+    if (tx.category !== '임대보증금' && tx.startDate && (Number(tx.rate) || 0) > 0) {
+      const [sy, sm] = tx.startDate.split('-').map(Number);
+      const endLimitY = tx._isFullyRepaid && lastRepay && lastRepay.startDate ? Number(lastRepay.startDate.slice(0, 4)) : cutoffY;
+      const endLimitM = tx._isFullyRepaid && lastRepay && lastRepay.startDate ? Number(lastRepay.startDate.slice(5, 7)) : cutoffM;
+      let cy = sy, cm = sm, guard = 0;
+      while ((cy < endLimitY || (cy === endLimitY && cm <= endLimitM)) && guard < 360) {
+        const res = computeLoanInterestForMonth(tx, cy, cm, repays);
+        cumInt += res.interest;
+        cm += 1;
+        if (cm > 12) { cm = 1; cy += 1; }
+        guard += 1;
+      }
+    }
+    tx._cumulativeInterest = Math.round(cumInt);
+  });
+}
+
+function getMonthlyFinanceCostBreakdown(targetY, targetM, filterUserFn = null) {
+  const allTxs = state.debtTransactions || [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const rows = [];
+  let total = 0;
+
+  allTxs.forEach(tx => {
+    if ((tx.action || 'start') !== 'start') return;
+    if (tx.category === '임대보증금') return;
+    if (typeof filterUserFn === 'function' && !filterUserFn(tx.debtor || primaryUser)) return;
+    const repays = getLinkedRepaysForLoan(tx, allTxs);
+    const { balance, interest } = computeLoanInterestForMonth(tx, targetY, targetM, repays);
+    if (interest > 0) {
+      total += interest;
+      rows.push({
+        id: tx.id,
+        name: `${tx.bank || ''} ${tx.account || tx.category}`.trim(),
+        category: tx.category,
+        repayType: tx.repayType || 'bullet',
+        rate: Number(tx.rate) || 0,
+        balance,
+        interest
+      });
+    }
+  });
+
+  return { total: Math.round(total), rows };
+}
+
 function recomputeAllDerivedLedgers() {
   recomputeSecuritiesFromLedger();
   recomputeNationalPension();
   recomputeDepositMaturityAndInterest();
   recomputeRealEstateFromLedger();
   recomputeNonSecAssetDetails();
+  recomputeDebtLedgerAndFinanceCost();
   recomputeSecuritiesDividendIncome();
   recomputeSecuritiesCapitalGainIncome();
   recomputeCardInstallmentDebt();
