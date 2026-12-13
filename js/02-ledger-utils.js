@@ -859,7 +859,7 @@ function recomputeNonSecAssetDetails() {
   });
 
   if (depGrp) {
-    depGrp.items = [...depMap.values()].filter(it => !it.isDisposed && it.balance > 0);
+    depGrp.items = [...depMap.values()].filter(it => !it.isDisposed && (it.balance > 0 || it.depositType === 'installment'));
     depGrp.disposedItems = [...depMap.values()].filter(it => it.isDisposed);
   }
   if (cashGrp) {
@@ -1119,6 +1119,7 @@ function recomputeDebtLedgerAndFinanceCost() {
   const curKey = ymKey(state.currentYear, state.currentMonth);
   const catBalanceSum = {};
   const catsWithTxs = new Set();
+  const matchedRepayIds = new Set();
 
   allTxs.forEach(tx => {
     if ((tx.action || 'start') !== 'start') return;
@@ -1126,6 +1127,7 @@ function recomputeDebtLedgerAndFinanceCost() {
 
     const isStarted = !tx.startDate || tx.startDate <= cutoffIso;
     const repays = getLinkedRepaysForLoan(tx, allTxs).filter(r => !r.startDate || r.startDate <= cutoffIso);
+    repays.forEach(r => { if (r.id) matchedRepayIds.add(r.id); });
     const totalRepaid = repays.reduce((s, r) => s + (Number(r.amount) || 0), 0);
     const origAmt = Number(tx.amount) || 0;
 
@@ -1164,6 +1166,17 @@ function recomputeDebtLedgerAndFinanceCost() {
       }
     }
     tx._cumulativeInterest = Math.round(cumInt);
+  });
+
+  // Subtract any unmatched repay transactions (e.g., legacy repays without targetDebtId or from another bank/account)
+  allTxs.forEach(r => {
+    if ((r.action || 'start') !== 'repay') return;
+    if (r.id && matchedRepayIds.has(r.id)) return;
+    if (r.startDate && r.startDate > cutoffIso) return;
+    if (r.category && r.category !== '카드할부') {
+      catsWithTxs.add(r.category);
+      catBalanceSum[r.category] = Math.max(0, (catBalanceSum[r.category] || 0) - (Number(r.amount) || 0));
+    }
   });
 
   // Sync actual remaining balances (scheduled amortization + credit_line used balance only) into Dashboard debt categories

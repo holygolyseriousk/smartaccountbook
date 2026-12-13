@@ -1232,8 +1232,21 @@ function populateAssetFormFromTx(tx, isEdit) {
   refreshAssetFormDropdowns({ category: tx.category, bank: tx.bank, account: tx.account });
   const initEnd = (tx.action || 'acquire') === 'dispose' ? '' : (tx.endDate || '');
   setAssetEndDateValue(initEnd);
+  const dType = tx.depositType || (/적금/.test(`${tx.account || ''} ${tx.itemName || ''}`) ? 'installment' : 'deposit');
+  const tType = tx.taxType || 'normal';
+  if (document.getElementById('assetDepTypeVal')) {
+    document.getElementById('assetDepTypeVal').value = dType;
+    document.querySelectorAll('#assetDepTypeSeg .repay-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.depType === dType));
+  }
+  if (document.getElementById('assetTaxTypeVal')) {
+    document.getElementById('assetTaxTypeVal').value = tType;
+    document.querySelectorAll('#assetTaxTypeSeg .repay-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.taxType === tType));
+  }
+  if (document.getElementById('assetDisposeFeeInput')) setCommaVal('assetDisposeFeeInput', tx.disposeFee || '', false);
+  if (document.getElementById('assetDisposeTaxInput')) setCommaVal('assetDisposeTaxInput', tx.disposeTax || '', false);
+  if (document.getElementById('assetFinalInterestInput')) setCommaVal('assetFinalInterestInput', tx.finalInterest || '', false);
   syncAssetCategoryMode(false, initEnd);
-  setCommaVal('assetAmountInput', tx.amount || '', false);
+  setCommaVal('assetAmountInput', (dType === 'installment' && Number(tx.monthlyAmount) > 0) ? tx.monthlyAmount : (tx.amount || ''), false);
   setCommaVal('assetRateInput', tx.rate ?? '', true);
   document.getElementById('assetMemoInput').value = tx.memo || '';
   updateAssetPreview();
@@ -1560,7 +1573,7 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
     taxType: (!isDisposeAct && isDepositSavingsCategoryName(category)) ? ((document.getElementById('assetTaxTypeVal') && document.getElementById('assetTaxTypeVal').value) || 'normal') : '',
     monthlyAmount: (!isDisposeAct && isDepositSavingsCategoryName(category) && ((document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) === 'installment')) ? amt : 0,
     totalRounds: (!isDisposeAct && isDepositSavingsCategoryName(category) && ((document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) === 'installment')) ? calcInstallmentRoundsCount(document.getElementById('assetDateVal').value || getTodayISO(), (document.getElementById('assetEndDateVal') && document.getElementById('assetEndDateVal').value) || '') : 0,
-    paidRounds: (!isDisposeAct && isDepositSavingsCategoryName(category) && ((document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) === 'installment')) ? ((editingAssetTxId && (state.assetTransactions.find(t => t.id === editingAssetTxId) || {}).paidRounds) || [1]) : [],
+    paidRounds: (!isDisposeAct && isDepositSavingsCategoryName(category) && ((document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) === 'installment')) ? (() => { const prevP = editingAssetTxId && (state.assetTransactions.find(t => t.id === editingAssetTxId) || {}).paidRounds; return (Array.isArray(prevP) && prevP.length > 0) ? prevP.slice() : [1]; })() : [],
     disposeFee: (isDisposeAct && category === '부동산') ? (parseNum(document.getElementById('assetDisposeFeeInput') && document.getElementById('assetDisposeFeeInput').value) || 0) : 0,
     disposeTax: (isDisposeAct && category === '부동산') ? (parseNum(document.getElementById('assetDisposeTaxInput') && document.getElementById('assetDisposeTaxInput').value) || 0) : 0,
     isEarlyCancel: (isDisposeAct && isDepositSavingsCategoryName(category)) ? ((document.getElementById('assetEarlyCancelVal') && document.getElementById('assetEarlyCancelVal').value) === '1') : false,
