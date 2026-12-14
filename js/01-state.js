@@ -117,7 +117,7 @@ function calcAssetGroupTotal(group) {
   if (!group || !group.items) return 0;
   if (group.type === 'realestate') return group.items.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
   if (group.type === 'deposit' || group.type === 'cash') return group.items.reduce((s, it) => s + (Number(it.balance) || 0), 0);
-  const stockSum = group.items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0);
+  const stockSum = Math.round(group.items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
   const cashSum = Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0);
   const npsSum = group.type === 'pension' ? (Number(group.nationalPensionTotal) || 0) : 0;
   return stockSum + cashSum + npsSum;
@@ -387,8 +387,11 @@ function syncAccountRegistryToApp(targetState = state) {
     if (inst.isCardCompany) return;
     (inst.products || []).forEach(prod => {
       const cls = resolveProductClassification(prod.hashtags, targetState);
+      const prodTags = normalizeHashtags(prod.hashtags);
+      const isFundProd = prodTags.some(t => t.includes('펀드')) || String(prod.name || '').includes('펀드');
       (prod.accounts || []).forEach(acc => {
-        const isSec = !!acc.isSecurities || !!(cls && cls.isSecurities);
+        const isFundAcc = isFundProd || String(acc.name || '').includes('펀드');
+        const isSec = !!acc.isSecurities || !!(cls && cls.isSecurities) || isFundAcc;
         if (!isSec) return;
         const isPen = !!(cls && cls.isPension) || Number(acc.taxLimit) > 0 || (acc.name || '').includes('연금') || (acc.name || '').includes('IRP');
         const key = `${inst.name}|${acc.name}`;

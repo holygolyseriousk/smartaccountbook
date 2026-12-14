@@ -214,6 +214,7 @@ function recomputeSecuritiesFromLedger() {
 
     // buy / sell (with fee & sell tax)
     const hKey = `${tx.institution}|${tx.account}|${tx.itemName}`;
+    const isFundTx = !!tx.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(tx.ticker));
     const qty = Number(tx.qty) || 0;
     const price = Number(tx.price) || 0;
     const tradeAmt = Number(tx.amount) || Math.round(qty * price);
@@ -231,6 +232,7 @@ function recomputeSecuritiesFromLedger() {
           account: tx.account,
           name: tx.itemName,
           ticker: tx.ticker || '',
+          isFund: isFundTx,
           tags: Array.isArray(tx.tags) ? tx.tags : [],
           qty: 0,
           avgPrice: 0,
@@ -239,6 +241,7 @@ function recomputeSecuritiesFromLedger() {
         };
         holdingMap.set(hKey, h);
       }
+      if (isFundTx) h.isFund = true;
 
       // Fresh start if qty === 0 (brand new or previously sold out completely)
       if (h.qty <= 0) {
@@ -285,15 +288,17 @@ function recomputeSecuritiesFromLedger() {
   penGroup.items = [];
   holdingMap.forEach(h => {
     if (h.qty > 0) {
+      const isFundH = !!h.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(h.ticker));
       const clean = {
         institution: h.institution,
         account: h.account,
         name: h.name,
         ticker: h.ticker || '',
+        isFund: isFundH,
         tags: h.tags || [],
-        qty: h.qty,
-        avgPrice: Math.round(h.avgPrice),
-        curPrice: Math.round(h.curPrice)
+        qty: isFundH ? Number(Number(h.qty).toFixed(6)) : h.qty,
+        avgPrice: isFundH ? Number(Number(h.avgPrice).toFixed(2)) : Math.round(h.avgPrice),
+        curPrice: isFundH ? Number(Number(h.curPrice).toFixed(2)) : Math.round(h.curPrice)
       };
       if (h._groupCatId === 'ast_pen') penGroup.items.push(clean);
       else secGroup.items.push(clean);
@@ -1810,6 +1815,194 @@ function parseKrxCode(rawTicker) {
   return { code: m[1], suffix };
 }
 
+/* ================= KOREAN PUBLIC FUND STANDARD CODE & NAV ENGINE (v36.52) ================= */
+function parseKrFundCode(rawTicker) {
+  const s = String(rawTicker || '').trim().toUpperCase().replace(/[\s-]/g, '');
+  if (/^(?:K55|KR5)[0-9A-Z]{9}$/.test(s)) return s;
+  return null;
+}
+
+function isKrFundTicker(rawTicker) {
+  return !!parseKrFundCode(rawTicker);
+}
+
+function cleanFundNameStr(raw) {
+  return String(raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\s*[:|\-–—]\s*(?:네이버\s*(?:페이\s*)?(?:증권|금융)|펀드닥터|에프앤가이드|FnGuide|다음\s*금융|제로인).*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseNavNumberFromVal(raw) {
+  const cleaned = String(raw ?? '').replace(/[^0-9.]/g, '');
+  if (!cleaned) return null;
+  const n = Number(cleaned);
+  // Korean fund NAV (per 1,000 units) is normally between 10 and 1,000,000 KRW
+  return (Number.isFinite(n) && n >= 10 && n <= 1000000) ? Number(n.toFixed(2)) : null;
+}
+
+async function fetchNaverMobileFundInfo(fundCode) {
+  const urls = [
+    `https://m.stock.naver.com/api/fund/${encodeURIComponent(fundCode)}/basic`,
+    `https://api.stock.naver.com/fund/${encodeURIComponent(fundCode)}/basic`
+  ];
+  const tasks = urls.map(u => fetchJsonViaProxies(u, 5500).then(data => {
+    if (!data || typeof data !== 'object') throw new Error('empty');
+    const root = data.result || data.data || data;
+    const nm = cleanFundNameStr(root.fundName || root.itemName || root.korName || root.name || '');
+    const nav = parseNavNumberFromVal(
+      root.standardPrice ?? root.basePrice ?? root.closePrice ?? root.nav ?? root.stdPrice ?? root.nowPrice
+    );
+    if (!nm && !(nav > 0)) throw new Error('no fund data');
+    const baseDate = String(root.baseDate || root.stdDate || root.tradeDate || root.localTradedAt || '').slice(0, 10);
+    return {
+      ticker: fundCode,
+      name: nm,
+      price: nav,
+      currency: 'KRW',
+      isFund: true,
+      baseDate,
+      source: 'naver-fund-api'
+    };
+  }));
+  try {
+    return await raceFirstSuccess(tasks);
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchDaumFundInfo(fundCode) {
+  const url = `https://finance.daum.net/api/funds/${encodeURIComponent(fundCode)}`;
+  const data = await fetchJsonViaProxies(url, 5500);
+  if (!data || typeof data !== 'object') return null;
+  const nm = cleanFundNameStr(data.name || data.fundName || data.korName || '');
+  const nav = parseNavNumberFromVal(
+    data.tradePrice ?? data.basePrice ?? data.standardPrice ?? data.nav ?? data.closePrice
+  );
+  if (!nm && !(nav > 0)) return null;
+  const baseDate = String(data.date || data.baseDate || data.tradeDate || '').slice(0, 10);
+  return {
+    ticker: fundCode,
+    name: nm,
+    price: nav,
+    currency: 'KRW',
+    isFund: true,
+    baseDate,
+    source: 'daum-fund'
+  };
+}
+
+async function fetchNaverFundHtmlInfo(fundCode) {
+  const url = `https://finance.naver.com/fund/fundDetail.naver?fundCd=${encodeURIComponent(fundCode)}`;
+  const html = await fetchTextViaProxies(url, 6000);
+  if (!html || html.length < 200) return null;
+
+  let nm = '';
+  const ogM = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
+    || html.match(/<title[^>]*>([^<]+)<\/title>/i)
+    || html.match(/<h2[^>]*class=["'][^"']*h_fund[^"']*["'][^>]*>([\s\S]*?)<\/h2>/i);
+  if (ogM) nm = cleanFundNameStr(ogM[1]);
+  if (/^(?:네이버|펀드|Naver)/i.test(nm) && nm.length < 12) nm = '';
+
+  let nav = null;
+  const noTodayM = html.match(/class=["'][^"']*no_today[^"']*["'][\s\S]{0,600}?<em[^>]*>([\s\S]*?)<\/em>/i);
+  if (noTodayM) {
+    const digits = noTodayM[1].replace(/<[^>]+>/g, '').replace(/[^0-9.]/g, '');
+    nav = parseNavNumberFromVal(digits);
+  }
+  if (!(nav > 0)) {
+    const navM = html.match(/기준가(?:격)?[\s\S]{0,160}?([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,4})?|[0-9]{3,6}\.[0-9]{1,4})/);
+    if (navM) nav = parseNavNumberFromVal(navM[1]);
+  }
+  if (!nm && !(nav > 0)) return null;
+  const dtM = html.match(/(20[2-3][0-9][.\-/][01][0-9][.\-/][0-3][0-9])/);
+  return {
+    ticker: fundCode,
+    name: nm,
+    price: nav,
+    currency: 'KRW',
+    isFund: true,
+    baseDate: dtM ? dtM[1].replace(/[./]/g, '-') : '',
+    source: 'naver-fund-html'
+  };
+}
+
+async function fetchFundDoctorInfo(fundCode) {
+  const urls = [
+    `https://www.funddoctor.co.kr/afn/fund/fprofile.jsp?fund_cd=${encodeURIComponent(fundCode)}`,
+    `https://www.fundguide.net/Fund/FundDetail?fund_cd=${encodeURIComponent(fundCode)}`
+  ];
+  const tasks = urls.map(u => fetchTextViaProxies(u, 6000).then(html => {
+    if (!html || html.length < 200) throw new Error('empty html');
+    let nm = '';
+    const titleM = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
+      || html.match(/class=["'][^"']*(?:fund[_-]?name|fund[_-]?tit|tit_fund)[^"']*["'][^>]*>([\s\S]*?)<\//i)
+      || html.match(/<title[^>]*>([^<]+)<\/title>/i);
+    if (titleM) nm = cleanFundNameStr(titleM[1]);
+    if (/^(?:펀드닥터|제로인|FundDoctor|FnGuide|에프앤가이드)$/i.test(nm)) nm = '';
+
+    let nav = null;
+    const navM = html.match(/기준가(?:격)?[\s\S]{0,220}?([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,4})?|[0-9]{3,6}\.[0-9]{1,4})\s*원?/);
+    if (navM) nav = parseNavNumberFromVal(navM[1]);
+    if (!nm && !(nav > 0)) throw new Error('no match');
+    const dtM = html.match(/(20[2-3][0-9][.\-/][01][0-9][.\-/][0-3][0-9])/);
+    return {
+      ticker: fundCode,
+      name: nm,
+      price: nav,
+      currency: 'KRW',
+      isFund: true,
+      baseDate: dtM ? dtM[1].replace(/[./]/g, '-') : '',
+      source: u.includes('funddoctor') ? 'funddoctor' : 'fundguide'
+    };
+  }));
+  try {
+    return await raceFirstSuccess(tasks);
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchKrFundInfo(rawCode) {
+  const fundCode = parseKrFundCode(rawCode);
+  if (!fundCode) return null;
+  const tasks = [
+    fetchNaverMobileFundInfo(fundCode).then(r => { if (!r || (!r.name && !(r.price > 0))) throw new Error('none'); return r; }),
+    fetchDaumFundInfo(fundCode).then(r => { if (!r || (!r.name && !(r.price > 0))) throw new Error('none'); return r; }),
+    fetchNaverFundHtmlInfo(fundCode).then(r => { if (!r || (!r.name && !(r.price > 0))) throw new Error('none'); return r; }),
+    fetchFundDoctorInfo(fundCode).then(r => { if (!r || (!r.name && !(r.price > 0))) throw new Error('none'); return r; })
+  ];
+  try {
+    const settled = await Promise.allSettled(tasks);
+    const ok = settled.filter(s => s.status === 'fulfilled' && s.value).map(s => s.value);
+    if (!ok.length) return null;
+    // Prefer a result that has BOTH price and name; otherwise merge best price + best name
+    const withBoth = ok.find(r => r.price > 0 && r.name);
+    if (withBoth) return withBoth;
+    const bestPrice = ok.find(r => r.price > 0);
+    const bestName = ok.find(r => r.name);
+    return {
+      ticker: fundCode,
+      name: (bestName && bestName.name) || '',
+      price: (bestPrice && bestPrice.price) || null,
+      currency: 'KRW',
+      isFund: true,
+      baseDate: (bestPrice && bestPrice.baseDate) || (bestName && bestName.baseDate) || '',
+      source: (bestPrice && bestPrice.source) || (bestName && bestName.source) || 'fund'
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+
 function fetchNaverJsonp(krxCode, timeoutMs = 4000) {
   return new Promise((resolve, reject) => {
     if (typeof document === 'undefined' || !document.head) {
@@ -2040,6 +2233,13 @@ async function fetchNaverKoreaByCode(krxCode) {
 async function lookupStockQuote(rawInput) {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) return null;
+
+  // Case 0: Korean Public Fund 12-char KOFIA standard code (K55... / KR5...)
+  const fundCode = parseKrFundCode(trimmed);
+  if (fundCode) {
+    return await fetchKrFundInfo(fundCode);
+  }
+
   const krx = parseKrxCode(trimmed);
 
   // Case 1: Korean KRX 6-char code (e.g., 005930, 005930.KS, 247540.KQ, A005930, 446720, 0008S0)
@@ -2257,6 +2457,11 @@ async function fetchUsStockQuote(symbol) {
 }
 
 async function fetchYahooPrice(ticker) {
+  const fundCode = parseKrFundCode(ticker);
+  if (fundCode) {
+    const info = await fetchKrFundInfo(fundCode);
+    return (info && info.price > 0) ? Number(info.price.toFixed(2)) : null;
+  }
   const krx = parseKrxCode(ticker);
   if (krx) {
     const candidates = krx.suffix ? [`${krx.code}.${krx.suffix}`] : [`${krx.code}.KS`, `${krx.code}.KQ`];
@@ -2288,18 +2493,25 @@ async function syncAllTickerPrices(targetCatId = null) {
 
   showToast(`웹 시세 동기화 중... (${itemsWithTicker.length}종목)`);
 
-  // Pre-fetch USD/KRW FX rate if any non-KRX (US/foreign) ticker exists
-  const hasForeignTicker = itemsWithTicker.some(({ item }) => !parseKrxCode(item.ticker.trim()));
+  // Pre-fetch USD/KRW FX rate if any non-KRX / non-Fund (US/foreign) ticker exists
+  const hasForeignTicker = itemsWithTicker.some(({ item }) => {
+    const t = item.ticker.trim();
+    return !parseKrxCode(t) && !parseKrFundCode(t);
+  });
   const fxRatePromise = hasForeignTicker ? fetchUsdKrwRate() : Promise.resolve(1);
 
   let successCount = 0;
   let usedFxRate = 0;
   await Promise.all(itemsWithTicker.map(async ({ item }) => {
     const rawTicker = item.ticker.trim();
+    const isFund = !!parseKrFundCode(rawTicker);
     const isKrx = !!parseKrxCode(rawTicker);
     const price = await fetchYahooPrice(rawTicker);
     if (price !== null && price > 0) {
-      if (isKrx) {
+      if (isFund) {
+        item.curPrice = Number(price.toFixed(2));
+        item.isFund = true;
+      } else if (isKrx) {
         item.curPrice = Math.round(price);
       } else {
         const fx = await fxRatePromise;
