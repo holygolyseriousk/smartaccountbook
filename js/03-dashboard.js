@@ -418,22 +418,237 @@ function buildLineChartSVG(series, colorVar) {
 function buildMoMAnalysis(secKey, cat, series, delta) {
   const { currentYear: y, currentMonth: m } = state;
   const prev = getPrevYM(y, m, 1);
+  const curKey = ymKey(y, m);
+  const prevKey = ymKey(prev.y, prev.m);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
   const curVal = series[5].value, prevVal = series[4].value;
   const avg6 = series.reduce((s, p) => s + p.value, 0) / series.length;
   const vsAvg = curVal - avg6;
   const bullets = [];
   let summary = '';
 
+  const pickMainMover = (moversList, totalDiff) => {
+    if (!moversList.length) return null;
+    if (totalDiff > 0) {
+      const sameDir = moversList.find(mv => mv.diff > 0);
+      if (sameDir) return sameDir;
+    } else if (totalDiff < 0) {
+      const sameDir = moversList.find(mv => mv.diff < 0);
+      if (sameDir) return sameDir;
+    }
+    return moversList[0];
+  };
+
   if (!cat) {
-    const movers = (state.categories[secKey] || []).map(c => ({ name: c.name, diff: getFilteredCatValue(secKey, c, y, m) - getFilteredCatValue(secKey, c, prev.y, prev.m) }))
-      .sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
-    const top = movers[0];
+    const movers = (state.categories[secKey] || []).map(c => ({
+      name: c.name,
+      cur: getFilteredCatValue(secKey, c, y, m),
+      prev: getFilteredCatValue(secKey, c, prev.y, prev.m),
+      diff: getFilteredCatValue(secKey, c, y, m) - getFilteredCatValue(secKey, c, prev.y, prev.m)
+    })).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+    const top = pickMainMover(movers, delta.diff);
     summary = delta.diff === 0
       ? `${SECTION_META[secKey].label} 전체 금액이 전월(${fmtNum(prevVal)}원)과 동일하게 유지되었습니다.`
       : `전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했으며, '${top ? top.name : '-'}' 항목의 변동이 가장 큰 영향을 미쳤습니다.`;
-    movers.slice(0, 3).forEach(mv => { if (mv.diff !== 0) bullets.push(`주요 변동: ${mv.name} (${mv.diff > 0 ? '+' : '-'}${fmtNum(Math.abs(mv.diff))}원)`); });
+    movers.slice(0, 3).forEach(mv => {
+      if (mv.diff !== 0) bullets.push(`주요 변동: ${mv.name} (${mv.diff > 0 ? '+' : '-'}${fmtNum(Math.abs(mv.diff))}원)`);
+    });
+  } else if (secKey === 'expense') {
+    const subCur = new Map();
+    const subPrev = new Map();
+    const curItems = [];
+    const prevItems = [];
+
+    (state.expenseTransactions || []).forEach(tx => {
+      if (tx.cat1 !== cat.name) return;
+      if (!isUserSelected(tx.user || primaryUser)) return;
+      let effCur = 0, effPrev = 0;
+      if ((tx.date || '').startsWith(curKey)) effCur += Number(tx.netAmount) || 0;
+      if ((tx.date || '').startsWith(prevKey)) effPrev += Number(tx.netAmount) || 0;
+      if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+        const cInfo = getExpenseCancellationInfo(tx);
+        if (cInfo.isCancelled && cInfo.cancelYM === curKey) effCur -= cInfo.cancelAmount;
+        if (cInfo.isCancelled && cInfo.cancelYM === prevKey) effPrev -= cInfo.cancelAmount;
+      }
+      const subName = [tx.cat2, tx.cat3].filter(Boolean).join(' › ') || cat.name;
+      const itemTitle = (tx.memo || '').trim() || tx.cat3 || tx.cat2 || cat.name;
+      if (effCur !== 0) {
+        subCur.set(subName, (subCur.get(subName) || 0) + effCur);
+        curItems.push({ title: effCur < 0 ? `${itemTitle}(취소)` : itemTitle, amount: effCur });
+      }
+      if (effPrev !== 0) {
+        subPrev.set(subName, (subPrev.get(subName) || 0) + effPrev);
+        prevItems.push({ title: effPrev < 0 ? `${itemTitle}(취소)` : itemTitle, amount: effPrev });
+      }
+    });
+
+    const allSubs = new Set([...subCur.keys(), ...subPrev.keys()]);
+    const subMovers = [...allSubs].map(name => {
+      const cAmt = subCur.get(name) || 0;
+      const pAmt = subPrev.get(name) || 0;
+      return { name, cur: cAmt, prev: pAmt, diff: cAmt - pAmt };
+    }).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+
+    const topSub = pickMainMover(subMovers, delta.diff);
+    if (delta.diff === 0) {
+      summary = `${cat.name} 항목은 전월(${fmtNum(prevVal)}원)과 동일한 수준을 유지했습니다.`;
+    } else if (topSub && topSub.diff !== 0) {
+      summary = `${cat.name} 항목이 전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했으며, '${topSub.name}'(${topSub.diff > 0 ? '+' : '-'}${fmtNum(Math.abs(topSub.diff))}원)의 변동이 가장 큰 영향을 미쳤습니다.`;
+    } else {
+      summary = `${cat.name} 항목이 전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했습니다.`;
+    }
+
+    subMovers.filter(mv => mv.diff !== 0).slice(0, 3).forEach(mv => {
+      bullets.push(`주요 변동: ${mv.name} (${mv.diff > 0 ? '+' : '-'}${fmtNum(Math.abs(mv.diff))}원 · 당월 ${fmtNum(mv.cur)}원)`);
+    });
+
+    if (delta.diff >= 0 && curItems.length) {
+      const topTxs = curItems.slice().sort((a, b) => b.amount - a.amount).slice(0, 3);
+      bullets.push(`당월 주요 지출: ${topTxs.map(t => `${t.title}(${fmtNum(t.amount)}원)`).join(', ')}`);
+    } else if (delta.diff < 0 && prevItems.length) {
+      const topPrev = prevItems.slice().sort((a, b) => b.amount - a.amount).slice(0, 3);
+      bullets.push(`전월 주요 지출: ${topPrev.map(t => `${t.title}(${fmtNum(t.amount)}원)`).join(', ')}`);
+    }
+  } else if (secKey === 'income') {
+    const subCur = new Map();
+    const subPrev = new Map();
+    const curItems = [];
+    const prevItems = [];
+
+    const pushInc = (dStr, label, title, amt) => {
+      if (!dStr || !amt) return;
+      if (dStr.startsWith(curKey)) {
+        subCur.set(label, (subCur.get(label) || 0) + amt);
+        curItems.push({ title, amount: amt });
+      } else if (dStr.startsWith(prevKey)) {
+        subPrev.set(label, (subPrev.get(label) || 0) + amt);
+        prevItems.push({ title, amount: amt });
+      }
+    };
+
+    (state.incomeTransactions || []).forEach(tx => {
+      if (tx.cat1 !== cat.name || !isUserSelected(tx.user || primaryUser)) return;
+      const lbl = tx.cat2 || cat.name;
+      pushInc(tx.date, lbl, (tx.memo || '').trim() || lbl, Number(tx.amount) || 0);
+    });
+    (state.virtualIncomeTransactions || []).forEach(tx => {
+      if (tx.cat1 !== cat.name || !isUserSelected(tx.user || primaryUser)) return;
+      const lbl = tx.cat2 || '전월세전환 가상수익';
+      pushInc(tx.date, lbl, tx.propertyName ? `${tx.propertyName} 가상수익` : lbl, Number(tx.amount) || 0);
+    });
+    if (cat.id === 'inc_2' || cat.name === '금융소득') {
+      (state.secTransactions || []).forEach(tx => {
+        if (tx.txType !== 'dividend' || !isUserSelected(tx.user || primaryUser)) return;
+        pushInc(tx.date, '배당금', `${tx.itemName || tx.account || '증권'} 배당`, Number(tx.amount) || 0);
+      });
+      (state.autoDepositInterestTxs || []).forEach(tx => {
+        if (!isUserSelected(tx.user || primaryUser)) return;
+        pushInc(tx.date, '예적금 이자', (tx.memo || '').trim() || '예적금 이자', Number(tx.amount) || 0);
+      });
+    }
+    if (cat.id === 'inc_4' || cat.name === '양도·기타소득') {
+      (state.secTransactions || []).forEach(tx => {
+        if (tx.txType !== 'sell' || !isUserSelected(tx.user || primaryUser)) return;
+        const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+        if (typeof isTaxExemptInvestAccount === 'function' && isTaxExemptInvestAccount(accInfo, tx)) return;
+        const gain = Number(tx._realizedGain) || 0;
+        if (gain !== 0) pushInc(tx.date, '증권 매매차익', `${tx.itemName || '증권'} 매도`, gain);
+      });
+    }
+
+    const allSubs = new Set([...subCur.keys(), ...subPrev.keys()]);
+    const subMovers = [...allSubs].map(name => {
+      const cAmt = subCur.get(name) || 0;
+      const pAmt = subPrev.get(name) || 0;
+      return { name, cur: cAmt, prev: pAmt, diff: cAmt - pAmt };
+    }).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+
+    const topSub = pickMainMover(subMovers, delta.diff);
+    if (delta.diff === 0) {
+      summary = `${cat.name} 항목은 전월(${fmtNum(prevVal)}원)과 동일한 수준을 유지했습니다.`;
+    } else if (topSub && topSub.diff !== 0) {
+      summary = `${cat.name} 항목이 전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했으며, '${topSub.name}'(${topSub.diff > 0 ? '+' : '-'}${fmtNum(Math.abs(topSub.diff))}원)의 변동이 가장 큰 영향을 미쳤습니다.`;
+    } else {
+      summary = `${cat.name} 항목이 전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했습니다.`;
+    }
+
+    subMovers.filter(mv => mv.diff !== 0).slice(0, 3).forEach(mv => {
+      bullets.push(`주요 변동: ${mv.name} (${mv.diff > 0 ? '+' : '-'}${fmtNum(Math.abs(mv.diff))}원 · 당월 ${fmtNum(mv.cur)}원)`);
+    });
+    if (delta.diff >= 0 && curItems.length) {
+      const topTxs = curItems.slice().sort((a, b) => b.amount - a.amount).slice(0, 3);
+      bullets.push(`당월 주요 수입: ${topTxs.map(t => `${t.title}(${fmtNum(t.amount)}원)`).join(', ')}`);
+    } else if (delta.diff < 0 && prevItems.length) {
+      const topPrev = prevItems.slice().sort((a, b) => b.amount - a.amount).slice(0, 3);
+      bullets.push(`전월 주요 수입: ${topPrev.map(t => `${t.title}(${fmtNum(t.amount)}원)`).join(', ')}`);
+    }
+  } else if (secKey === 'asset') {
+    summary = delta.diff === 0
+      ? `${cat.name} 잔액이 전월(${fmtNum(prevVal)}원)과 동일하게 유지되었습니다.`
+      : `${cat.name} 항목이 전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했습니다.`;
+
+    if (cat.id === 'ast_sec' || cat.id === 'ast_pen') {
+      const secTypeLbl = { buy: '매수', sell: '매도', deposit: '입금', withdraw: '출금', dividend: '배당' };
+      const curSecTxs = (state.secTransactions || []).filter(tx => {
+        if (!(tx.date || '').startsWith(curKey)) return false;
+        const acc = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+        const gId = acc ? acc.groupCatId : ((tx.account || '').includes('연금') || (tx.account || '').includes('IRP') ? 'ast_pen' : 'ast_sec');
+        return gId === cat.id;
+      }).sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
+
+      if (curSecTxs.length) {
+        bullets.push(`당월 주요 거래: ${curSecTxs.slice(0, 3).map(t => `${t.itemName || t.account} ${secTypeLbl[t.txType] || t.txType}(${fmtNum(t.amount)}원)`).join(', ')}`);
+      } else if (delta.diff !== 0) {
+        bullets.push('보유 종목 평가금액·시세 변동에 따른 변화입니다.');
+      }
+    } else {
+      const curAstTxs = (state.assetTransactions || []).filter(tx =>
+        tx.category === cat.name && (tx.date || '').startsWith(curKey) && isUserSelected(tx.owner || primaryUser)
+      ).sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
+
+      if (curAstTxs.length) {
+        bullets.push(`당월 주요 거래: ${curAstTxs.slice(0, 3).map(t => `${t.itemName || t.account || t.category}(${t.action === 'dispose' ? '처분 -' : '취득 +'}${fmtNum(t.amount)}원)`).join(', ')}`);
+      }
+    }
   } else {
-    summary = cat.reason || (delta.diff === 0 ? `${cat.name} 항목은 전월과 동일한 수준을 유지했습니다.` : `${cat.name} 항목이 전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했습니다.`);
+    summary = delta.diff === 0
+      ? `${cat.name} 잔액이 전월(${fmtNum(prevVal)}원)과 동일하게 유지되었습니다.`
+      : `${cat.name} 잔액이 전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했습니다.`;
+
+    if (cat.id === 'dbt_3' || cat.name === '카드할부') {
+      const activeInsts = [];
+      (state.expenseTransactions || []).forEach(tx => {
+        const totalM = Number(tx.installment) || 1;
+        if (totalM <= 1 || !tx.date || !isUserSelected(tx.user || primaryUser)) return;
+        const [sy, sm] = tx.date.split('-').map(Number);
+        const elapsed = (y - sy) * 12 + (m - sm);
+        const remMonths = totalM - 1 - elapsed;
+        if (elapsed >= 0 && remMonths > 0) {
+          const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
+          if (cInfo.isCancelled && cInfo.isFullCancel && cInfo.cancelYM <= curKey) return;
+          activeInsts.push({
+            title: (tx.memo || '').trim() || tx.cat3 || tx.payProd,
+            rem: Math.round((Number(tx.netAmount) || 0) * (remMonths / totalM)),
+            remM: remMonths
+          });
+        }
+      });
+      if (activeInsts.length) {
+        activeInsts.sort((a, b) => b.rem - a.rem);
+        bullets.push(`잔여 할부 주요 내역: ${activeInsts.slice(0, 3).map(it => `${it.title}(잔여 ${it.remM}회 · ${fmtNum(it.rem)}원)`).join(', ')}`);
+      }
+    } else {
+      const curDebtTxs = (state.debtTransactions || []).filter(tx =>
+        tx.category === cat.name && (tx.startDate || '').startsWith(curKey) && isUserSelected(tx.debtor || primaryUser)
+      ).sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
+
+      if (curDebtTxs.length) {
+        bullets.push(`당월 주요 변동: ${curDebtTxs.slice(0, 3).map(t => `${t.propertyName || t.creditor || t.bank}(${t.action === 'repay' ? '상환 -' : '실행 +'}${fmtNum(t.amount)}원)`).join(', ')}`);
+      }
+    }
+  }
+
+  if (cat) {
     const ymLabel = `${y}.${pad2(m)}`;
     (state.logs || []).filter(l => l.date === ymLabel && l.section === secKey && l.category === cat.name).slice(0, 2).forEach(l => bullets.push(`기록 메모: ${l.memo} (${fmtNum(l.amount)}원)`));
   }
