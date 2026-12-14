@@ -591,6 +591,7 @@ function zeroAllDataOnly(targetState) {
   targetState.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' };
   targetState.logs = [];
   targetState.lastPriceSync = null;
+  targetState.secPriceCache = {};
 
   ['income', 'expense', 'asset', 'debt'].forEach(sec => {
     (targetState.categories[sec] || []).forEach(c => {
@@ -1574,6 +1575,10 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
       }
     }
     if (meta.secCurPrices && typeof meta.secCurPrices === 'object') {
+      if (!state.secPriceCache || typeof state.secPriceCache !== 'object') state.secPriceCache = {};
+      Object.entries(meta.secCurPrices).forEach(([k, v]) => {
+        if (Number(v) > 0) state.secPriceCache[k] = Number(v);
+      });
       (state.assetDetails || []).forEach(grp => {
         if (grp.catId !== 'ast_sec' && grp.catId !== 'ast_pen') return;
         (grp.items || []).forEach(it => {

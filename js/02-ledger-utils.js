@@ -122,11 +122,18 @@ function recomputeSecuritiesFromLedger() {
   const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
   if (!secGroup || !penGroup) return;
 
-  // 1. Preserve any latest synced curPrice by key
+  // 1. Preserve any latest synced curPrice by key (persisted across date changes in state.secPriceCache)
+  if (!state.secPriceCache || typeof state.secPriceCache !== 'object') state.secPriceCache = {};
   const lastCurPriceMap = new Map();
+  Object.entries(state.secPriceCache).forEach(([k, v]) => {
+    if (Number(v) > 0) lastCurPriceMap.set(k, Number(v));
+  });
   [...secGroup.items, ...penGroup.items].forEach(it => {
     const k = `${it.institution}|${it.account}|${it.name}`;
-    if (it.curPrice > 0) lastCurPriceMap.set(k, it.curPrice);
+    if (Number(it.curPrice) > 0) {
+      lastCurPriceMap.set(k, Number(it.curPrice));
+      state.secPriceCache[k] = Number(it.curPrice);
+    }
   });
 
   // 2. Initialize account metadata from investAccounts
@@ -1527,6 +1534,352 @@ function recomputeCashIncomeAndExpenseFromLedger() {
   }
 }
 
+
+/* ================= PAST-MONTH ASSET & DEBT MONTH-END HISTORY SYNC (v36.54) =================
+   Prevents mid-month date cutoffs (e.g. 2026.11.14) or partial backup restores from leaving
+   stale/dipped cat.history values in prior months of the 6-month Dashboard trend.
+*/
+function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
+  const secGroup = (state.assetDetails || []).find(g => g.catId === 'ast_sec');
+  const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
+  if (!secGroup || !penGroup) return { secTotal: 0, penTotalExNps: 0, hasSecTx: false, hasPenTx: false };
+
+  const secCash = {};
+  const penCash = {};
+  (state.investAccounts || []).forEach(acc => {
+    const k = `${acc.institution}|${acc.account}`;
+    const c = Number(acc.baseCash) || 0;
+    if (acc.groupCatId === 'ast_pen') penCash[k] = c;
+    else secCash[k] = c;
+  });
+
+  const holdingMap = new Map();
+  let hasSecTx = (secGroup.baseItems || []).length > 0;
+  let hasPenTx = (penGroup.baseItems || []).length > 0;
+
+  const seed = (grp) => {
+    (grp.baseItems || []).forEach(b => {
+      const k = `${b.institution}|${b.account}|${b.name}`;
+      const clone = {
+        qty: Number(b.qty) || 0,
+        avgPrice: Number(b.avgPrice) || 0,
+        curPrice: (priceMap && priceMap.get(k)) || Number(b.curPrice) || Number(b.avgPrice) || 0,
+        _groupCatId: grp.catId
+      };
+      holdingMap.set(k, clone);
+    });
+  };
+  seed(secGroup);
+  seed(penGroup);
+
+  const sortedTxs = (state.secTransactions || []).slice().sort((a, b) => {
+    if (a.date !== b.date) return (a.date || '').localeCompare(b.date || '');
+    return (a.createdAt || 0) - (b.createdAt || 0);
+  });
+
+  sortedTxs.forEach(tx => {
+    if (tx.date && tx.date > cutoffIso) return;
+    const acctKey = `${tx.institution}|${tx.account}`;
+    const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+    const groupCatId = tx.groupCatId || (accInfo ? accInfo.groupCatId : 'ast_sec');
+    const cashMap = groupCatId === 'ast_pen' ? penCash : secCash;
+    if (cashMap[acctKey] === undefined) cashMap[acctKey] = 0;
+
+    if (groupCatId === 'ast_pen') hasPenTx = true;
+    else hasSecTx = true;
+
+    if (tx.txType === 'deposit' || tx.txType === 'dividend') {
+      cashMap[acctKey] += Number(tx.amount) || 0;
+      return;
+    }
+    if (tx.txType === 'withdraw') {
+      cashMap[acctKey] -= Number(tx.amount) || 0;
+      return;
+    }
+
+    const hKey = `${tx.institution}|${tx.account}|${tx.itemName}`;
+    const qty = Number(tx.qty) || 0;
+    const price = Number(tx.price) || 0;
+    const tradeAmt = Number(tx.amount) || Math.round(qty * price);
+    const feeKrw = Number(tx.fee) || 0;
+    const taxKrw = Number(tx.tax) || 0;
+
+    if (tx.txType === 'buy') {
+      const buyCostTotal = tradeAmt + feeKrw;
+      cashMap[acctKey] -= buyCostTotal;
+      let h = holdingMap.get(hKey);
+      if (!h) {
+        h = {
+          qty: 0,
+          avgPrice: 0,
+          curPrice: (priceMap && priceMap.get(hKey)) || price,
+          _groupCatId: groupCatId
+        };
+        holdingMap.set(hKey, h);
+      }
+      if (h.qty <= 0) {
+        h.qty = qty;
+        h.avgPrice = qty > 0 ? (buyCostTotal / qty) : price;
+      } else {
+        const totalCost = h.qty * h.avgPrice + buyCostTotal;
+        h.qty += qty;
+        h.avgPrice = totalCost / h.qty;
+      }
+      if (!h.curPrice || h.curPrice <= 0) h.curPrice = price;
+    } else if (tx.txType === 'sell') {
+      const sellNetProceeds = Math.max(0, tradeAmt - feeKrw - taxKrw);
+      cashMap[acctKey] += sellNetProceeds;
+      const h = holdingMap.get(hKey);
+      if (!h) return;
+      h.qty = Math.max(0, h.qty - qty);
+      if (h.qty <= 0) { h.qty = 0; h.avgPrice = 0; }
+    }
+  });
+
+  let secStockSum = 0, penStockSum = 0;
+  holdingMap.forEach(h => {
+    if (h.qty > 0) {
+      const val = h.qty * h.curPrice;
+      if (h._groupCatId === 'ast_pen') penStockSum += val;
+      else secStockSum += val;
+    }
+  });
+  const secCashSum = Object.values(secCash).reduce((s, v) => s + (Number(v) || 0), 0);
+  const penCashSum = Object.values(penCash).reduce((s, v) => s + (Number(v) || 0), 0);
+
+  return {
+    secTotal: Math.round(secStockSum) + secCashSum,
+    penTotalExNps: Math.round(penStockSum) + penCashSum,
+    hasSecTx,
+    hasPenTx
+  };
+}
+
+function computeNationalPensionTotalAsOf(cutoffYM) {
+  const baseObj = (state.nationalPensionBase && typeof state.nationalPensionBase === 'object')
+    ? state.nationalPensionBase
+    : { amount: 0, asOfDate: '' };
+  const baseAmt = Math.max(0, Number(baseObj.amount) || 0);
+  const baseAsOf = String(baseObj.asOfDate || '').trim();
+  let payrollTotal = 0;
+  (state.payrollRecords || []).forEach(p => {
+    const empAmt = Number(p && p.deductions && p.deductions.nationalPension) || 0;
+    if (!(empAmt > 0)) return;
+    const pYM = (p.payDate || p.payYM || '').slice(0, 7);
+    if (pYM && pYM > cutoffYM) return;
+    if (baseAsOf && p.payDate && p.payDate <= baseAsOf) return;
+    payrollTotal += empAmt * 2;
+  });
+  return baseAmt + payrollTotal;
+}
+
+function computeNonSecAssetTotalsAsOf(cutoffIso) {
+  const classifyGroup = (catName) => {
+    const n = String(catName || '').trim();
+    if (!n || /부동산|증권|연금/.test(n)) return null;
+    if (/예금|적금|예적금|청약/.test(n)) return 'deposit';
+    if (/유동성|입출금|CMA|파킹|현금/.test(n)) return 'cash';
+    return 'etc';
+  };
+  const depMap = new Map(), cashMap = new Map(), etcMap = new Map();
+  let hasDep = false, hasCash = false, hasEtc = false;
+
+  const sorted = (state.assetTransactions || []).slice().sort((a, b) =>
+    (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (a.createdAt || 0) - (b.createdAt || 0))
+  );
+
+  sorted.forEach(tx => {
+    if (tx.date && tx.date > cutoffIso) return;
+    const gType = classifyGroup(tx.category);
+    if (!gType) return;
+    const act = tx.action || 'acquire';
+    const dir = act === 'dispose' ? -1 : 1;
+    const amt = Number(tx.amount) || 0;
+    const key = `${(tx.bank || '직접입력').trim()}|${(tx.account || '기본 계좌').trim()}|${(tx.itemName || tx.category || '자산').trim()}`;
+
+    if (gType === 'deposit') hasDep = true;
+    else if (gType === 'cash') hasCash = true;
+    else hasEtc = true;
+
+    const targetMap = gType === 'deposit' ? depMap : (gType === 'cash' ? cashMap : etcMap);
+    if (!targetMap.has(key)) {
+      const autoDepType = tx.depositType || (/적금/.test(key) ? 'installment' : 'deposit');
+      targetMap.set(key, { balance: 0, endDate: tx.endDate || '', depositType: autoDepType, isDisposed: false });
+    }
+    const row = targetMap.get(key);
+    if (dir > 0) {
+      if (tx.endDate) row.endDate = tx.endDate;
+      if (tx.depositType) row.depositType = tx.depositType;
+      if (gType === 'deposit' && row.depositType === 'installment') {
+        const totalR = Number(tx.totalRounds) || calcInstallmentRoundsCount(tx.date, tx.endDate);
+        const mAmt = Number(tx.monthlyAmount) || amt;
+        const paidArr = Array.isArray(tx.paidRounds)
+          ? [...new Set(tx.paidRounds.map(Number).filter(n => n >= 1 && n <= totalR))]
+          : [1];
+        // For past month snapshots, cap counted rounds to months elapsed since startDate
+        let maxElapsedR = paidArr.length;
+        if (tx.date && cutoffIso >= tx.date) {
+          const [sy, sm] = tx.date.split('-').map(Number);
+          const [cy, cm] = cutoffIso.split('-').map(Number);
+          const elapsedM = Math.max(1, (cy - sy) * 12 + (cm - sm) + 1);
+          maxElapsedR = Math.min(paidArr.length, elapsedM);
+        }
+        row.balance = mAmt * maxElapsedR;
+      } else {
+        row.balance += amt;
+      }
+      row.isDisposed = false;
+    } else {
+      row.balance = Math.max(0, row.balance - amt);
+      if (row.balance <= 0) row.isDisposed = true;
+    }
+  });
+
+  depMap.forEach(row => {
+    if (!row.isDisposed && row.endDate && row.endDate <= cutoffIso) {
+      row.balance = 0;
+      row.isDisposed = true;
+    }
+  });
+
+  const sumMap = (mp) => {
+    let s = 0;
+    mp.forEach(r => { if (!r.isDisposed && r.balance > 0) s += r.balance; });
+    return Math.round(s);
+  };
+  return {
+    ast_dep: { val: sumMap(depMap), has: hasDep },
+    ast_cash: { val: sumMap(cashMap), has: hasCash },
+    ast_etc: { val: sumMap(etcMap), has: hasEtc }
+  };
+}
+
+function computeRealEstateTotalAsOf(cutoffIso) {
+  const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+  if (!reGrp || !Array.isArray(reGrp.items)) return { val: 0, has: false };
+  let total = 0, has = false;
+  reGrp.items.forEach(it => {
+    const acqOk = !it.acqDate || it.acqDate <= cutoffIso;
+    if (!acqOk) return;
+    has = true;
+    const disposedByCutoff = !!it.isDisposed && (!it.disposeDate || it.disposeDate <= cutoffIso);
+    if (!disposedByCutoff) total += Number(it.currentValue) || 0;
+  });
+  return { val: Math.round(total), has };
+}
+
+function computeDebtCatBalancesAsOf(cutoffIso) {
+  const allTxs = state.debtTransactions || [];
+  const cutoffY = Number(cutoffIso.slice(0, 4));
+  const cutoffM = Number(cutoffIso.slice(5, 7));
+  const catBalanceSum = {};
+  const catsWithTxs = new Set();
+  const matchedRepayIds = new Set();
+
+  allTxs.forEach(tx => {
+    if ((tx.action || 'start') !== 'start') return;
+    if (tx.startDate && tx.startDate > cutoffIso) return;
+    if (tx.category) catsWithTxs.add(tx.category);
+    const repays = getLinkedRepaysForLoan(tx, allTxs).filter(r => !r.startDate || r.startDate <= cutoffIso);
+    repays.forEach(r => { if (r.id) matchedRepayIds.add(r.id); });
+    const totalRepaid = repays.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    let remBal = Math.max(0, (Number(tx.amount) || 0) - totalRepaid);
+    if (tx.category !== '임대보증금' && (tx.repayType === 'equal' || tx.repayType === 'principal')) {
+      const sched = computeLoanInterestForMonth(tx, cutoffY, cutoffM, repays);
+      remBal = (tx.endDate && cutoffIso > tx.endDate) ? 0 : Math.max(0, Math.min(remBal, sched.balance));
+    }
+    if (tx.category && tx.category !== '카드할부') {
+      catBalanceSum[tx.category] = (catBalanceSum[tx.category] || 0) + remBal;
+    }
+  });
+
+  allTxs.forEach(r => {
+    if ((r.action || 'start') !== 'repay') return;
+    if (r.id && matchedRepayIds.has(r.id)) return;
+    if (r.startDate && r.startDate > cutoffIso) return;
+    if (r.category && r.category !== '카드할부') {
+      catsWithTxs.add(r.category);
+      catBalanceSum[r.category] = Math.max(0, (catBalanceSum[r.category] || 0) - (Number(r.amount) || 0));
+    }
+  });
+
+  return { catBalanceSum, catsWithTxs };
+}
+
+function syncPastMonthsAssetAndDebtHistory() {
+  const curY = Number(state.currentYear) || new Date().getFullYear();
+  const curM = Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const curKey = ymKey(curY, curM);
+  const priorMonths = getLastNMonths(curY, curM, 6).filter(mo => mo.key < curKey);
+  if (!priorMonths.length) return;
+
+  const priceMap = new Map();
+  if (state.secPriceCache && typeof state.secPriceCache === 'object') {
+    Object.entries(state.secPriceCache).forEach(([k, v]) => {
+      if (Number(v) > 0) priceMap.set(k, Number(v));
+    });
+  }
+  (state.assetDetails || []).forEach(g => {
+    if (g.catId !== 'ast_sec' && g.catId !== 'ast_pen') return;
+    (g.items || []).forEach(it => {
+      if (Number(it.curPrice) > 0) priceMap.set(`${it.institution}|${it.account}|${it.name}`, Number(it.curPrice));
+    });
+  });
+
+  const secCat = (state.categories.asset || []).find(c => c.id === 'ast_sec');
+  const penCat = (state.categories.asset || []).find(c => c.id === 'ast_pen');
+  const reCat  = (state.categories.asset || []).find(c => c.id === 'ast_re' || c.name === '부동산');
+  const depCat = (state.categories.asset || []).find(c => c.id === 'ast_dep');
+  const cashCat = (state.categories.asset || []).find(c => c.id === 'ast_cash');
+  const etcCat = (state.categories.asset || []).find(c => c.id === 'ast_etc');
+
+  priorMonths.forEach(mo => {
+    const maxD = typeof daysInMonth === 'function' ? daysInMonth(mo.y, mo.m) : new Date(mo.y, mo.m, 0).getDate();
+    const moEndIso = `${mo.y}-${pad2(mo.m)}-${pad2(maxD)}`;
+
+    // 1) Securities & Pension (+ National Pension)
+    const sp = computeSecAndPenTotalsAsOf(moEndIso, priceMap);
+    const npsVal = computeNationalPensionTotalAsOf(mo.key);
+    if (secCat && sp.hasSecTx) {
+      secCat.history = secCat.history || {};
+      secCat.history[mo.key] = sp.secTotal;
+    }
+    if (penCat) {
+      penCat.history = penCat.history || {};
+      if (sp.hasPenTx) {
+        penCat.history[mo.key] = sp.penTotalExNps + npsVal;
+      } else if (npsVal > 0 && !(Number(penCat.history[mo.key]) > npsVal)) {
+        penCat.history[mo.key] = npsVal;
+      }
+    }
+
+    // 2) Real Estate
+    if (reCat) {
+      const reRes = computeRealEstateTotalAsOf(moEndIso);
+      if (reRes.has) {
+        reCat.history = reCat.history || {};
+        reCat.history[mo.key] = reRes.val;
+      }
+    }
+
+    // 3) Deposit / Cash / Etc
+    const nonSec = computeNonSecAssetTotalsAsOf(moEndIso);
+    if (depCat && nonSec.ast_dep.has) { depCat.history = depCat.history || {}; depCat.history[mo.key] = nonSec.ast_dep.val; }
+    if (cashCat && nonSec.ast_cash.has) { cashCat.history = cashCat.history || {}; cashCat.history[mo.key] = nonSec.ast_cash.val; }
+    if (etcCat && nonSec.ast_etc.has) { etcCat.history = etcCat.history || {}; etcCat.history[mo.key] = nonSec.ast_etc.val; }
+
+    // 4) Debts (non-installment; card installment already computes 6 months)
+    const dbtRes = computeDebtCatBalancesAsOf(moEndIso);
+    (state.categories.debt || []).forEach(cat => {
+      if (cat.id === 'dbt_3' || cat.name === '카드할부') return;
+      if (dbtRes.catsWithTxs.has(cat.name)) {
+        cat.history = cat.history || {};
+        cat.history[mo.key] = Math.max(0, Math.round(dbtRes.catBalanceSum[cat.name] || 0));
+      }
+    });
+  });
+}
+
 function recomputeAllDerivedLedgers() {
   recomputeCashIncomeAndExpenseFromLedger();
   recomputeSecuritiesFromLedger();
@@ -1539,6 +1892,7 @@ function recomputeAllDerivedLedgers() {
   recomputeSecuritiesCapitalGainIncome();
   recomputeCardInstallmentDebt();
   recomputeVirtualRentIncome();
+  syncPastMonthsAssetAndDebtHistory();
 }
 
 /* Helpers */
@@ -1841,7 +2195,7 @@ document.getElementById('todayMonthBtn').addEventListener('click', () => {
   recomputeAllDerivedLedgers();
   saveState();
   renderAll();
-  showToast(`오늘 기준 당월(${state.currentYear}.${pad2(state.currentMonth)})로 이동했습니다.`);
+  showToast(isTabletDateMode() ? `오늘 기준 당일(${state.currentYear}.${pad2(state.currentMonth)}.${pad2(state.currentDay)})로 이동했습니다.` : `오늘 기준 당일(${state.currentYear}.${pad2(state.currentMonth)})로 이동했습니다.`);
 });
 
 function enableDragScroll(el) {
@@ -2667,6 +3021,8 @@ async function syncAllTickerPrices(targetCatId = null) {
         usedFxRate = fx;
         item.curPrice = Math.round(price * fx);
       }
+      if (!state.secPriceCache || typeof state.secPriceCache !== 'object') state.secPriceCache = {};
+      state.secPriceCache[`${item.institution}|${item.account}|${item.name}`] = item.curPrice;
       successCount++;
     }
   }));
@@ -2676,6 +3032,9 @@ async function syncAllTickerPrices(targetCatId = null) {
     const cat = (state.categories.asset || []).find(c => c.id === g.catId);
     if (cat) { cat.history = cat.history || {}; cat.history[key] = calcAssetGroupTotal(g); }
   });
+  if (typeof syncPastMonthsAssetAndDebtHistory === 'function') {
+    syncPastMonthsAssetAndDebtHistory();
+  }
 
   const now = new Date();
   const stamp = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
