@@ -9,6 +9,28 @@ function isTabletDateMode() {
   return typeof window !== 'undefined' && window.innerWidth >= 768;
 }
 
+function isPcDesktopMode() {
+  if (typeof window === 'undefined') return false;
+  const w = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+  if (w < 1120) return false;
+  const finePointer = typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const noTouch = typeof navigator !== 'undefined' && Number(navigator.maxTouchPoints) === 0;
+  return finePointer || noTouch || w >= 1366;
+}
+
+function syncDeviceViewportClasses() {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const isPc = isPcDesktopMode();
+  const isTab = isTabletDateMode();
+  document.documentElement.classList.toggle('pc-desktop-mode', isPc);
+  document.documentElement.classList.toggle('tablet-mode', isTab && !isPc);
+}
+
+if (typeof window !== 'undefined') {
+  syncDeviceViewportClasses();
+  window.addEventListener('resize', syncDeviceViewportClasses);
+}
+
 function getActiveCutoffDateISO() {
   const y = Number(state.currentYear) || new Date().getFullYear();
   const m = Number(state.currentMonth) || (new Date().getMonth() + 1);

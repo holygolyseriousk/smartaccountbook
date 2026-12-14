@@ -1441,3 +1441,548 @@
     margin-left: 3px;
     vertical-align: middle;
   }
+
+  /* ================= v36.55 DASHBOARD ANNUAL GRAPHICAL ANALYSIS ================= */
+  .dash-annual-section {
+    margin-top: 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: var(--shadow-soft);
+    padding: 14px 16px;
+  }
+  .dash-annual-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .dash-annual-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .dash-annual-title {
+    font-size: 14.5px;
+    font-weight: 800;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dash-annual-year-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 6px;
+  }
+  .dash-year-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-sub);
+    font-size: 11.5px;
+    font-weight: 800;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 999px;
+  }
+  .dash-year-btn:hover {
+    background: var(--surface);
+    color: var(--col-asset);
+  }
+  .dash-year-label {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--col-asset);
+    padding: 0 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dash-annual-tabs {
+    display: inline-flex;
+    gap: 4px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 3px;
+    flex-wrap: wrap;
+  }
+  .dash-annual-tab {
+    border: none;
+    background: transparent;
+    color: var(--text-sub);
+    font-size: 12px;
+    font-weight: 800;
+    padding: 5px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    white-space: nowrap;
+  }
+  .dash-annual-tab.active {
+    background: var(--col-asset);
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.24);
+  }
+  .dash-annual-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  @media (max-width: 720px) {
+    .dash-annual-kpis {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .dash-ann-kpi {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-left: 3.5px solid var(--ak-col, var(--col-asset));
+    border-radius: 11px;
+    padding: 8px 11px;
+  }
+  .dash-ann-kpi-lbl {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+  .dash-ann-kpi-val {
+    font-size: 14.5px;
+    font-weight: 800;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dash-ann-kpi-sub {
+    font-size: 10.5px;
+    color: var(--text-sub);
+    margin-top: 1px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dash-annual-chart-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px 8px;
+  }
+  .dash-annual-legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+    font-size: 11.5px;
+    color: var(--text-sub);
+  }
+  .dash-legend-items {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-weight: 700;
+  }
+  .dash-legend-dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 3px;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .dash-annual-inspector {
+    margin-top: 9px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-left: 4px solid var(--col-asset);
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dash-breakdown-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 760px) {
+    .dash-breakdown-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .dash-top5-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 9px;
+  }
+  .dash-top5-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .dash-top5-track {
+    width: 100%;
+    height: 9px;
+    background: var(--surface);
+    border-radius: 999px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .dash-top5-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+
+  /* ================= v36.55 PC DESKTOP AUTO-SCALE & PROPORTIONAL MARGINS ================= */
+  @media (min-width: 1120px) and (hover: hover) and (pointer: fine) {
+    body {
+      font-size: 15.5px;
+    }
+    .app-header {
+      height: 60px;
+      padding-left: 3%;
+      padding-right: 3%;
+    }
+    .header-title {
+      font-size: 19px;
+    }
+    .reorder-toggle-btn,
+    .today-month-btn {
+      font-size: 13.5px;
+      padding: 6px 13px;
+      border-radius: 10px;
+    }
+    .date-trigger {
+      font-size: 15.5px;
+      padding: 6px 15px;
+      border-radius: 11px;
+    }
+    .version-text {
+      font-size: 12.5px;
+    }
+    .app-main {
+      width: 94%;
+      max-width: 1760px;
+      margin-left: auto;
+      margin-right: auto;
+      padding: 18px 0 96px;
+    }
+    .bottom-nav {
+      height: 66px;
+    }
+    .nav-btn {
+      font-size: 13.5px;
+      gap: 4px;
+    }
+    .nav-btn svg {
+      width: 22px;
+      height: 22px;
+    }
+    .user-filter-bar {
+      padding: 9px 14px;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .uf-label {
+      font-size: 13.5px;
+    }
+    .uf-pill {
+      font-size: 13.5px;
+      padding: 6px 14px;
+    }
+    .uf-status-note {
+      font-size: 12.5px;
+    }
+    .dashboard-stack {
+      gap: 14px;
+    }
+    .section-divider {
+      width: 48px;
+      padding: 10px 4px;
+    }
+    .section-label-vertical {
+      font-size: 14.5px;
+      letter-spacing: 0.08em;
+    }
+    .cards-scroller {
+      gap: 12px;
+      padding: 4px 2px 8px;
+    }
+    .finance-card {
+      min-width: 230px;
+      max-width: 270px;
+      flex: 0 0 238px;
+      padding: 16px 18px;
+      border-radius: 16px;
+      gap: 8px;
+    }
+    .finance-card .card-name {
+      font-size: 15px;
+    }
+    .finance-card .card-delta-group {
+      font-size: 13px;
+    }
+    .finance-card .card-row-2 {
+      font-size: 23px;
+    }
+    .finance-card .card-row-2 .unit {
+      font-size: 14px;
+    }
+    .finance-card .card-row-3 {
+      font-size: 13px;
+    }
+    .dash-annual-section {
+      margin-top: 18px;
+      padding: 18px 22px;
+      border-radius: 18px;
+    }
+    .dash-annual-title {
+      font-size: 17px;
+    }
+    .dash-year-btn {
+      font-size: 13px;
+      padding: 3px 9px;
+    }
+    .dash-year-label {
+      font-size: 14.5px;
+    }
+    .dash-annual-tab {
+      font-size: 13.5px;
+      padding: 6px 14px;
+    }
+    .dash-ann-kpi {
+      padding: 12px 15px;
+    }
+    .dash-ann-kpi-lbl {
+      font-size: 12.5px;
+    }
+    .dash-ann-kpi-val {
+      font-size: 18px;
+    }
+    .dash-ann-kpi-sub {
+      font-size: 12px;
+    }
+    .dash-annual-legend {
+      font-size: 13px;
+    }
+    .dash-annual-inspector {
+      font-size: 13.5px;
+      padding: 10px 15px;
+    }
+    .dash-top5-head {
+      font-size: 13.5px;
+    }
+    .analysis-sub-btn,
+    .input-type-btn {
+      font-size: 14.5px;
+      padding: 11px 12px;
+    }
+    .sharp-box,
+    .tax-card {
+      padding: 18px 22px;
+      border-radius: 16px;
+      margin-bottom: 14px;
+    }
+    .box-title,
+    .tax-card-head {
+      font-size: 16px;
+      margin-bottom: 14px;
+    }
+    .kpi-grid {
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .kpi-card {
+      padding: 16px 18px;
+      border-radius: 15px;
+    }
+    .kpi-label {
+      font-size: 13.5px;
+    }
+    .kpi-val {
+      font-size: 22px;
+    }
+    .kpi-sub {
+      font-size: 13px;
+    }
+    .field label {
+      font-size: 13.5px;
+      margin-bottom: 5px;
+    }
+    input[type="text"],
+    input[type="number"],
+    input[type="password"],
+    select,
+    .date-wheel-btn,
+    .inst-wheel-trigger {
+      height: 42px;
+      font-size: 14.5px;
+      padding: 8px 12px;
+    }
+    .btn-primary,
+    .btn-outline {
+      font-size: 14.5px;
+      padding: 10px 18px;
+    }
+    .btn-mini,
+    .btn-copy,
+    .btn-danger {
+      font-size: 13px;
+      padding: 5px 11px;
+    }
+    .color-toggle-btn {
+      height: 36px;
+      font-size: 13px;
+    }
+    .color-toggle-btn.opt-pill-btn.compact-opt {
+      height: 40px;
+      font-size: 13.5px;
+      padding: 0 13px;
+    }
+    .log-row-item {
+      padding: 12px 15px;
+    }
+    .log-top-line {
+      font-size: 14.5px;
+    }
+    .log-sub-line {
+      font-size: 13px;
+    }
+    .log-amount {
+      font-size: 16px;
+    }
+    .detail-table th {
+      font-size: 13px;
+      padding: 10px 12px;
+    }
+    .detail-table td {
+      font-size: 14px;
+      padding: 10px 12px;
+    }
+    .settings-icon-grid {
+      grid-template-columns: repeat(auto-fill, minmax(150px, 175px));
+      gap: 14px;
+    }
+    .settings-tile {
+      padding: 18px 12px 15px;
+      border-radius: 18px;
+      gap: 10px;
+    }
+    .settings-tile-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 13px;
+    }
+    .settings-tile-icon svg {
+      width: 23px;
+      height: 23px;
+    }
+    .settings-tile-title {
+      font-size: 15px;
+    }
+    .settings-tile-desc {
+      font-size: 12px;
+    }
+    .settings-tile-badge {
+      font-size: 11.5px;
+      padding: 2px 9px;
+    }
+    /* Enlarged Modals on PC */
+    .modal-backdrop {
+      padding: 24px;
+    }
+    .modal-window {
+      max-width: 720px;
+      border-radius: 18px;
+    }
+    .modal-window.detail-modal {
+      max-width: 1140px;
+    }
+    .modal-window.cat-modal {
+      max-width: 820px !important;
+    }
+    .modal-window.data-modal {
+      max-width: 780px;
+    }
+    .modal-header {
+      padding: 16px 22px;
+    }
+    .modal-tag {
+      font-size: 13px;
+      padding: 3px 9px;
+    }
+    .modal-title {
+      font-size: 19px;
+    }
+    .modal-close {
+      width: 34px;
+      height: 34px;
+      font-size: 20px;
+    }
+    .modal-body {
+      padding: 20px 24px;
+      font-size: 14.5px;
+    }
+    .detail-stat {
+      padding: 12px 15px;
+    }
+    .detail-stat-label {
+      font-size: 13px;
+    }
+    .detail-stat-val {
+      font-size: 19px;
+    }
+    .chart-panel {
+      padding: 14px 16px 10px;
+    }
+    .chart-panel-title {
+      font-size: 14.5px;
+    }
+    .analysis-panel {
+      padding: 16px 18px;
+    }
+    .analysis-panel h4 {
+      font-size: 15.5px;
+    }
+    .analysis-main-text {
+      font-size: 15px;
+    }
+    .analysis-bullets li {
+      font-size: 14px;
+    }
+    .cat-sec-tab {
+      height: 40px;
+      font-size: 14px;
+    }
+    .cat-mgr-item {
+      padding: 11px 14px;
+    }
+    .cat-mgr-name {
+      font-size: 14.5px;
+    }
+    .cat-mgr-sub {
+      font-size: 12.5px;
+    }
+    .data-sub-tab {
+      height: 40px;
+      font-size: 14px;
+    }
+    .data-cat-pill {
+      font-size: 13px;
+      padding: 6px 12px;
+    }
+  }
