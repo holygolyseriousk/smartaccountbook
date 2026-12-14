@@ -1379,7 +1379,156 @@ function getMonthlyFinanceCostBreakdown(targetY, targetM, filterUserFn = null) {
   return { total: Math.round(total), rows };
 }
 
+
+/* ================= CASH INCOME & EXPENSE LEDGER RECOMPUTE (v36.53) =================
+   Rebuilds Dashboard cat.history for income (e.g. 근로소득/연금소득) & expense categories
+   directly from incomeTransactions / expenseTransactions so phone/tablet backup restores
+   or setting reloads can never leave cat.history out of sync with the transaction ledger.
+*/
+function ensurePayrollLinkedIncomeTransactions() {
+  if (!Array.isArray(state.payrollRecords) || !state.payrollRecords.length) return;
+  if (!Array.isArray(state.incomeTransactions)) state.incomeTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+
+  state.payrollRecords.forEach(rec => {
+    if (!rec || !(Number(rec.netPay) > 0)) return;
+    const payId = rec.id;
+    const linkedId = rec.linkedIncomeTxId || (payId ? `itx_${payId}` : '');
+    const exists = state.incomeTransactions.some(t =>
+      (linkedId && t.id === linkedId) || (payId && t.linkedPayrollId === payId)
+    );
+    if (exists) return;
+
+    const payYM = rec.payYM || (rec.payDate || '').slice(0, 7) || ymKey(state.currentYear, state.currentMonth);
+    const payDate = rec.payDate || `${payYM}-25`;
+    const grossPay = Number(rec.grossPay) || 0;
+    const totalDed = Number(rec.totalDeductions) || 0;
+    const memoStr = `[급여명세서 ${payYM}] 세전 ${fmtNum(grossPay)}원 / 공제 ${fmtNum(totalDed)}원${rec.memo ? ` · ${rec.memo}` : ''}`;
+    const newIncId = linkedId || `itx_pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    rec.linkedIncomeTxId = newIncId;
+    state.incomeTransactions.push({
+      id: newIncId,
+      linkedPayrollId: payId || '',
+      date: payDate,
+      user: rec.user || primaryUser,
+      cat1: rec.cat1 || '근로소득',
+      cat2: rec.cat2 || '정기급여',
+      bank: rec.bank || '',
+      account: rec.account || '',
+      amount: Number(rec.netPay) || 0,
+      includeTax: true,
+      memo: memoStr,
+      createdAt: rec.createdAt || Date.now()
+    });
+  });
+}
+
+function recomputeCashIncomeAndExpenseFromLedger() {
+  ensurePayrollLinkedIncomeTransactions();
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+
+  // 1) Rebuild non-derived Income categories (근로소득, 연금소득, custom income cats) from incomeTransactions
+  const incTxs = state.incomeTransactions || [];
+  if (incTxs.length > 0) {
+    const incByCatYM = {};
+    incTxs.forEach(tx => {
+      const catName = String(tx.cat1 || '').trim();
+      const ym = (tx.date || '').slice(0, 7);
+      if (!catName || !ym) return;
+      if (!incByCatYM[catName]) incByCatYM[catName] = {};
+      incByCatYM[catName][ym] = (incByCatYM[catName][ym] || 0) + (Number(tx.amount) || 0);
+    });
+
+    const incLogByCatYM = {};
+    (state.logs || []).forEach(l => {
+      if (l.section !== 'income' || l.mode !== 'add') return;
+      const ym = l.ymKey || (l.date ? l.date.replace('.', '-') : '');
+      const catName = String(l.category || '').trim();
+      if (!catName || !ym) return;
+      if (!incLogByCatYM[catName]) incLogByCatYM[catName] = {};
+      incLogByCatYM[catName][ym] = (incLogByCatYM[catName][ym] || 0) + (Number(l.amount) || 0);
+    });
+
+    (state.categories.income || []).forEach(cat => {
+      // inc_2(금융소득), inc_3(사업소득), inc_4(양도·기타소득) are rebuilt by their own dedicated engines
+      if (
+        cat.id === 'inc_2' || cat.name === '금융소득' ||
+        cat.id === 'inc_3' || cat.name === '사업소득' || cat.name === '임대소득' ||
+        cat.id === 'inc_4' || cat.name === '양도·기타소득'
+      ) {
+        return;
+      }
+      const baseMap = (cat.baseHistory && typeof cat.baseHistory === 'object') ? cat.baseHistory : {};
+      const txMap = incByCatYM[cat.name] || {};
+      const logMap = incLogByCatYM[cat.name] || {};
+      const allKeys = new Set([
+        ...Object.keys(baseMap),
+        ...Object.keys(txMap),
+        ...Object.keys(logMap),
+        ...Object.keys(cat.history || {}),
+        curKey
+      ]);
+      const nextHistory = {};
+      allKeys.forEach(k => {
+        const sumVal = (Number(baseMap[k]) || 0) + (Number(txMap[k]) || 0) + (Number(logMap[k]) || 0);
+        nextHistory[k] = Math.abs(sumVal) < 0.001 ? 0 : sumVal;
+      });
+      cat.history = nextHistory;
+    });
+  }
+
+  // 2) Rebuild Expense categories from expenseTransactions (with full/partial cancellation support)
+  const expTxs = state.expenseTransactions || [];
+  if (expTxs.length > 0) {
+    const expByCatYM = {};
+    expTxs.forEach(tx => {
+      const catName = String(tx.cat1 || '').trim();
+      const ym = (tx.date || '').slice(0, 7);
+      if (!catName || !ym) return;
+      if (!expByCatYM[catName]) expByCatYM[catName] = {};
+      expByCatYM[catName][ym] = (expByCatYM[catName][ym] || 0) + (Number(tx.netAmount) || 0);
+
+      if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+        const cInfo = getExpenseCancellationInfo(tx);
+        if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelAmount > 0) {
+          expByCatYM[catName][cInfo.cancelYM] = (expByCatYM[catName][cInfo.cancelYM] || 0) - cInfo.cancelAmount;
+        }
+      }
+    });
+
+    const expLogByCatYM = {};
+    (state.logs || []).forEach(l => {
+      if (l.section !== 'expense' || l.mode !== 'add') return;
+      const ym = l.ymKey || (l.date ? l.date.replace('.', '-') : '');
+      const catName = String(l.category || '').trim();
+      if (!catName || !ym) return;
+      if (!expLogByCatYM[catName]) expLogByCatYM[catName] = {};
+      expLogByCatYM[catName][ym] = (expLogByCatYM[catName][ym] || 0) + (Number(l.amount) || 0);
+    });
+
+    (state.categories.expense || []).forEach(cat => {
+      const baseMap = (cat.baseHistory && typeof cat.baseHistory === 'object') ? cat.baseHistory : {};
+      const txMap = expByCatYM[cat.name] || {};
+      const logMap = expLogByCatYM[cat.name] || {};
+      const allKeys = new Set([
+        ...Object.keys(baseMap),
+        ...Object.keys(txMap),
+        ...Object.keys(logMap),
+        ...Object.keys(cat.history || {}),
+        curKey
+      ]);
+      const nextHistory = {};
+      allKeys.forEach(k => {
+        const sumVal = (Number(baseMap[k]) || 0) + (Number(txMap[k]) || 0) + (Number(logMap[k]) || 0);
+        nextHistory[k] = Math.abs(sumVal) < 0.001 ? 0 : sumVal;
+      });
+      cat.history = nextHistory;
+    });
+  }
+}
+
 function recomputeAllDerivedLedgers() {
+  recomputeCashIncomeAndExpenseFromLedger();
   recomputeSecuritiesFromLedger();
   recomputeNationalPension();
   recomputeDepositMaturityAndInterest();
