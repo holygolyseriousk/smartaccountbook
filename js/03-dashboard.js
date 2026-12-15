@@ -409,7 +409,7 @@ function computeAnnualDashboardData(targetYear) {
 }
 
 function buildAnnualCashflowSvg(monthsData, selectedMo) {
-  const W = 860, H = 240, padL = 18, padR = 18, padT = 28, padB = 30;
+  const W = 1120, H = 205, padL = 18, padR = 18, padT = 26, padB = 28;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const colW = plotW / 12;
@@ -477,7 +477,7 @@ function buildAnnualCashflowSvg(monthsData, selectedMo) {
 }
 
 function buildAnnualNetWorthSvg(monthsData, selectedMo) {
-  const W = 860, H = 240, padL = 18, padR = 18, padT = 28, padB = 30;
+  const W = 1120, H = 205, padL = 18, padR = 18, padT = 26, padB = 28;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const colW = plotW / 12;
@@ -627,6 +627,263 @@ function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp) {
   `;
 }
 
+function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
+  if (!selRow) return '';
+  const mo = selRow.month;
+  const ym = ymKey(targetYear, mo);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const nwNote = (selRow.netWorth !== null)
+    ? ` · 순자산 <strong style="color:var(--col-teal);">${fmtCompact(selRow.netWorth)}원</strong>`
+    : '';
+
+  const headerHtml = `
+    <div class="dash-ann-insp-head">
+      <span>
+        <strong style="font-size:1.05em;">📌 ${targetYear}년 ${mo}월 상세 내역:</strong>
+        수입 <strong style="color:var(--col-income);">${fmtNum(selRow.inc)}원</strong> ·
+        지출 <strong style="color:var(--col-expense);">${fmtNum(selRow.exp)}원</strong> ·
+        순저축 <strong style="color:${selRow.netSave >= 0 ? 'var(--col-purple)' : 'var(--col-expense)'};">${selRow.netSave >= 0 ? '+' : '-'}${fmtNum(Math.abs(selRow.netSave))}원</strong>${nwNote}
+      </span>
+      <button type="button" class="btn-mini accent" id="dashAnnJumpMonthBtn">${targetYear}.${pad2(mo)} 대시보드 이동</button>
+    </div>
+  `;
+
+  if (mode === 'networth') {
+    const curY = Number(state.currentYear) || new Date().getFullYear();
+    const curM = Number(state.currentMonth) || (new Date().getMonth() + 1);
+    const maxD = typeof daysInMonth === 'function' ? daysInMonth(targetYear, mo) : new Date(targetYear, mo, 0).getDate();
+    const moEndIso = `${targetYear}-${pad2(mo)}-${pad2(maxD)}`;
+    const ufActive = isUserFilterActive();
+
+    const priceMap = new Map();
+    if (state.secPriceCache && typeof state.secPriceCache === 'object') {
+      Object.entries(state.secPriceCache).forEach(([k, v]) => { if (Number(v) > 0) priceMap.set(k, Number(v)); });
+    }
+    (state.assetDetails || []).forEach(g => {
+      if (g.catId !== 'ast_sec' && g.catId !== 'ast_pen') return;
+      (g.items || []).forEach(it => { if (Number(it.curPrice) > 0) priceMap.set(`${it.institution}|${it.account}|${it.name}`, Number(it.curPrice)); });
+    });
+
+    const assetRows = [];
+    if (ufActive || (targetYear === curY && mo === curM)) {
+      (state.categories.asset || []).forEach(c => {
+        const v = getFilteredCatValue('asset', c, targetYear, mo);
+        if (v > 0) assetRows.push({ name: c.name, amount: v });
+      });
+    } else if (typeof computeSecAndPenTotalsAsOf === 'function') {
+      const sp = computeSecAndPenTotalsAsOf(moEndIso, priceMap);
+      const npsVal = typeof computeNationalPensionTotalAsOf === 'function' ? computeNationalPensionTotalAsOf(ym) : 0;
+      const reRes = typeof computeRealEstateTotalAsOf === 'function' ? computeRealEstateTotalAsOf(moEndIso) : { val: 0, has: false };
+      const nonSec = typeof computeNonSecAssetTotalsAsOf === 'function'
+        ? computeNonSecAssetTotalsAsOf(moEndIso)
+        : { ast_dep: { val: 0, has: false }, ast_cash: { val: 0, has: false }, ast_etc: { val: 0, has: false } };
+      (state.categories.asset || []).forEach(c => {
+        let v = 0;
+        if (c.id === 'ast_sec') v = sp.hasSecTx ? sp.secTotal : getCatValue(c, targetYear, mo);
+        else if (c.id === 'ast_pen') v = sp.hasPenTx ? (sp.penTotalExNps + npsVal) : Math.max(npsVal, getCatValue(c, targetYear, mo));
+        else if (c.id === 'ast_re' || c.name === '부동산') v = reRes.has ? reRes.val : getCatValue(c, targetYear, mo);
+        else if (c.id === 'ast_dep') v = nonSec.ast_dep.has ? nonSec.ast_dep.val : getCatValue(c, targetYear, mo);
+        else if (c.id === 'ast_cash') v = nonSec.ast_cash.has ? nonSec.ast_cash.val : getCatValue(c, targetYear, mo);
+        else if (c.id === 'ast_etc') v = nonSec.ast_etc.has ? nonSec.ast_etc.val : getCatValue(c, targetYear, mo);
+        else v = getCatValue(c, targetYear, mo);
+        if (v > 0) assetRows.push({ name: c.name, amount: Math.round(v) });
+      });
+    }
+
+    const debtRows = [];
+    if (ufActive || (targetYear === curY && mo === curM)) {
+      (state.categories.debt || []).forEach(c => {
+        const v = getFilteredCatValue('debt', c, targetYear, mo);
+        if (v > 0) debtRows.push({ name: c.name, amount: v });
+      });
+    } else if (typeof computeDebtCatBalancesAsOf === 'function') {
+      const dbtRes = computeDebtCatBalancesAsOf(moEndIso);
+      (state.categories.debt || []).forEach(c => {
+        let v = 0;
+        if (c.id === 'dbt_3' || c.name === '카드할부') v = getCatValue(c, targetYear, mo);
+        else if (dbtRes.catsWithTxs.has(c.name)) v = Math.max(0, Math.round(dbtRes.catBalanceSum[c.name] || 0));
+        else v = getCatValue(c, targetYear, mo);
+        if (v > 0) debtRows.push({ name: c.name, amount: v });
+      });
+    }
+
+    const aTotal = selRow.asset || 0;
+    const dTotal = selRow.debt || 0;
+    const aListHtml = assetRows.length
+      ? assetRows.sort((a, b) => b.amount - a.amount).map(r => `
+          <div class="dash-ann-tx-row">
+            <span class="dash-ann-tx-left"><strong>${r.name}</strong> <span class="dash-ann-tx-meta">(${aTotal > 0 ? ((r.amount / aTotal) * 100).toFixed(1) : '0.0'}%)</span></span>
+            <span class="dash-ann-tx-amt" style="color:var(--col-asset);">${fmtNum(r.amount)}원</span>
+          </div>
+        `).join('')
+      : `<div style="color:var(--text-muted); font-size:11.5px; padding:6px 0;">해당 월 자산 데이터 없음</div>`;
+
+    const dListHtml = debtRows.length
+      ? debtRows.sort((a, b) => b.amount - a.amount).map(r => `
+          <div class="dash-ann-tx-row">
+            <span class="dash-ann-tx-left"><strong>${r.name}</strong> <span class="dash-ann-tx-meta">(${dTotal > 0 ? ((r.amount / dTotal) * 100).toFixed(1) : '0.0'}%)</span></span>
+            <span class="dash-ann-tx-amt" style="color:var(--col-debt);">${fmtNum(r.amount)}원</span>
+          </div>
+        `).join('')
+      : `<div style="color:var(--text-muted); font-size:11.5px; padding:6px 0;">해당 월 부채 잔액 없음</div>`;
+
+    return `
+      <div class="dash-annual-inspector" id="dashAnnualInspectorBox">
+        ${headerHtml}
+        <div class="dash-ann-insp-grid">
+          <div class="dash-ann-detail-card">
+            <div class="dash-ann-detail-title">
+              <span style="color:var(--col-asset);">■ ${mo}월말 자산 구성</span>
+              <span style="color:var(--col-asset);">${fmtNum(aTotal)}원</span>
+            </div>
+            <div class="dash-ann-tx-list">${aListHtml}</div>
+          </div>
+          <div class="dash-ann-detail-card">
+            <div class="dash-ann-detail-title">
+              <span style="color:var(--col-debt);">■ ${mo}월말 부채 구성</span>
+              <span style="color:var(--col-debt);">${fmtNum(dTotal)}원</span>
+            </div>
+            <div class="dash-ann-tx-list">${dListHtml}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // Cashflow / Breakdown mode: collect actual income & expense items for the selected month
+  const incItems = [];
+  (state.incomeTransactions || []).forEach(tx => {
+    if (!(tx.date || '').startsWith(ym) || !isUserSelected(tx.user || primaryUser)) return;
+    incItems.push({
+      date: (tx.date || '').slice(5),
+      cat: tx.cat1 || '수입',
+      title: (tx.memo || '').trim() || tx.cat2 || tx.cat1 || '수입',
+      amount: Number(tx.amount) || 0
+    });
+  });
+  (state.virtualIncomeTransactions || []).forEach(tx => {
+    if (!(tx.date || '').startsWith(ym) || !isUserSelected(tx.user || primaryUser)) return;
+    incItems.push({
+      date: (tx.date || '').slice(5),
+      cat: tx.cat1 || '사업소득',
+      title: tx.propertyName ? `${tx.propertyName} 가상수익` : (tx.cat2 || '가상수익'),
+      amount: Number(tx.amount) || 0
+    });
+  });
+  (state.secTransactions || []).forEach(tx => {
+    if (!(tx.date || '').startsWith(ym) || !isUserSelected(tx.user || primaryUser)) return;
+    if (tx.txType === 'dividend') {
+      incItems.push({
+        date: (tx.date || '').slice(5),
+        cat: '금융소득',
+        title: `${tx.itemName || tx.account || '증권'} 배당`,
+        amount: Number(tx.amount) || 0
+      });
+    } else if (tx.txType === 'sell' && (Number(tx._realizedGain) || 0) > 0) {
+      const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+      if (!(typeof isTaxExemptInvestAccount === 'function' && isTaxExemptInvestAccount(accInfo, tx))) {
+        incItems.push({
+          date: (tx.date || '').slice(5),
+          cat: '양도·기타소득',
+          title: `${tx.itemName || '증권'} 양도차익`,
+          amount: Number(tx._realizedGain) || 0
+        });
+      }
+    }
+  });
+  (state.autoDepositInterestTxs || []).forEach(tx => {
+    if (!(tx.date || '').startsWith(ym) || !isUserSelected(tx.user || primaryUser)) return;
+    incItems.push({
+      date: (tx.date || '').slice(5),
+      cat: '금융소득',
+      title: (tx.memo || '').trim() || '예적금 이자',
+      amount: Number(tx.amount) || 0
+    });
+  });
+  incItems.sort((a, b) => b.amount - a.amount);
+
+  const expItems = [];
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!isUserSelected(tx.user || primaryUser)) return;
+    let effAmt = 0;
+    let suffix = '';
+    if ((tx.date || '').startsWith(ym)) effAmt += Number(tx.netAmount) || 0;
+    if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+      const cInfo = getExpenseCancellationInfo(tx);
+      if (cInfo.isCancelled && cInfo.cancelYM === ym) {
+        effAmt -= cInfo.cancelAmount;
+        if (!(tx.date || '').startsWith(ym)) suffix = ' [취소환급]';
+        else if (cInfo.isPartialCancel) suffix = ' [부분취소]';
+      }
+    }
+    if (effAmt === 0) return;
+    expItems.push({
+      date: (tx.date || '').slice(5),
+      cat: tx.cat1 || '지출',
+      sub: tx.cat3 || tx.cat2 || '',
+      title: ((tx.memo || '').trim() || tx.cat3 || tx.cat2 || tx.cat1) + suffix,
+      amount: effAmt
+    });
+  });
+  expItems.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+
+  const incCatChips = (state.categories.income || [])
+    .map(c => ({ name: c.name, val: getFilteredCatValue('income', c, targetYear, mo) }))
+    .filter(x => x.val > 0)
+    .sort((a, b) => b.val - a.val)
+    .map(x => `<span class="dash-ann-cat-chip">${x.name} <strong style="color:var(--col-income);">${fmtCompact(x.val)}</strong></span>`)
+    .join('');
+
+  const expCatChips = (state.categories.expense || [])
+    .map(c => ({ name: c.name, val: getFilteredCatValue('expense', c, targetYear, mo) }))
+    .filter(x => x.val > 0)
+    .sort((a, b) => b.val - a.val)
+    .map(x => `<span class="dash-ann-cat-chip">${x.name} <strong style="color:var(--col-expense);">${fmtCompact(x.val)}</strong></span>`)
+    .join('');
+
+  const incListHtml = incItems.length
+    ? incItems.slice(0, 6).map(it => `
+        <div class="dash-ann-tx-row">
+          <span class="dash-ann-tx-left"><span class="dash-ann-tx-meta">${it.date} · ${it.cat}</span>${it.title}</span>
+          <span class="dash-ann-tx-amt" style="color:var(--col-income);">+${fmtNum(it.amount)}원</span>
+        </div>
+      `).join('') + (incItems.length > 6 ? `<div style="font-size:11px; color:var(--text-muted); text-align:right;">외 ${incItems.length - 6}건</div>` : '')
+    : `<div style="color:var(--text-muted); font-size:11.5px; padding:6px 0;">${mo}월 수입 상세 내역이 없습니다.</div>`;
+
+  const expListHtml = expItems.length
+    ? expItems.slice(0, 6).map(it => `
+        <div class="dash-ann-tx-row">
+          <span class="dash-ann-tx-left"><span class="dash-ann-tx-meta">${it.date} · ${it.cat}</span>${it.title}</span>
+          <span class="dash-ann-tx-amt" style="color:${it.amount < 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${it.amount < 0 ? `+${fmtNum(Math.abs(it.amount))}` : `-${fmtNum(it.amount)}`}원</span>
+        </div>
+      `).join('') + (expItems.length > 6 ? `<div style="font-size:11px; color:var(--text-muted); text-align:right;">외 ${expItems.length - 6}건</div>` : '')
+    : `<div style="color:var(--text-muted); font-size:11.5px; padding:6px 0;">${mo}월 지출 상세 내역이 없습니다.</div>`;
+
+  return `
+    <div class="dash-annual-inspector" id="dashAnnualInspectorBox">
+      ${headerHtml}
+      <div class="dash-ann-insp-grid">
+        <div class="dash-ann-detail-card">
+          <div class="dash-ann-detail-title">
+            <span style="color:var(--col-income);">■ ${mo}월 수입 상세 (${incItems.length}건)</span>
+            <span style="color:var(--col-income);">+${fmtNum(selRow.inc)}원</span>
+          </div>
+          ${incCatChips ? `<div class="dash-ann-cat-chips">${incCatChips}</div>` : ''}
+          <div class="dash-ann-tx-list">${incListHtml}</div>
+        </div>
+        <div class="dash-ann-detail-card">
+          <div class="dash-ann-detail-title">
+            <span style="color:var(--col-expense);">■ ${mo}월 지출 상세 (${expItems.length}건)</span>
+            <span style="color:var(--col-expense);">-${fmtNum(selRow.exp)}원</span>
+          </div>
+          ${expCatChips ? `<div class="dash-ann-cat-chips">${expCatChips}</div>` : ''}
+          <div class="dash-ann-tx-list">${expListHtml}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderDashboardAnnualAnalysis() {
   const host = document.getElementById('dashboardAnnualAnalysis');
   if (!host) return;
@@ -753,20 +1010,7 @@ function renderDashboardAnnualAnalysis() {
     `;
   }
 
-  const nwNote = (selRow && selRow.netWorth !== null)
-    ? ` · 순자산 <strong style="color:var(--col-teal);">${fmtCompact(selRow.netWorth)}원</strong>`
-    : '';
-  const inspectorHtml = selRow ? `
-    <div class="dash-annual-inspector">
-      <span>
-        <strong>${targetYear}년 ${selRow.month}월:</strong>
-        수입 <strong style="color:var(--col-income);">${fmtNum(selRow.inc)}원</strong> ·
-        지출 <strong style="color:var(--col-expense);">${fmtNum(selRow.exp)}원</strong> ·
-        순저축 <strong style="color:${selRow.netSave >= 0 ? 'var(--col-purple)' : 'var(--col-expense)'};">${selRow.netSave >= 0 ? '+' : '-'}${fmtNum(Math.abs(selRow.netSave))}원</strong>${nwNote}
-      </span>
-      <button type="button" class="btn-mini accent" id="dashAnnJumpMonthBtn">${targetYear}.${pad2(selRow.month)}로 이동</button>
-    </div>
-  ` : '';
+  const inspectorHtml = buildAnnualSelectedMonthDetailHtml(targetYear, selRow, dashAnnualMode);
 
   host.innerHTML = `
     <div class="dash-annual-head">
@@ -808,6 +1052,10 @@ function renderDashboardAnnualAnalysis() {
     g.addEventListener('click', () => {
       dashAnnualSelectedMonth = Number(g.dataset.annMo);
       renderDashboardAnnualAnalysis();
+      const inspEl = document.getElementById('dashAnnualInspectorBox');
+      if (inspEl && typeof inspEl.scrollIntoView === 'function') {
+        inspEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
     });
   });
 
@@ -1204,7 +1452,7 @@ document.getElementById('closeDetailModal').addEventListener('click', () => docu
 document.getElementById('detailModal').addEventListener('click', e => { if (e.target.id === 'detailModal') e.target.classList.remove('open'); });
 
 /* ================= ONE-UI WHEEL DATE PICKER ================= */
-const YEARS = Array.from({ length: 11 }, (_, i) => 2020 + i);
+const YEARS = Array.from({ length: 23 }, (_, i) => 2018 + i);
 const MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
 const ITEM_H = 52;
 let tempYear = state.currentYear, tempMonth = state.currentMonth;
@@ -1246,7 +1494,7 @@ document.getElementById('dateTriggerBtn').addEventListener('click', () => {
     });
     return;
   }
-  tempYear = state.currentYear; tempMonth = state.currentMonth;
+  tempYear = YEARS.includes(state.currentYear) ? state.currentYear : (state.currentYear < YEARS[0] ? YEARS[0] : YEARS[YEARS.length - 1]); tempMonth = state.currentMonth;
   updatePickerPreview();
   document.getElementById('dialModal').classList.add('open');
   requestAnimationFrame(() => {
@@ -1303,7 +1551,7 @@ function rebuildDayWheel() {
 function openFullDatePicker(currentIso, onConfirm) {
   const fallback = getTodayISO();
   const [y, m, d] = (currentIso || fallback).split('-').map(Number);
-  fdTempY = YEARS.includes(y) ? y : YEARS[YEARS.length - 1];
+  fdTempY = YEARS.includes(y) ? y : (y && y < YEARS[0] ? YEARS[0] : YEARS[YEARS.length - 1]);
   fdTempM = m || 1;
   fdTempD = d || 1;
   fdOnConfirm = onConfirm;
