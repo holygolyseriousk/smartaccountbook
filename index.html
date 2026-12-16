@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.58" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.58" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.58" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.58" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.58" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.58" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.59" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.59" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.59" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.59" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.59" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.59" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.58</span>
+      <span class="version-text">v36.59</span>
     </div>
   </header>
 
@@ -662,7 +662,7 @@
               <input type="text" inputmode="decimal" data-comma-input="dec" id="secTaxInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
             </div>
 
-            <!-- 배당입금 전용: 배당기준일 | 배당 통화 | 기준일 보유수량 | 주당 배당금(조회) -->
+            <!-- 배당입금 전용: 배당기준일 | 기준일 보유수량 | 주당 배당금(조회) -->
             <div class="field sec-div-only" style="display:none;">
               <label>배당기준일 (잔고 기준)</label>
               <div class="date-field-row">
@@ -671,14 +671,6 @@
                 </button>
               </div>
               <input type="hidden" id="secDivRecordDate" />
-            </div>
-
-            <div class="field sec-div-only" style="display:none;">
-              <label>배당 통화 (해외주식 USD 환율적용)</label>
-              <div class="tx-type-seg" id="secDivCurrencySeg" style="grid-template-columns: 1fr 1fr;">
-                <button type="button" class="tx-seg-btn active" data-div-cur="KRW" data-tx="deposit">원화 (KRW)</button>
-                <button type="button" class="tx-seg-btn" data-div-cur="USD" data-tx="dividend">외화 (USD · 환율)</button>
-              </div>
             </div>
 
             <div class="field sec-div-only" style="display:none;">
@@ -714,7 +706,7 @@
               <input type="text" id="secCashMemoInput" placeholder="예: 연말정산 추가납입, 분기 배당금 등" />
             </div>
 
-            <!-- 해외계좌·해외배당 전용: 적용 환율 입력 -->
+            <!-- 해외계좌 전용: 적용 환율 입력 (매수·매도·입출금·배당입금 공통) -->
             <div class="field sec-fx-only" style="display:none;">
               <label>적용 환율 (원 / USD)</label>
               <div class="ticker-input-row">
@@ -2101,17 +2093,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.58"></script>
-  <script src="js/02-ledger-utils.js?v=36.58"></script>
-  <script src="js/03-dashboard.js?v=36.58"></script>
-  <script src="js/04-analysis.js?v=36.58"></script>
-  <script src="js/05-invest.js?v=36.58"></script>
-  <script src="js/06-input-expense.js?v=36.58"></script>
-  <script src="js/07-input-income-payroll.js?v=36.58"></script>
-  <script src="js/08-input-asset-debt.js?v=36.58"></script>
-  <script src="js/09-input-securities.js?v=36.58"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.58"></script>
-  <script src="js/11-settings-user-data.js?v=36.58"></script>
-  <script src="js/12-app-init.js?v=36.58"></script>
+  <script src="js/01-state.js?v=36.59"></script>
+  <script src="js/02-ledger-utils.js?v=36.59"></script>
+  <script src="js/03-dashboard.js?v=36.59"></script>
+  <script src="js/04-analysis.js?v=36.59"></script>
+  <script src="js/05-invest.js?v=36.59"></script>
+  <script src="js/06-input-expense.js?v=36.59"></script>
+  <script src="js/07-input-income-payroll.js?v=36.59"></script>
+  <script src="js/08-input-asset-debt.js?v=36.59"></script>
+  <script src="js/09-input-securities.js?v=36.59"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.59"></script>
+  <script src="js/11-settings-user-data.js?v=36.59"></script>
+  <script src="js/12-app-init.js?v=36.59"></script>
 </body>
 </html>
