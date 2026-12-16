@@ -318,6 +318,7 @@ function recomputeSecuritiesFromLedger() {
   holdingMap.forEach(h => {
     if (h.qty > 0) {
       const isFundH = !!h.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(h.ticker));
+      const isNoTickerH = !(h.ticker && String(h.ticker).trim());
       const clean = {
         institution: h.institution,
         account: h.account,
@@ -326,8 +327,8 @@ function recomputeSecuritiesFromLedger() {
         isFund: isFundH,
         tags: h.tags || [],
         qty: isFundH ? Number(Number(h.qty).toFixed(6)) : h.qty,
-        avgPrice: isFundH ? Number(Number(h.avgPrice).toFixed(2)) : Math.round(h.avgPrice),
-        curPrice: isFundH ? Number(Number(h.curPrice).toFixed(2)) : Math.round(h.curPrice)
+        avgPrice: (isFundH || isNoTickerH) ? Number(Number(h.avgPrice).toFixed(2)) : Math.round(h.avgPrice),
+        curPrice: isFundH ? Number(Number(h.curPrice).toFixed(2)) : (isNoTickerH ? Number(Number(h.curPrice).toFixed(4)) : Math.round(h.curPrice))
       };
       if (h._groupCatId === 'ast_pen') penGroup.items.push(clean);
       else secGroup.items.push(clean);

@@ -112,8 +112,8 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
     const weightedRate = balSum > 0 ? items.reduce((s, it) => s + (Number(it.balance) || 0) * (Number(it.rate) || 0), 0) / balSum : 0;
     return { countText: `${items.length}개 상품`, profitHtml: `<span style="color:var(--col-income);">평균 연 ${weightedRate.toFixed(2)}%</span>`, tags: [...new Set(items.map(it => it.institution || it.bank))].slice(0, 3), taxChip: '', subNote: '' };
   }
-  const costSum = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0);
-  const evalSum = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0);
+  const costSum = Math.round(items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0));
+  const evalSum = Math.round(items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
   const cashSum = Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0);
   const gain = evalSum - costSum, rate = costSum > 0 ? (gain / costSum) * 100 : 0;
   const tags = [...new Set(items.flatMap(it => it.tags || []))].slice(0, 2);
@@ -516,8 +516,8 @@ function renderAssetDetailModal() {
   // SECURITIES & PENSION
   const allTags = [...new Set(items.flatMap(it => it.tags || []))];
   const filtered = activeHashtagFilter === 'ALL' ? items : items.filter(it => (it.tags || []).includes(activeHashtagFilter));
-  const sumCost = filtered.reduce((s, it) => s + it.qty * it.avgPrice, 0);
-  const sumEval = filtered.reduce((s, it) => s + it.qty * it.curPrice, 0);
+  const sumCost = Math.round(filtered.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0));
+  const sumEval = Math.round(filtered.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
   const totalCash = activeHashtagFilter === 'ALL' ? Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0) : 0;
   const npsTotal = (group.type === 'pension' && activeHashtagFilter === 'ALL') ? (Number(group.nationalPensionTotal) || 0) : 0;
   const sumGain = sumEval - sumCost, sumRate = sumCost > 0 ? (sumGain / sumCost) * 100 : 0;
@@ -551,8 +551,8 @@ function renderAssetDetailModal() {
         if (mInfo) instCash += Number(mInfo.cash) || 0;
       });
     }
-    const instEval = instItems.reduce((s, it) => s + it.qty * it.curPrice, 0) + instCash;
-    const instCost = instItems.reduce((s, it) => s + it.qty * it.avgPrice, 0);
+    const instEval = Math.round(instItems.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0)) + instCash;
+    const instCost = Math.round(instItems.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0));
     const instGain = (instEval - instCash) - instCost;
     const instRate = instCost > 0 ? (instGain / instCost) * 100 : 0;
 
@@ -561,8 +561,8 @@ function renderAssetDetailModal() {
       const metaKey = `${instName}|${acctName}`;
       const mInfo = (group.accountMeta && group.accountMeta[metaKey]) || null;
       const acctCash = (activeHashtagFilter === 'ALL' && mInfo) ? (Number(mInfo.cash) || 0) : 0;
-      const acctStockEval = acctItems.reduce((s, it) => s + it.qty * it.curPrice, 0);
-      const acctCost = acctItems.reduce((s, it) => s + it.qty * it.avgPrice, 0);
+      const acctStockEval = Math.round(acctItems.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
+      const acctCost = Math.round(acctItems.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0));
       const acctGain = acctStockEval - acctCost;
       const acctRate = acctCost > 0 ? (acctGain / acctCost) * 100 : 0;
       const acctTone = pnlToneClass(acctGain);
@@ -701,6 +701,7 @@ function renderAssetDetailModal() {
   document.getElementById('modalSyncTickerBtn').addEventListener('click', () => syncAllTickerPrices(group.catId));
   bindHashtagButtons(body);
   bindStockTagEditors(body, group);
+  bindManualEvalEditors(body, group);
   bindStockRowClickers(body, group);
 }
 
@@ -779,7 +780,10 @@ function buildHoldingsRowsHtml(rows, groupObj) {
         (x.account || '') === (it.account || '')
       );
     }
-    const cost = it.qty * it.avgPrice, ev = it.qty * it.curPrice;
+    const isFund = !!it.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(it.ticker));
+    const hasTicker = !!(it.ticker && String(it.ticker).trim());
+    const cost = Math.round((Number(it.qty) || 0) * (Number(it.avgPrice) || 0));
+    const ev = Math.round((Number(it.qty) || 0) * (Number(it.curPrice) || 0));
     const gain = ev - cost, rate = cost > 0 ? (gain / cost) * 100 : 0;
     const cls = pnlToneClass(gain);
     const tagsHtml = (it.tags || []).map(t => `<span class="inline-htag">${t}</span>`).join('');
@@ -787,15 +791,28 @@ function buildHoldingsRowsHtml(rows, groupObj) {
       ? `<button type="button" class="btn-mini" style="padding:2px 7px; font-size:10.5px;" data-edit-stock-tag="${gIdx}" title="해시태그 추가/수정">${(it.tags && it.tags.length) ? '태그수정' : '+ 태그'}</button>`
       : '';
     const canAnalyze = !!(groupObj && (groupObj.type === 'securities' || groupObj.type === 'pension') && gIdx >= 0);
+    const evalBtnHtml = (canAnalyze && !hasTicker)
+      ? `<button type="button" class="btn-mini accent" style="padding:2px 7px; font-size:10.5px; margin-left:3px;" data-edit-manual-eval="${gIdx}" title="비티커 종목 총 평가금액 직접 수정">평가액 수정</button>`
+      : '';
+    const qtyCellTxt = isFund ? `${fmtNum(Math.round((Number(it.qty) || 0) * 1000))}좌` : fmtNum(it.qty);
+    const avgCellTxt = isFund
+      ? `${Number(it.avgPrice || 0).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}원`
+      : `${fmtNum(it.avgPrice)}원`;
+    const curCellTxt = isFund
+      ? `${Number(it.curPrice || 0).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}원`
+      : `${fmtNum(it.curPrice)}원`;
+    const tickerOrManualBadge = hasTicker
+      ? `<span class="ticker-badge">${it.ticker}</span>`
+      : `<span class="ticker-badge" style="color:var(--col-purple); border-color:color-mix(in srgb, var(--col-purple) 35%, var(--border));">수동평가</span>`;
     return `
       <tr${canAnalyze ? ` class="stock-row-clickable" data-open-stock-idx="${gIdx}" title="클릭하여 종목 상세분석 보기"` : ''}>
         <td>
           <div class="td-main">${it.name}${canAnalyze ? ' <span style="font-size:10px; color:var(--col-asset); font-weight:700;">분석▸</span>' : ''}</div>
-          <div class="td-sub">${it.ticker ? `<span class="ticker-badge">${it.ticker}</span>` : ''}${tagsHtml}${tagBtnHtml}</div>
+          <div class="td-sub">${tickerOrManualBadge}${tagsHtml}${tagBtnHtml}${evalBtnHtml}</div>
         </td>
-        <td>${fmtNum(it.qty)}</td>
-        <td>${fmtNum(it.avgPrice)}원</td>
-        <td>${fmtNum(it.curPrice)}원</td>
+        <td>${qtyCellTxt}</td>
+        <td>${avgCellTxt}</td>
+        <td>${curCellTxt}</td>
         <td class="td-main">${fmtNum(ev)}원</td>
         <td class="${cls}">${profitSign(gain)}${fmtNum(Math.abs(gain))}원</td>
         <td class="${cls}">${profitSign(rate)}${Math.abs(rate).toFixed(2)}%</td>
@@ -947,6 +964,147 @@ function bindStockTagEditors(container, groupObj) {
     });
   });
 }
+
+/* ================= MANUAL EVALUATION EDITOR FOR NON-TICKER HOLDINGS (v36.58) ================= */
+function saveManualEvalForHolding(target, nextEvalAmt) {
+  if (!target) return false;
+  const qty = Number(target.qty) || 0;
+  if (!(qty > 0)) { showToast('보유 수량이 0인 종목은 평가액을 수정할 수 없습니다.'); return false; }
+  const cleanEval = Math.max(0, Math.round(Number(nextEvalAmt) || 0));
+  const unitPrice = Number((cleanEval / qty).toFixed(4));
+  const hKey = `${target.institution}|${target.account}|${target.name}`;
+
+  target.curPrice = unitPrice;
+  if (!state.secPriceCache || typeof state.secPriceCache !== 'object') state.secPriceCache = {};
+  state.secPriceCache[hKey] = unitPrice;
+
+  // Keep matching baseItems in sync as well
+  (state.assetDetails || []).forEach(grp => {
+    if (grp.catId !== 'ast_sec' && grp.catId !== 'ast_pen') return;
+    (grp.baseItems || []).forEach(b => {
+      if (b.institution === target.institution && b.account === target.account && b.name === target.name) {
+        b.curPrice = unitPrice;
+      }
+    });
+    (grp.items || []).forEach(it => {
+      if (it.institution === target.institution && it.account === target.account && it.name === target.name) {
+        it.curPrice = unitPrice;
+      }
+    });
+  });
+
+  recomputeAllDerivedLedgers();
+  saveState();
+  if (document.getElementById('assetDetailModal') && document.getElementById('assetDetailModal').classList.contains('open')) {
+    renderAssetDetailModal();
+  }
+  if (activeStockModalTarget && document.getElementById('stockAnalysisModal') && document.getElementById('stockAnalysisModal').classList.contains('open')) {
+    const refreshedGrp = (state.assetDetails || []).find(g => g.catId === activeStockModalTarget.group.catId);
+    const refreshedIt = refreshedGrp && (refreshedGrp.items || []).find(
+      it => it.institution === target.institution && it.account === target.account && it.name === target.name
+    );
+    if (refreshedIt) activeStockModalTarget = { group: refreshedGrp, item: refreshedIt };
+    renderStockAnalysisModal();
+  }
+  renderAll();
+
+  const cost = Math.round(qty * (Number(target.avgPrice) || 0));
+  const gain = cleanEval - cost;
+  showToast(`'${target.name}' 평가금액 ${fmtNum(cleanEval)}원 (${profitSign(gain)}${fmtNum(Math.abs(gain))}원) 반영 완료`);
+  return true;
+}
+
+function openInlineManualEvalEditor(container, groupObj, itemIdx) {
+  const target = groupObj && Array.isArray(groupObj.items) ? groupObj.items[itemIdx] : null;
+  if (!target) return;
+
+  const existingBox = container.querySelector('#inlineManualEvalEditorBox');
+  if (existingBox) existingBox.remove();
+
+  const qty = Number(target.qty) || 0;
+  const cost = Math.round(qty * (Number(target.avgPrice) || 0));
+  const curEval = Math.round(qty * (Number(target.curPrice) || 0));
+
+  const box = document.createElement('div');
+  box.id = 'inlineManualEvalEditorBox';
+  box.style.cssText = 'margin-bottom:10px; padding:11px 13px; background:var(--surface-2); border:1px solid var(--col-purple); border-left:4px solid var(--col-purple); border-radius:10px; display:flex; flex-direction:column; gap:8px;';
+
+  box.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+      <strong style="font-size:12.5px; color:var(--text);">✎ '${target.name}' 총 평가금액 수동 입력 (${target.institution} · ${target.account})</strong>
+      <span style="font-size:11px; color:var(--text-muted); font-weight:700;">보유 ${fmtNum(qty)}단위 · 누적 매입원금 ${fmtNum(cost)}원</span>
+    </div>
+    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+      <input type="text" inputmode="numeric" id="inlineManualEvalInput" value="${fmtNum(curEval)}" placeholder="총 평가금액 (원)" style="flex:1; min-width:170px; height:34px; padding:4px 10px; border:1px solid var(--border-strong); background:var(--surface); color:var(--text); font-size:13px; font-weight:800; text-align:right; font-variant-numeric:tabular-nums;" />
+      <button type="button" class="btn-mini accent" id="inlineManualEvalSaveBtn" style="padding:7px 12px;">평가액 저장</button>
+      <button type="button" class="btn-mini" id="inlineManualEvalResetCostBtn" style="padding:7px 10px;" title="평가금액을 누적 매입원금과 동일하게 맞춤">원금으로 초기화</button>
+      <button type="button" class="btn-mini" id="inlineManualEvalCancelBtn" style="padding:7px 9px;">취소</button>
+    </div>
+    <div id="inlineManualEvalPreview" style="font-size:11.5px; color:var(--text-sub); font-variant-numeric:tabular-nums;"></div>
+  `;
+
+  const inp = box.querySelector('#inlineManualEvalInput');
+  const prevEl = box.querySelector('#inlineManualEvalPreview');
+
+  const updatePreview = () => {
+    const val = parseNum(inp.value) || 0;
+    const g = val - cost;
+    const r = cost > 0 ? (g / cost) * 100 : 0;
+    const unit = qty > 0 ? Math.round(val / qty) : 0;
+    prevEl.innerHTML = `예상 평가손익: <strong class="${pnlToneClass(g)}">${profitSign(g)}${fmtNum(Math.abs(g))}원 (${profitSign(r)}${Math.abs(r).toFixed(2)}%)</strong> · 1단위 환산가: <strong>${fmtNum(unit)}원</strong>`;
+  };
+  updatePreview();
+
+  inp.addEventListener('input', () => {
+    const fmt = formatCommaInputStr(inp.value, false);
+    if (inp.value !== fmt) inp.value = fmt;
+    updatePreview();
+  });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      saveManualEvalForHolding(target, parseNum(inp.value));
+    }
+  });
+
+  box.querySelector('#inlineManualEvalSaveBtn').addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    saveManualEvalForHolding(target, parseNum(inp.value));
+  });
+  box.querySelector('#inlineManualEvalResetCostBtn').addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    inp.value = fmtNum(cost);
+    updatePreview();
+  });
+  box.querySelector('#inlineManualEvalCancelBtn').addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    box.remove();
+  });
+
+  box.addEventListener('click', e => e.stopPropagation());
+  const strip = container.querySelector('.detail-summary-strip');
+  if (strip && strip.parentNode) strip.parentNode.insertBefore(box, strip);
+  else container.prepend(box);
+  inp.focus();
+  inp.select();
+}
+
+function bindManualEvalEditors(container, groupObj) {
+  if (!groupObj || !Array.isArray(groupObj.items)) return;
+  container.querySelectorAll('[data-edit-manual-eval]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const idx = Number(btn.dataset.editManualEval);
+      openInlineManualEvalEditor(container, groupObj, idx);
+    });
+  });
+}
+
 
 function bindHashtagButtons(container) {
   container.querySelectorAll('[data-htag]').forEach(btn => {
@@ -1218,6 +1376,9 @@ function renderStockAnalysisModal() {
           if (tx.divQty > 0 && tx.divUnit > 0) {
             parts.push(`${fmtNum(tx.divQty)}주 × ${tx.isForeign ? `$${tx.divUnit}` : `${fmtNum(tx.divUnit)}원`}`);
           }
+          if (tx.isForeign && Number(tx.fxRate) > 0) {
+            parts.push(`환율 ${fmtNum(tx.fxRate)}원`);
+          }
           detailTxt = parts.length ? parts.join(' · ') : (tx.memo || '배당 입금');
         }
         return `
@@ -1299,14 +1460,25 @@ function renderStockAnalysisModal() {
     `;
   }
 
+  const isNoTickerItem = !(item.ticker && String(item.ticker).trim());
+  const isFundItem = !!item.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(item.ticker));
+  const stockQtyDisp = isFundItem ? `${fmtNum(Math.round(data.curQty * 1000))}좌` : `${fmtNum(data.curQty)}주`;
+  const stockPriceDisp = isFundItem
+    ? `${Number(data.curAvg || 0).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / ${Number(data.curPrice || 0).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}원`
+    : `${fmtNum(data.curAvg)} / ${fmtNum(data.curPrice)}원`;
+
   body.innerHTML = `
     <div class="stock-hero-meta">
       <div>
         <strong>${item.institution}</strong> · ${item.account}
         ${tagsHtml ? `<span style="margin-left:6px;">${tagsHtml}</span>` : ''}
       </div>
-      <div style="font-size:11px; color:var(--text-muted);">기준일 ${data.refDateIso}</div>
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        ${isNoTickerItem ? `<button type="button" class="btn-mini accent" id="stockModalManualEvalBtn">✎ 평가액 수정</button>` : ''}
+        <span style="font-size:11px; color:var(--text-muted);">기준일 ${data.refDateIso}</span>
+      </div>
     </div>
+    <div id="stockModalManualEvalSlot"></div>
 
     <div class="stock-kpi-grid">
       <div class="stock-kpi-card">
@@ -1332,8 +1504,8 @@ function renderStockAnalysisModal() {
     </div>
 
     <div class="detail-summary-strip">
-      <div class="detail-stat"><div class="detail-stat-label">보유수량</div><div class="detail-stat-val">${fmtNum(data.curQty)}주</div></div>
-      <div class="detail-stat"><div class="detail-stat-label">평균단가 / 현재가</div><div class="detail-stat-val">${fmtNum(data.curAvg)} / ${fmtNum(data.curPrice)}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">${isFundItem ? '보유좌수' : '보유수량'}</div><div class="detail-stat-val">${stockQtyDisp}</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">${isFundItem ? '평단 / 현재 기준가' : '평균단가 / 현재가'}</div><div class="detail-stat-val">${stockPriceDisp}</div></div>
       <div class="detail-stat"><div class="detail-stat-label">현재 평가금액</div><div class="detail-stat-val">${fmtNum(data.curEval)}원</div></div>
       <div class="detail-stat"><div class="detail-stat-label">보유 평가손익</div><div class="detail-stat-val ${evalTone}">${evalSign}${fmtNum(Math.abs(data.unrealizedGain))}원 (${evalSign}${Math.abs(data.unrealizedRate).toFixed(2)}%)</div></div>
     </div>
@@ -1360,6 +1532,17 @@ function renderStockAnalysisModal() {
 
     ${dividendSectionHtml}
   `;
+
+  const smEvalBtn = body.querySelector('#stockModalManualEvalBtn');
+  if (smEvalBtn) {
+    smEvalBtn.addEventListener('click', () => {
+      const idx = (group && Array.isArray(group.items)) ? group.items.indexOf(item) : -1;
+      const slot = body.querySelector('#stockModalManualEvalSlot');
+      if (idx >= 0 && slot) {
+        openInlineManualEvalEditor(slot, group, idx);
+      }
+    });
+  }
 }
 
 function bindStockRowClickers(container, groupObj) {
