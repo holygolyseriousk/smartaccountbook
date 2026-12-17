@@ -2092,36 +2092,259 @@ function recomputeRealEstateFromLedger() {
   }
 }
 
+/* ================= STANDALONE CREDIT LINE (마이너스통장) DAILY ACCRUAL ENGINE (v36.72) ================= */
+function isLeapYearNum(y) {
+  return (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
+}
+
+function getMonthLastDayNum(y, m) {
+  return new Date(y, m, 0).getDate();
+}
+
+function isoToUtcDayNum(iso) {
+  const parts = String(iso || '').split('-').map(Number);
+  if (parts.length < 3 || !parts[0] || !parts[1] || !parts[2]) return NaN;
+  return Math.floor(Date.UTC(parts[0], parts[1] - 1, parts[2]) / 86400000);
+}
+
+function utcDayNumToDateParts(dayNum) {
+  const dt = new Date(dayNum * 86400000);
+  const y = dt.getUTCFullYear();
+  const m = dt.getUTCMonth() + 1;
+  const d = dt.getUTCDate();
+  return { y, m, d, iso: `${y}-${pad2(m)}-${pad2(d)}`, ym: `${y}-${pad2(m)}` };
+}
+
+function getLinkedCreditLineEvents(loanTx, allDebtTxs) {
+  if (!loanTx) return [];
+  return (allDebtTxs || []).filter(r => {
+    const act = r && (r.action || 'start');
+    if (act !== 'draw' && act !== 'repay' && act !== 'adjust') return false;
+    if (r.targetDebtId && r.targetDebtId === loanTx.id) return true;
+    if (!r.targetDebtId && r.category === loanTx.category && r.bank === loanTx.bank && r.account === loanTx.account && (r.startDate || '') >= (loanTx.startDate || '')) {
+      return true;
+    }
+    return false;
+  }).sort((a, b) => (a.startDate !== b.startDate ? (a.startDate || '').localeCompare(b.startDate || '') : (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)));
+}
+
+function simulateCreditLine(loanTx, allDebtTxs, endDateIso) {
+  const initRate = Math.max(0, Number(loanTx && loanTx.rate) || 0);
+  const initLimit = Math.max(0, Number(loanTx && loanTx.creditLimit) || 0);
+  const interestDay = Math.max(1, Math.min(31, Number(loanTx && loanTx.interestDay) || 25));
+  const interestMode = (loanTx && loanTx.interestMode === 'separate') ? 'separate' : 'capitalize';
+  const emptyRes = {
+    balance: 0,
+    rate: initRate,
+    creditLimit: initLimit,
+    interestDay,
+    interestMode,
+    dailyInterest: 0,
+    periodAccrued: 0,
+    interestByYM: {},
+    cumulativeInterest: 0,
+    lastSnapshotDate: '',
+    eventsLog: []
+  };
+  if (!loanTx || !loanTx.startDate || !endDateIso || endDateIso < loanTx.startDate) return emptyRes;
+
+  const startDayNum = isoToUtcDayNum(loanTx.startDate);
+  const rawEndDayNum = isoToUtcDayNum(endDateIso);
+  if (!Number.isFinite(startDayNum) || !Number.isFinite(rawEndDayNum) || rawEndDayNum < startDayNum) return emptyRes;
+  const endDayNum = Math.min(rawEndDayNum, startDayNum + 4000);
+
+  const linkedEvents = getLinkedCreditLineEvents(loanTx, allDebtTxs);
+  const eventsByDate = {};
+  linkedEvents.forEach(ev => {
+    if (!ev.startDate || ev.startDate > endDateIso) return;
+    if (!eventsByDate[ev.startDate]) eventsByDate[ev.startDate] = [];
+    eventsByDate[ev.startDate].push(ev);
+  });
+
+  let bal = Math.max(0, Number(loanTx.amount) || 0);
+  let rate = initRate;
+  let creditLimit = initLimit;
+  let periodAccrued = 0;
+  let cumInt = 0;
+  let lastSnapshotDate = '';
+  const interestByYMRaw = {};
+  const eventsLog = [];
+
+  if (bal > 0) {
+    eventsLog.push({
+      id: loanTx.id,
+      date: loanTx.startDate,
+      kind: 'start',
+      delta: bal,
+      balanceAfter: Math.round(bal),
+      rate,
+      label: (loanTx.memo || '').trim() || '한도대출 시작'
+    });
+  }
+
+  for (let dn = startDayNum; dn <= endDayNum; dn++) {
+    const dp = utcDayNumToDateParts(dn);
+    const yearDays = isLeapYearNum(dp.y) ? 366 : 365;
+    const billDay = Math.min(interestDay, getMonthLastDayNum(dp.y, dp.m));
+
+    // 1) 월 이자납입일 결산 (원금가산 또는 별도납부)
+    if (dn > startDayNum && dp.d === billDay && periodAccrued > 0) {
+      const billed = Math.round(periodAccrued);
+      if (interestMode === 'capitalize' && billed > 0) {
+        bal += billed;
+        eventsLog.push({
+          id: `cl_cap_${loanTx.id}_${dp.iso}`,
+          date: dp.iso,
+          kind: 'interest_cap',
+          delta: billed,
+          balanceAfter: Math.round(bal),
+          rate,
+          label: `월 이자 원금가산 (연 ${rate.toFixed(2)}%)`
+        });
+      }
+      periodAccrued = 0;
+    }
+
+    // 2) 당일 인출/상환/잔고기준점/금리변경 이벤트 적용
+    const dayEvs = eventsByDate[dp.iso];
+    if (dayEvs && dayEvs.length) {
+      dayEvs.forEach(ev => {
+        const act = ev.action || 'repay';
+        if (act === 'draw') {
+          const amt = Math.max(0, Number(ev.amount) || 0);
+          bal += amt;
+          eventsLog.push({
+            id: ev.id,
+            date: dp.iso,
+            kind: 'draw',
+            delta: amt,
+            balanceAfter: Math.round(bal),
+            rate,
+            label: (ev.memo || '').trim() || '추가인출'
+          });
+        } else if (act === 'repay') {
+          const amt = Math.max(0, Number(ev.amount) || 0);
+          const prevBal = bal;
+          bal = Math.max(0, bal - amt);
+          eventsLog.push({
+            id: ev.id,
+            date: dp.iso,
+            kind: 'repay',
+            delta: -(prevBal - bal),
+            rawAmt: amt,
+            balanceAfter: Math.round(bal),
+            rate,
+            label: (ev.memo || '').trim() || '수시상환'
+          });
+        } else if (act === 'adjust') {
+          const adjMode = ev.adjustMode === 'rate_change' ? 'rate_change' : 'snapshot';
+          if (adjMode === 'snapshot') {
+            const nextBal = Math.max(0, Number(ev.amount) || 0);
+            const diff = nextBal - bal;
+            bal = nextBal;
+            lastSnapshotDate = dp.iso;
+            if (Number(ev.rate) > 0) rate = Number(ev.rate);
+            if (Number(ev.creditLimit) > 0) creditLimit = Number(ev.creditLimit);
+            eventsLog.push({
+              id: ev.id,
+              date: dp.iso,
+              kind: 'snapshot',
+              delta: diff,
+              balanceAfter: Math.round(bal),
+              rate,
+              label: (ev.memo || '').trim() || '잔고 기준점 갱신'
+            });
+          } else {
+            if (Number(ev.rate) > 0) rate = Number(ev.rate);
+            if (Number(ev.creditLimit) > 0) creditLimit = Number(ev.creditLimit);
+            eventsLog.push({
+              id: ev.id,
+              date: dp.iso,
+              kind: 'rate_change',
+              delta: 0,
+              balanceAfter: Math.round(bal),
+              rate,
+              label: `금리/한도 변경 (연 ${rate.toFixed(2)}%${Number(ev.creditLimit) > 0 ? ` · 한도 ${fmtCompact(creditLimit)}` : ''})${ev.memo ? ` · ${ev.memo}` : ''}`
+            });
+          }
+        }
+      });
+    }
+
+    // 3) 일할 이자 적수 누적 (일 마감잔액 × 연이율 ÷ 365/366)
+    if (bal > 0 && rate > 0) {
+      const dayInt = bal * (rate / 100) / yearDays;
+      interestByYMRaw[dp.ym] = (interestByYMRaw[dp.ym] || 0) + dayInt;
+      periodAccrued += dayInt;
+      cumInt += dayInt;
+    }
+  }
+
+  const interestByYM = {};
+  Object.entries(interestByYMRaw).forEach(([mk, v]) => {
+    interestByYM[mk] = Math.round(v);
+  });
+
+  const endY = Number(endDateIso.slice(0, 4)) || state.currentYear;
+  const endYearDays = isLeapYearNum(endY) ? 366 : 365;
+  const dailyInterest = (bal > 0 && rate > 0) ? Math.round(bal * (rate / 100) / endYearDays) : 0;
+
+  return {
+    balance: Math.round(bal),
+    rate,
+    creditLimit: Math.round(creditLimit),
+    interestDay,
+    interestMode,
+    dailyInterest,
+    periodAccrued: Math.round(periodAccrued),
+    interestByYM,
+    cumulativeInterest: Math.round(cumInt),
+    lastSnapshotDate,
+    eventsLog
+  };
+}
+
 function computeLoanInterestForMonth(loanTx, targetY, targetM, linkedRepays) {
-  if (!loanTx || loanTx.category === '임대보증금') return { balance: 0, interest: 0 };
-  const principal = Number(loanTx.amount) || 0;
-  const annualRate = (Number(loanTx.rate) || 0) / 100;
-  if (!(principal > 0) || !(annualRate > 0) || !loanTx.startDate) return { balance: 0, interest: 0 };
+  if (!loanTx || loanTx.category === '임대보증금' || !loanTx.startDate) return { balance: 0, interest: 0 };
 
   const targetYM = ymKey(targetY, targetM);
   const startYM = (loanTx.startDate || '').slice(0, 7);
   const endYM = (loanTx.endDate || '').slice(0, 7);
   if (targetYM < startYM) return { balance: 0, interest: 0 };
-  if (endYM && targetYM > endYM && loanTx.repayType !== 'credit_line') return { balance: 0, interest: 0 };
+
+  const repayType = loanTx.repayType || 'bullet';
+  // For credit_line (한도대출): daily-accrual simulation (handles 0 initial balance, draws, repays, snapshots, rate changes, capitalization)
+  if (repayType === 'credit_line') {
+    const moEndIso = `${targetY}-${pad2(targetM)}-${pad2(getMonthLastDayNum(targetY, targetM))}`;
+    const sim = simulateCreditLine(loanTx, state.debtTransactions || [], moEndIso);
+    return {
+      balance: sim.balance,
+      interest: sim.interestByYM[targetYM] || 0,
+      rate: sim.rate,
+      creditLimit: sim.creditLimit,
+      dailyInterest: sim.dailyInterest,
+      interestDay: sim.interestDay,
+      interestMode: sim.interestMode
+    };
+  }
+
+  const principal = Number(loanTx.amount) || 0;
+  const annualRate = (Number(loanTx.rate) || 0) / 100;
+  if (!(principal > 0) || !(annualRate > 0)) return { balance: 0, interest: 0 };
+  if (endYM && targetYM > endYM) return { balance: 0, interest: 0 };
 
   // Sum manual repayments strictly before or in targetYM
   let manualRepaidBefore = 0;
   let manualRepaidUpTo = 0;
   (linkedRepays || []).forEach(r => {
+    if ((r.action || 'start') !== 'repay') return;
     const rYM = (r.startDate || '').slice(0, 7);
     const amt = Number(r.amount) || 0;
     if (rYM < targetYM) manualRepaidBefore += amt;
     if (rYM <= targetYM) manualRepaidUpTo += amt;
   });
 
-  const repayType = loanTx.repayType || 'bullet';
   const rMon = annualRate / 12;
-
-  // For credit_line (한도대출): interest is strictly based on balance in that month
-  if (repayType === 'credit_line') {
-    const bal = Math.max(0, principal - manualRepaidUpTo);
-    return { balance: bal, interest: bal > 0 ? Math.round(bal * rMon) : 0 };
-  }
 
   // If fully repaid before this month, 0 interest
   const baseRem = Math.max(0, principal - manualRepaidBefore);
@@ -2168,17 +2391,40 @@ function recomputeDebtLedgerAndFinanceCost() {
   const cutoffY = Number(cutoffIso.slice(0, 4));
   const cutoffM = Number(cutoffIso.slice(5, 7));
   const curKey = ymKey(state.currentYear, state.currentMonth);
+  const curMoEndIso = `${state.currentYear}-${pad2(state.currentMonth)}-${pad2(getMonthLastDayNum(state.currentYear, state.currentMonth))}`;
   const catBalanceSum = {};
   const catsWithTxs = new Set();
-  const matchedRepayIds = new Set();
+  const matchedChildIds = new Set();
 
   allTxs.forEach(tx => {
     if ((tx.action || 'start') !== 'start') return;
     if (tx.category) catsWithTxs.add(tx.category);
 
     const isStarted = !tx.startDate || tx.startDate <= cutoffIso;
+
+    if (tx.repayType === 'credit_line') {
+      const clEvents = getLinkedCreditLineEvents(tx, allTxs);
+      clEvents.forEach(ev => { if (ev.id) matchedChildIds.add(ev.id); });
+      const simCut = isStarted ? simulateCreditLine(tx, allTxs, cutoffIso) : simulateCreditLine(tx, allTxs, '');
+      const simFullMo = isStarted ? simulateCreditLine(tx, allTxs, curMoEndIso) : simCut;
+      tx._remainingBalance = simCut.balance;
+      tx._effectiveRate = simCut.rate;
+      tx._effectiveCreditLimit = simCut.creditLimit;
+      tx._dailyInterest = simCut.dailyInterest;
+      tx._curMonthInterest = simFullMo.interestByYM[curKey] || 0;
+      tx._cumulativeInterest = simCut.cumulativeInterest;
+      tx._creditLineEvents = simCut.eventsLog;
+      tx._lastSnapshotDate = simCut.lastSnapshotDate;
+      tx._isFullyRepaid = false;
+      tx._repayModeLabel = '';
+      if (isStarted && tx.category && tx.category !== '카드할부') {
+        catBalanceSum[tx.category] = (catBalanceSum[tx.category] || 0) + simCut.balance;
+      }
+      return;
+    }
+
     const repays = getLinkedRepaysForLoan(tx, allTxs).filter(r => !r.startDate || r.startDate <= cutoffIso);
-    repays.forEach(r => { if (r.id) matchedRepayIds.add(r.id); });
+    repays.forEach(r => { if (r.id) matchedChildIds.add(r.id); });
     const totalRepaid = repays.reduce((s, r) => s + (Number(r.amount) || 0), 0);
     const origAmt = Number(tx.amount) || 0;
 
@@ -2219,10 +2465,10 @@ function recomputeDebtLedgerAndFinanceCost() {
     tx._cumulativeInterest = Math.round(cumInt);
   });
 
-  // Subtract any unmatched repay transactions (e.g., legacy repays without targetDebtId or from another bank/account)
+  // Subtract any unmatched repay transactions (e.g., legacy repays without targetDebtId)
   allTxs.forEach(r => {
     if ((r.action || 'start') !== 'repay') return;
-    if (r.id && matchedRepayIds.has(r.id)) return;
+    if (r.id && matchedChildIds.has(r.id)) return;
     if (r.startDate && r.startDate > cutoffIso) return;
     if (r.category && r.category !== '카드할부') {
       catsWithTxs.add(r.category);
@@ -2230,7 +2476,7 @@ function recomputeDebtLedgerAndFinanceCost() {
     }
   });
 
-  // Sync actual remaining balances (scheduled amortization + credit_line used balance only) into Dashboard debt categories
+  // Sync actual remaining balances (scheduled amortization + credit_line daily-simulated balance) into Dashboard debt categories
   (state.categories.debt || []).forEach(cat => {
     if (cat.id === 'dbt_3' || cat.name === '카드할부') return;
     if (catsWithTxs.has(cat.name)) {
@@ -2251,17 +2497,21 @@ function getMonthlyFinanceCostBreakdown(targetY, targetM, filterUserFn = null) {
     if (tx.category === '임대보증금') return;
     if (typeof filterUserFn === 'function' && !filterUserFn(tx.debtor || primaryUser)) return;
     const repays = getLinkedRepaysForLoan(tx, allTxs);
-    const { balance, interest } = computeLoanInterestForMonth(tx, targetY, targetM, repays);
-    if (interest > 0) {
-      total += interest;
+    const res = computeLoanInterestForMonth(tx, targetY, targetM, repays);
+    if (res.interest > 0) {
+      total += res.interest;
       rows.push({
         id: tx.id,
         name: `${tx.bank || ''} ${tx.account || tx.category}`.trim(),
         category: tx.category,
         repayType: tx.repayType || 'bullet',
-        rate: Number(tx.rate) || 0,
-        balance,
-        interest
+        rate: res.rate !== undefined ? Number(res.rate) : (Number(tx.rate) || 0),
+        creditLimit: res.creditLimit !== undefined ? Number(res.creditLimit) : (Number(tx.creditLimit) || 0),
+        dailyInterest: Number(res.dailyInterest) || 0,
+        interestMode: res.interestMode || tx.interestMode || '',
+        interestDay: Number(res.interestDay || tx.interestDay) || 25,
+        balance: res.balance,
+        interest: res.interest
       });
     }
   });
@@ -2685,25 +2935,35 @@ function computeRealEstateTotalAsOf(cutoffIso) {
   return { val: Math.round(total), has };
 }
 
-function computeDebtCatBalancesAsOf(cutoffIso) {
+function computeDebtCatBalancesAsOf(cutoffIso, filterUserFn = null) {
   const allTxs = state.debtTransactions || [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
   const cutoffY = Number(cutoffIso.slice(0, 4));
   const cutoffM = Number(cutoffIso.slice(5, 7));
   const catBalanceSum = {};
   const catsWithTxs = new Set();
-  const matchedRepayIds = new Set();
+  const matchedChildIds = new Set();
 
   allTxs.forEach(tx => {
     if ((tx.action || 'start') !== 'start') return;
+    if (!passUser(tx.debtor)) return;
     if (tx.startDate && tx.startDate > cutoffIso) return;
     if (tx.category) catsWithTxs.add(tx.category);
-    const repays = getLinkedRepaysForLoan(tx, allTxs).filter(r => !r.startDate || r.startDate <= cutoffIso);
-    repays.forEach(r => { if (r.id) matchedRepayIds.add(r.id); });
-    const totalRepaid = repays.reduce((s, r) => s + (Number(r.amount) || 0), 0);
-    let remBal = Math.max(0, (Number(tx.amount) || 0) - totalRepaid);
-    if (tx.category !== '임대보증금' && (tx.repayType === 'equal' || tx.repayType === 'principal')) {
-      const sched = computeLoanInterestForMonth(tx, cutoffY, cutoffM, repays);
-      remBal = (tx.endDate && cutoffIso > tx.endDate) ? 0 : Math.max(0, Math.min(remBal, sched.balance));
+
+    let remBal = 0;
+    if (tx.repayType === 'credit_line') {
+      getLinkedCreditLineEvents(tx, allTxs).forEach(ev => { if (ev.id) matchedChildIds.add(ev.id); });
+      remBal = simulateCreditLine(tx, allTxs, cutoffIso).balance;
+    } else {
+      const repays = getLinkedRepaysForLoan(tx, allTxs).filter(r => !r.startDate || r.startDate <= cutoffIso);
+      repays.forEach(r => { if (r.id) matchedChildIds.add(r.id); });
+      const totalRepaid = repays.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+      remBal = Math.max(0, (Number(tx.amount) || 0) - totalRepaid);
+      if (tx.category !== '임대보증금' && (tx.repayType === 'equal' || tx.repayType === 'principal')) {
+        const sched = computeLoanInterestForMonth(tx, cutoffY, cutoffM, repays);
+        remBal = (tx.endDate && cutoffIso > tx.endDate) ? 0 : Math.max(0, Math.min(remBal, sched.balance));
+      }
     }
     if (tx.category && tx.category !== '카드할부') {
       catBalanceSum[tx.category] = (catBalanceSum[tx.category] || 0) + remBal;
@@ -2712,7 +2972,8 @@ function computeDebtCatBalancesAsOf(cutoffIso) {
 
   allTxs.forEach(r => {
     if ((r.action || 'start') !== 'repay') return;
-    if (r.id && matchedRepayIds.has(r.id)) return;
+    if (!passUser(r.debtor)) return;
+    if (r.id && matchedChildIds.has(r.id)) return;
     if (r.startDate && r.startDate > cutoffIso) return;
     if (r.category && r.category !== '카드할부') {
       catsWithTxs.add(r.category);
@@ -4562,6 +4823,7 @@ function computeHousingAndOtherDeductions(targetYear, targetMonth, refAnnualSala
     if (!isJeonseLoan && !isMortgageLoan) return;
 
     const act = tx.action || 'start';
+    if (act === 'draw' || act === 'adjust') return;
     if (act === 'repay') {
       const rYM = (tx.startDate || '').slice(0, 7);
       if (isJeonseLoan && rYM.startsWith(yearPrefix) && rYM <= cutoffYM) {
@@ -4679,4 +4941,159 @@ function computeHousingAndOtherDeductions(targetYear, targetMonth, refAnnualSala
       totalDed: totalOtherDed
     }
   };
+}
+
+
+/* ================= RECENT INPUT LOG DELETE CONFIRMATION MODAL (v36.72) ================= */
+let _pendingDeleteConfirmFn = null;
+
+function escapeDelHtml(str) {
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function closeDeleteConfirmModal() {
+  _pendingDeleteConfirmFn = null;
+  const modal = document.getElementById('deleteConfirmModal');
+  if (modal) modal.classList.remove('open');
+}
+
+function openDeleteConfirmModal({ tag = '삭제 확인', title = '이 내역을 삭제할까요?', rows = [], note = '' }, onConfirm) {
+  const modal = document.getElementById('deleteConfirmModal');
+  if (!modal) {
+    const plain = rows.map(r => `${r.label}: ${r.value}`).join('\n');
+    if (confirm(`${title}\n\n${plain}${note ? `\n\n${note}` : ''}`)) {
+      if (typeof onConfirm === 'function') onConfirm();
+    }
+    return;
+  }
+  const tagEl = document.getElementById('delConfirmTag');
+  const titleEl = document.getElementById('delConfirmTitle');
+  const boxEl = document.getElementById('delConfirmDetails');
+  const noteEl = document.getElementById('delConfirmNote');
+
+  if (tagEl) tagEl.textContent = tag;
+  if (titleEl) titleEl.textContent = title;
+  if (boxEl) {
+    boxEl.innerHTML = rows.filter(r => r && r.label).map(r => `
+      <div class="del-confirm-row">
+        <span class="del-confirm-key">${escapeDelHtml(r.label)}</span>
+        <span class="del-confirm-val ${r.highlight ? 'amt-highlight' : ''}">${escapeDelHtml(r.value || '-')}</span>
+      </div>
+    `).join('');
+  }
+  if (noteEl) {
+    noteEl.textContent = note || '삭제한 내역은 되돌릴 수 없습니다. 내용을 확인한 뒤 삭제해 주세요.';
+  }
+
+  _pendingDeleteConfirmFn = typeof onConfirm === 'function' ? onConfirm : null;
+  modal.classList.add('open');
+}
+
+function bindDeleteConfirmModalEvents() {
+  if (typeof document === 'undefined') return;
+  const modal = document.getElementById('deleteConfirmModal');
+  if (!modal || modal.dataset.boundDelConfirm) return;
+  modal.dataset.boundDelConfirm = '1';
+
+  const closeBtn = document.getElementById('closeDelConfirmModal');
+  const cancelBtn = document.getElementById('cancelDelConfirmBtn');
+  const confirmBtn = document.getElementById('confirmDelConfirmBtn');
+
+  if (closeBtn) closeBtn.addEventListener('click', closeDeleteConfirmModal);
+  if (cancelBtn) cancelBtn.addEventListener('click', closeDeleteConfirmModal);
+  modal.addEventListener('click', e => {
+    if (e.target === modal) closeDeleteConfirmModal();
+  });
+  if (confirmBtn) {
+    confirmBtn.addEventListener('click', () => {
+      const fn = _pendingDeleteConfirmFn;
+      closeDeleteConfirmModal();
+      if (typeof fn === 'function') fn();
+    });
+  }
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && modal.classList.contains('open')) {
+      closeDeleteConfirmModal();
+    }
+  });
+
+  // Capture-phase delete confirmation for 수입 / 급여명세서 최근 입력 목록 (07-input-income-payroll.js)
+  ['incRecentLogs', 'payrollRecentLogs'].forEach(containerId => {
+    const container = document.getElementById(containerId);
+    if (!container || container.dataset.delInterceptBound) return;
+    container.dataset.delInterceptBound = '1';
+    container.addEventListener('click', e => {
+      const btn = e.target && e.target.closest ? e.target.closest('button.btn-danger') : null;
+      if (!btn || !container.contains(btn)) return;
+      if (btn.dataset.deleteConfirmed === '1') {
+        delete btn.dataset.deleteConfirmed;
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+
+      const isPayroll = containerId === 'payrollRecentLogs';
+      let rows = [];
+      let note = '삭제한 내역은 되돌릴 수 없습니다.';
+
+      // Attempt exact lookup in state by any data-del-* attribute value
+      const delIds = Object.values(btn.dataset || {}).filter(Boolean);
+      if (!isPayroll) {
+        const tx = (state.incomeTransactions || []).find(t => delIds.includes(t.id));
+        if (tx) {
+          rows = [
+            { label: '날짜', value: tx.date || '-' },
+            { label: '금액', value: `+${fmtNum(tx.amount)}원`, highlight: true },
+            { label: '입금계좌', value: [tx.bank, tx.account].filter(Boolean).join(' · ') || '-' },
+            { label: '분류', value: [tx.cat1, tx.cat2].filter(Boolean).join(' › ') || '-' },
+            { label: '적요 (메모)', value: (tx.memo || '').trim() || '-' }
+          ];
+        }
+      } else {
+        const rec = (state.payrollRecords || []).find(p => delIds.includes(p.id));
+        if (rec) {
+          rows = [
+            { label: '지급일 (귀속)', value: `${rec.payDate || '-'} (${rec.payYM || '-'})` },
+            { label: '실수령액', value: `+${fmtNum(rec.netPay || 0)}원`, highlight: true },
+            { label: '입금계좌', value: [rec.bank, rec.account].filter(Boolean).join(' · ') || '-' },
+            { label: '세전 / 공제', value: `세전 ${fmtNum(rec.grossPay || 0)}원 / 공제 -${fmtNum(rec.totalDeductions || 0)}원` },
+            { label: '적요 (메모)', value: (rec.memo || '').trim() || '-' }
+          ];
+          note = '급여명세서와 연동된 수입 내역도 함께 삭제됩니다.';
+        }
+      }
+
+      // Fallback to reading DOM row content if dataset lookup missed
+      if (!rows.length) {
+        const rowEl = btn.closest('.log-row-item');
+        const topTxt = rowEl && rowEl.querySelector('.log-top-line') ? rowEl.querySelector('.log-top-line').textContent.replace(/\s+/g, ' ').trim() : '-';
+        const subTxt = rowEl && rowEl.querySelector('.log-sub-line') ? rowEl.querySelector('.log-sub-line').textContent.replace(/\s+/g, ' ').trim() : '-';
+        const amtTxt = rowEl && rowEl.querySelector('.log-amount') ? rowEl.querySelector('.log-amount').textContent.trim() : '-';
+        rows = [
+          { label: '항목', value: topTxt },
+          { label: '금액', value: amtTxt, highlight: true },
+          { label: '세부 내용', value: subTxt }
+        ];
+      }
+
+      openDeleteConfirmModal({
+        tag: isPayroll ? '급여 삭제' : '수입 삭제',
+        title: isPayroll ? '급여명세서를 삭제할까요?' : '수입 내역을 삭제할까요?',
+        rows,
+        note
+      }, () => {
+        btn.dataset.deleteConfirmed = '1';
+        btn.click();
+      });
+    }, true);
+  });
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bindDeleteConfirmModalEvents);
+  } else {
+    setTimeout(bindDeleteConfirmModalEvents, 0);
+  }
 }

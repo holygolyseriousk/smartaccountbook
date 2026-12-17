@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.71" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.71" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.71" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.71" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.71" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.71" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.72" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.72" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.72" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.72" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.72" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.72" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.71</span>
+      <span class="version-text">v36.72</span>
     </div>
   </header>
 
@@ -806,10 +806,12 @@
           </div>
 
           <form id="debtEntryForm">
-            <!-- 구분: 시작 / 상환 -->
-            <div class="action-seg-bar" id="debtActionSeg">
+            <!-- 구분: 시작 / 추가인출 / 상환 / 잔고·금리 갱신 (v36.72) -->
+            <div class="action-seg-bar quad-seg" id="debtActionSeg">
               <button type="button" class="action-seg-btn active" data-debt-action="start">부채 시작 (+)</button>
+              <button type="button" class="action-seg-btn" data-debt-action="draw">추가인출 (+)</button>
               <button type="button" class="action-seg-btn" data-debt-action="repay">부채 상환 (-)</button>
+              <button type="button" class="action-seg-btn" data-debt-action="adjust">잔고·금리</button>
             </div>
             <input type="hidden" id="debtActionType" value="start" />
 
@@ -899,20 +901,28 @@
               </div>
             </div>
 
-            <!-- 부채 상환 전용: 상환할 부채 선택 + 만기상환 / 조기상환 -->
+            <!-- 부채 상환 / 한도대출 추가인출·잔고금리 갱신 대상 선택 (v36.72) -->
             <div id="debtRepayTargetBox" class="exp-sub-card" style="display:none; margin-bottom:9px; padding:8px 10px;">
-              <div style="display:grid; grid-template-columns:1.35fr 0.85fr; gap:8px; align-items:end;">
+              <div id="debtTargetGrid" style="display:grid; grid-template-columns:1.35fr 0.85fr; gap:8px; align-items:end;">
                 <div class="field">
-                  <label>상환할 보유 부채 선택</label>
+                  <label id="debtRepayTargetLabel">상환할 보유 부채 선택</label>
                   <select id="debtRepayTargetSelect"></select>
                 </div>
-                <div class="field">
+                <div class="field" id="debtRepayModeWrap">
                   <label>상환 구분</label>
                   <div class="repay-seg" id="debtRepayModeSeg">
                     <button type="button" class="repay-seg-btn active" data-repay-mode="maturity" style="height:32px; font-size:11.5px;">만기상환</button>
                     <button type="button" class="repay-seg-btn" data-repay-mode="early" style="height:32px; font-size:11.5px;">조기상환</button>
                   </div>
                   <input type="hidden" id="debtRepayModeVal" value="maturity" />
+                </div>
+                <div class="field" id="debtAdjustModeWrap" style="display:none;">
+                  <label>갱신 유형</label>
+                  <div class="repay-seg" id="debtAdjustModeSeg">
+                    <button type="button" class="repay-seg-btn active" data-adj-mode="snapshot" style="height:32px; font-size:11.5px;">잔고 기준점</button>
+                    <button type="button" class="repay-seg-btn" data-adj-mode="rate_change" style="height:32px; font-size:11.5px;">금리·한도</button>
+                  </div>
+                  <input type="hidden" id="debtAdjustModeVal" value="snapshot" />
                 </div>
               </div>
             </div>
@@ -924,11 +934,11 @@
                   <label>약정 한도액 (원 · 부채 미포함, 한도관리용)</label>
                   <input type="text" inputmode="numeric" data-comma-input="int" id="debtCreditLimitInput" placeholder="예: 50,000,000" style="text-align:right; font-variant-numeric:tabular-nums; height:34px;" />
                 </div>
-                <div class="field">
+                <div class="field" id="debtAmountFieldWrap">
                   <label id="debtAmountLabel">부채 금액 (원)</label>
                   <input type="text" inputmode="numeric" data-comma-input="int" id="debtAmountInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums; font-size:15px; font-weight:800;" />
                 </div>
-                <div class="quick-amt-row quad">
+                <div class="quick-amt-row quad" id="debtQuickAmtRow">
                   <button type="button" class="quick-amt-btn debt-quick-btn" data-debt-add="100000">+10만</button>
                   <button type="button" class="quick-amt-btn debt-quick-btn" data-debt-add="500000">+50만</button>
                   <button type="button" class="quick-amt-btn debt-quick-btn" data-debt-add="1000000">+100만</button>
@@ -943,7 +953,7 @@
                     <input type="text" inputmode="decimal" data-comma-input="dec" id="debtRateInput" placeholder="예: 4.5" style="text-align:right; font-variant-numeric:tabular-nums; height:36px;" />
                   </div>
 
-                  <div class="field">
+                  <div class="field" id="debtRepaySegWrap">
                     <label>상환방식</label>
                     <div class="repay-seg" id="debtRepaySeg" style="grid-template-columns:1fr 1fr;">
                       <button type="button" class="repay-seg-btn active" data-repay="bullet" style="height:30px; font-size:11px;">만기일시</button>
@@ -952,6 +962,22 @@
                       <button type="button" class="repay-seg-btn" data-repay="credit_line" style="height:30px; font-size:11px;">한도대출</button>
                     </div>
                     <input type="hidden" id="debtRepayType" value="bullet" />
+                  </div>
+                </div>
+
+                <!-- 한도대출 전용: 이자납입일 · 이자 원금가산 여부 (v36.72) -->
+                <div id="debtCreditLineOptsWrap" style="display:none; grid-template-columns:0.65fr 1.35fr; gap:8px; align-items:end; margin-top:4px;">
+                  <div class="field">
+                    <label>이자납입일 (매월)</label>
+                    <input type="number" min="1" max="31" id="debtInterestDayInput" value="25" placeholder="25" style="text-align:right; height:32px; font-size:12px;" />
+                  </div>
+                  <div class="field">
+                    <label>이자 처리 방식 (일할 계산)</label>
+                    <div class="repay-seg" id="debtInterestModeSeg">
+                      <button type="button" class="repay-seg-btn active" data-int-mode="capitalize" style="height:32px; font-size:11px;">원금가산</button>
+                      <button type="button" class="repay-seg-btn" data-int-mode="separate" style="height:32px; font-size:11px;">별도납부</button>
+                    </div>
+                    <input type="hidden" id="debtInterestModeVal" value="capitalize" />
                   </div>
                 </div>
 
@@ -986,7 +1012,9 @@
             <select id="debtFilterAction" title="구분별 필터">
               <option value="ALL">전체 구분</option>
               <option value="start">시작</option>
+              <option value="draw">추가인출</option>
               <option value="repay">상환</option>
+              <option value="adjust">잔고·금리</option>
             </select>
             <select id="debtFilterCat" title="부채종류별 필터"></select>
             <select id="debtFilterBank" title="금융사별 필터"></select>
@@ -1408,6 +1436,8 @@
             <ul id="detailAnalysisBullets" class="analysis-bullets"></ul>
           </div>
         </div>
+
+        <div id="detailExtraSection"></div>
       </div>
     </div>
   </div>
@@ -2121,19 +2151,40 @@
     </div>
   </div>
 
+  <!-- RECENT LOG DELETE CONFIRMATION MODAL (v36.72) -->
+  <div id="deleteConfirmModal" class="modal-backdrop" role="dialog" aria-modal="true" style="z-index: 420;">
+    <div class="modal-window del-confirm-window">
+      <div class="modal-header" style="--modal-accent: var(--col-expense);">
+        <div class="modal-title-wrap">
+          <span id="delConfirmTag" class="modal-tag">삭제 확인</span>
+          <span id="delConfirmTitle" class="modal-title">내역을 삭제할까요?</span>
+        </div>
+        <button type="button" class="modal-close" id="closeDelConfirmModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="delConfirmDetails" class="del-confirm-box"></div>
+        <div id="delConfirmNote" class="del-confirm-note">삭제한 내역은 되돌릴 수 없습니다. 내용을 확인한 뒤 삭제해 주세요.</div>
+        <div class="del-confirm-actions">
+          <button type="button" class="btn-outline" id="cancelDelConfirmBtn" style="flex:1;">취소</button>
+          <button type="button" class="btn-primary" id="confirmDelConfirmBtn" style="flex:1; background:var(--col-expense); border-color:var(--col-expense);">삭제하기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.71"></script>
-  <script src="js/02-ledger-utils.js?v=36.71"></script>
-  <script src="js/03-dashboard.js?v=36.71"></script>
-  <script src="js/04-analysis.js?v=36.71"></script>
-  <script src="js/05-invest.js?v=36.71"></script>
-  <script src="js/06-input-expense.js?v=36.71"></script>
-  <script src="js/07-input-income-payroll.js?v=36.71"></script>
-  <script src="js/08-input-asset-debt.js?v=36.71"></script>
-  <script src="js/09-input-securities.js?v=36.71"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.71"></script>
-  <script src="js/11-settings-user-data.js?v=36.71"></script>
-  <script src="js/12-app-init.js?v=36.71"></script>
+  <script src="js/01-state.js?v=36.72"></script>
+  <script src="js/02-ledger-utils.js?v=36.72"></script>
+  <script src="js/03-dashboard.js?v=36.72"></script>
+  <script src="js/04-analysis.js?v=36.72"></script>
+  <script src="js/05-invest.js?v=36.72"></script>
+  <script src="js/06-input-expense.js?v=36.72"></script>
+  <script src="js/07-input-income-payroll.js?v=36.72"></script>
+  <script src="js/08-input-asset-debt.js?v=36.72"></script>
+  <script src="js/09-input-securities.js?v=36.72"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.72"></script>
+  <script src="js/11-settings-user-data.js?v=36.72"></script>
+  <script src="js/12-app-init.js?v=36.72"></script>
 </body>
 </html>

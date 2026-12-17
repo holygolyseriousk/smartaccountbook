@@ -2,7 +2,7 @@
 
 /* ---- Dedicated Debt Input Logic (v19: 시작/상환 + No 카드할부 + 임대보증금 Property & 전월세전환율) ---- */
 const REPAY_LABELS = { bullet: '만기일시', equal: '원리금균등', principal: '원금균등', credit_line: '한도대출' };
-const DEBT_ACTION_LABELS = { start: '시작', repay: '상환' };
+const DEBT_ACTION_LABELS = { start: '시작', draw: '추가인출', repay: '상환', adjust: '잔고·금리' };
 
 function getDebtCategoryList() {
   return (state.categories.debt || []).map(c => c.name).filter(n => n !== '카드할부');
@@ -104,23 +104,73 @@ function setDebtRepayModeUI(mode) {
   updateDebtPreview();
 }
 
+function setDebtInterestModeUI(mode) {
+  const val = mode === 'separate' ? 'separate' : 'capitalize';
+  const el = document.getElementById('debtInterestModeVal');
+  if (el) el.value = val;
+  document.querySelectorAll('#debtInterestModeSeg [data-int-mode]').forEach(b => b.classList.toggle('active', b.dataset.intMode === val));
+  updateDebtPreview();
+}
+
+function setDebtAdjustModeUI(mode) {
+  const val = mode === 'rate_change' ? 'rate_change' : 'snapshot';
+  const el = document.getElementById('debtAdjustModeVal');
+  if (el) el.value = val;
+  document.querySelectorAll('#debtAdjustModeSeg [data-adj-mode]').forEach(b => b.classList.toggle('active', b.dataset.adjMode === val));
+  syncDebtAdjustFieldsVisibility();
+  updateDebtPreview();
+}
+
+function syncDebtAdjustFieldsVisibility() {
+  const act = (document.getElementById('debtActionType') && document.getElementById('debtActionType').value) || 'start';
+  if (act !== 'adjust') return;
+  const adjMode = (document.getElementById('debtAdjustModeVal') && document.getElementById('debtAdjustModeVal').value) || 'snapshot';
+  const isRateOnly = adjMode === 'rate_change';
+  const amtWrap = document.getElementById('debtAmountFieldWrap');
+  const qRow = document.getElementById('debtQuickAmtRow');
+  const clWrap = document.getElementById('debtCreditLimitWrap');
+  const rateRow = document.getElementById('debtRateRepayRow');
+  const repaySegWrap = document.getElementById('debtRepaySegWrap');
+  const amtLbl = document.getElementById('debtAmountLabel');
+  const rateLbl = document.getElementById('debtRateLabel');
+
+  if (amtWrap) amtWrap.style.display = isRateOnly ? 'none' : '';
+  if (qRow) qRow.style.display = isRateOnly ? 'none' : '';
+  if (amtLbl) amtLbl.textContent = '현재 실제 사용잔액 (원 · 기준점 재설정)';
+  if (clWrap) clWrap.style.display = '';
+  if (rateRow) rateRow.style.display = '';
+  if (repaySegWrap) repaySegWrap.style.display = 'none';
+  if (rateLbl) rateLbl.textContent = isRateOnly ? '변경 이율 (연 %)' : '적용 이율 (연 % · 비움 시 유지)';
+}
+
 function refreshDebtRepayTargets(preserveId = null) {
   const sel = document.getElementById('debtRepayTargetSelect');
   if (!sel) return;
+  const act = (document.getElementById('debtActionType') && document.getElementById('debtActionType').value) || 'repay';
+  const onlyCreditLine = act === 'draw' || act === 'adjust';
+
   const activeLoans = (state.debtTransactions || []).filter(tx => {
     if ((tx.action || 'start') !== 'start') return false;
+    if (onlyCreditLine) {
+      return tx.repayType === 'credit_line' || (preserveId && tx.id === preserveId);
+    }
     const rem = tx._remainingBalance !== undefined ? Number(tx._remainingBalance) : (Number(tx.amount) || 0);
     return rem > 0 || (preserveId && tx.id === preserveId);
   });
+
   if (!activeLoans.length) {
-    sel.innerHTML = `<option value="">상환 가능한 보유 부채가 없습니다</option>`;
+    sel.innerHTML = `<option value="">${onlyCreditLine ? '등록된 한도대출(마이너스통장)이 없습니다' : '상환 가능한 보유 부채가 없습니다'}</option>`;
     return;
   }
   const prev = preserveId !== null ? preserveId : sel.value;
   sel.innerHTML = activeLoans.map(tx => {
     const rem = tx._remainingBalance !== undefined ? Number(tx._remainingBalance) : (Number(tx.amount) || 0);
-    const label = `${tx.category} · ${tx.bank || ''} ${tx.account || tx.propertyName || ''} (잔액 ${fmtCompact(rem)}원)`;
-    return `<option value="${tx.id}" data-cat="${tx.category}" data-bank="${tx.bank || ''}" data-acct="${tx.account || ''}" data-rem="${rem}" data-cumint="${tx._cumulativeInterest || 0}">${label}</option>`;
+    const effRate = tx._effectiveRate !== undefined ? Number(tx._effectiveRate) : (Number(tx.rate) || 0);
+    const effLim = tx._effectiveCreditLimit !== undefined ? Number(tx._effectiveCreditLimit) : (Number(tx.creditLimit) || 0);
+    const isCL = tx.repayType === 'credit_line';
+    const limTxt = (isCL && effLim > 0) ? ` / 한도 ${fmtCompact(effLim)}` : '';
+    const label = `${tx.category} · ${tx.bank || ''} ${tx.account || tx.propertyName || ''} (잔액 ${fmtCompact(rem)}원${limTxt})`;
+    return `<option value="${tx.id}" data-cat="${tx.category}" data-bank="${tx.bank || ''}" data-acct="${tx.account || ''}" data-rem="${rem}" data-rate="${effRate}" data-limit="${effLim}" data-repay-type="${tx.repayType || 'bullet'}" data-cumint="${tx._cumulativeInterest || 0}">${label}</option>`;
   }).join('');
   if (prev && activeLoans.some(t => t.id === prev)) sel.value = prev;
   syncSelectedRepayTargetInfo();
@@ -128,7 +178,8 @@ function refreshDebtRepayTargets(preserveId = null) {
 
 function syncSelectedRepayTargetInfo() {
   const sel = document.getElementById('debtRepayTargetSelect');
-  if (!sel || document.getElementById('debtActionType').value !== 'repay') return;
+  const act = (document.getElementById('debtActionType') && document.getElementById('debtActionType').value) || 'start';
+  if (!sel || act === 'start') return;
   const opt = sel.options[sel.selectedIndex];
   if (!opt || !opt.value) return;
   const catSel = document.getElementById('debtCatSelect');
@@ -140,37 +191,95 @@ function syncSelectedRepayTargetInfo() {
     bankSel.value = opt.dataset.bank;
     syncDebtAcctDropdown(opt.dataset.acct || null);
   }
+  const isTargetCL = opt.dataset.repayType === 'credit_line';
+  const rModeWrap = document.getElementById('debtRepayModeWrap');
+  if (rModeWrap && act === 'repay') {
+    rModeWrap.style.display = isTargetCL ? 'none' : '';
+  }
+  if (act === 'adjust' && !editingDebtTxId) {
+    const rateEl = document.getElementById('debtRateInput');
+    if (rateEl && Number(opt.dataset.rate) > 0 && !String(rateEl.value || '').trim()) {
+      setCommaVal(rateEl, Number(opt.dataset.rate), true);
+    }
+    const limEl = document.getElementById('debtCreditLimitInput');
+    if (limEl && Number(opt.dataset.limit) > 0 && !String(limEl.value || '').trim()) {
+      setCommaVal(limEl, Number(opt.dataset.limit), false);
+    }
+  }
   updateDebtPreview();
 }
 
-
 function setDebtActionUI(action) {
-  const act = action === 'repay' ? 'repay' : 'start';
+  const validActs = ['start', 'draw', 'repay', 'adjust'];
+  const act = validActs.includes(action) ? action : 'start';
   document.getElementById('debtActionType').value = act;
   document.querySelectorAll('#debtActionSeg .action-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.debtAction === act));
 
+  const isStart = act === 'start';
+  const isDraw = act === 'draw';
   const isRepay = act === 'repay';
+  const isAdjust = act === 'adjust';
   const isRentDep = (document.getElementById('debtCatSelect') && document.getElementById('debtCatSelect').value) === '임대보증금';
-  document.getElementById('debtStartDateLabel').textContent = isRepay ? '상환날짜' : '시작날짜';
-  document.getElementById('debtEndDateField').style.display = isRepay ? 'none' : '';
-  document.getElementById('debtRateRepayRow').style.display = isRepay ? 'none' : '';
-  const isCL = !isRepay && (document.getElementById('debtRepayType') && document.getElementById('debtRepayType').value) === 'credit_line';
+  const isCLStart = isStart && (document.getElementById('debtRepayType') && document.getElementById('debtRepayType').value) === 'credit_line';
+
+  const dateLabels = { start: '시작날짜', draw: '인출날짜', repay: '상환날짜', adjust: '기준일(적용일)' };
+  document.getElementById('debtStartDateLabel').textContent = dateLabels[act] || '시작날짜';
+  document.getElementById('debtEndDateField').style.display = isStart ? '' : 'none';
+  document.getElementById('debtRateRepayRow').style.display = (isStart || isAdjust) ? '' : 'none';
+  const repaySegWrap = document.getElementById('debtRepaySegWrap');
+  if (repaySegWrap) repaySegWrap.style.display = isStart ? '' : 'none';
+  const clOptsWrap = document.getElementById('debtCreditLineOptsWrap');
+  if (clOptsWrap) clOptsWrap.style.display = isCLStart ? 'grid' : 'none';
   const clWrap = document.getElementById('debtCreditLimitWrap');
-  if (clWrap) clWrap.style.display = isCL ? '' : 'none';
-  document.getElementById('debtAmountLabel').textContent = isRepay ? '상환 금액 (원)' : (isCL ? '인출/사용 금액 (원 · 사용액만 부채 반영)' : '부채 금액 (원)');
+  if (clWrap) clWrap.style.display = (isCLStart || isAdjust) ? '' : 'none';
+
+  const amtWrap = document.getElementById('debtAmountFieldWrap');
+  const qRow = document.getElementById('debtQuickAmtRow');
+  if (amtWrap) amtWrap.style.display = '';
+  if (qRow) qRow.style.display = '';
+
+  const amtLabels = {
+    start: isCLStart ? '초기 사용잔액 (원 · 미사용 시 0원)' : '부채 금액 (원)',
+    draw: '추가 인출 금액 (원)',
+    repay: '상환 금액 (원)',
+    adjust: '현재 실제 사용잔액 (원 · 기준점 재설정)'
+  };
+  document.getElementById('debtAmountLabel').textContent = amtLabels[act] || '부채 금액 (원)';
+
   const loanKindBox = document.getElementById('debtLoanKindBox');
-  if (loanKindBox) loanKindBox.style.display = (!isRepay && !isRentDep) ? '' : 'none';
+  if (loanKindBox) loanKindBox.style.display = (isStart && !isRentDep) ? '' : 'none';
+
   const repayTargetBox = document.getElementById('debtRepayTargetBox');
+  const targetLabelEl = document.getElementById('debtRepayTargetLabel');
+  const repayModeWrap = document.getElementById('debtRepayModeWrap');
+  const adjModeWrap = document.getElementById('debtAdjustModeWrap');
+  const targetGrid = document.getElementById('debtTargetGrid');
+
   if (repayTargetBox) {
-    repayTargetBox.style.display = isRepay ? '' : 'none';
-    if (isRepay) refreshDebtRepayTargets();
+    repayTargetBox.style.display = isStart ? 'none' : '';
+    if (targetLabelEl) {
+      targetLabelEl.textContent = isDraw ? '추가 인출할 한도대출 선택' : (isAdjust ? '잔고·금리 갱신할 한도대출 선택' : '상환할 보유 부채 선택');
+    }
+    if (repayModeWrap) repayModeWrap.style.display = isRepay ? '' : 'none';
+    if (adjModeWrap) adjModeWrap.style.display = isAdjust ? '' : 'none';
+    if (targetGrid) targetGrid.style.gridTemplateColumns = isDraw ? '1fr' : '1.35fr 0.85fr';
+    if (!isStart) refreshDebtRepayTargets();
+  }
+
+  if (isAdjust) {
+    syncDebtAdjustFieldsVisibility();
+  } else if (isStart) {
+    const rateLbl = document.getElementById('debtRateLabel');
+    if (rateLbl) rateLbl.textContent = isRentDep ? '전월세전환율 (연 %)' : '이율 (연 %)';
   }
 
   const submitBtn = document.getElementById('debtSubmitBtn');
-  if (!editingDebtTxId) {
-    submitBtn.textContent = isRepay ? '상환 저장하기' : '부채 저장하기';
-    submitBtn.style.background = isRepay ? 'var(--col-income)' : 'var(--col-debt)';
-    submitBtn.style.borderColor = isRepay ? 'var(--col-income)' : 'var(--col-debt)';
+  if (!editingDebtTxId && submitBtn) {
+    const btnTextMap = { start: '부채 저장하기', draw: '추가인출 저장', repay: '상환 저장하기', adjust: '기준점·금리 저장' };
+    const btnColMap = { start: 'var(--col-debt)', draw: 'var(--col-expense)', repay: 'var(--col-income)', adjust: 'var(--col-teal)' };
+    submitBtn.textContent = btnTextMap[act] || '부채 저장하기';
+    submitBtn.style.background = btnColMap[act] || 'var(--col-debt)';
+    submitBtn.style.borderColor = btnColMap[act] || 'var(--col-debt)';
   }
   updateDebtPreview();
 }
@@ -274,14 +383,16 @@ function syncDebtAcctDropdown(preserveAcct = null) {
 function setDebtRepayUI(repayType) {
   document.getElementById('debtRepayType').value = repayType;
   document.querySelectorAll('#debtRepaySeg .repay-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.repay === repayType));
-  const isStart = (document.getElementById('debtActionType') && document.getElementById('debtActionType').value) !== 'repay';
+  const isStart = ((document.getElementById('debtActionType') && document.getElementById('debtActionType').value) || 'start') === 'start';
   const isCreditLine = isStart && repayType === 'credit_line';
   const limWrap = document.getElementById('debtCreditLimitWrap');
-  if (limWrap) limWrap.style.display = isCreditLine ? '' : 'none';
+  if (limWrap && isStart) limWrap.style.display = isCreditLine ? '' : 'none';
+  const clOptsWrap = document.getElementById('debtCreditLineOptsWrap');
+  if (clOptsWrap) clOptsWrap.style.display = isCreditLine ? 'grid' : 'none';
   const amtLbl = document.getElementById('debtAmountLabel');
   const amtInp = document.getElementById('debtAmountInput');
   if (amtLbl && isStart) {
-    amtLbl.textContent = isCreditLine ? '인출/사용 금액 (원 · 0원 가능, 사용액만 부채 반영)' : '부채 금액 (원)';
+    amtLbl.textContent = isCreditLine ? '초기 사용잔액 (원 · 미사용 시 0원)' : '부채 금액 (원)';
   }
   if (amtInp) {
     amtInp.placeholder = isCreditLine ? '0 (미사용 시 0원 입력 가능)' : '0';
@@ -305,14 +416,67 @@ function updateDebtPreview() {
   const amt = parseNum(document.getElementById('debtAmountInput').value) || 0;
   const bank = document.getElementById('debtBankSelect').value || '';
 
+  if (action === 'draw') {
+    const rSel = document.getElementById('debtRepayTargetSelect');
+    const rOpt = rSel && rSel.options[rSel.selectedIndex];
+    const remBefore = (rOpt && Number(rOpt.dataset.rem)) || 0;
+    const lim = (rOpt && Number(rOpt.dataset.limit)) || 0;
+    const curRate = (rOpt && Number(rOpt.dataset.rate)) || 0;
+    const remAfter = remBefore + amt;
+    const usePct = lim > 0 ? ((remAfter / lim) * 100).toFixed(1) : '';
+    const overWarn = (lim > 0 && remAfter > lim) ? ' <span style="color:var(--col-expense); font-weight:800;">(한도초과 주의)</span>' : '';
+    const dayInt = curRate > 0 ? Math.round(remAfter * (curRate / 100) / 365) : 0;
+    box.style.borderLeftColor = 'var(--col-expense)';
+    box.innerHTML = `
+      <span>추가 인출: <strong style="color:var(--col-expense);">+${fmtNum(amt)}원</strong> · 잔액 ${fmtNum(remBefore)}원 → <strong>${fmtNum(remAfter)}원</strong>${overWarn}</span>
+      <span>${lim > 0 ? `한도 ${fmtCompact(lim)} (${usePct}%)` : `${bank}`}${dayInt > 0 ? ` · 일 이자 약 ${fmtNum(dayInt)}원` : ''}</span>
+    `;
+    return;
+  }
+
+  if (action === 'adjust') {
+    const rSel = document.getElementById('debtRepayTargetSelect');
+    const rOpt = rSel && rSel.options[rSel.selectedIndex];
+    const remBefore = (rOpt && Number(rOpt.dataset.rem)) || 0;
+    const oldRate = (rOpt && Number(rOpt.dataset.rate)) || 0;
+    const oldLim = (rOpt && Number(rOpt.dataset.limit)) || 0;
+    const adjMode = (document.getElementById('debtAdjustModeVal') && document.getElementById('debtAdjustModeVal').value) || 'snapshot';
+    const newRate = parseNum(document.getElementById('debtRateInput') && document.getElementById('debtRateInput').value) || 0;
+    const newLim = parseNum(document.getElementById('debtCreditLimitInput') && document.getElementById('debtCreditLimitInput').value) || 0;
+    box.style.borderLeftColor = 'var(--col-teal)';
+    if (adjMode === 'rate_change') {
+      const effR = newRate > 0 ? newRate : oldRate;
+      const effL = newLim > 0 ? newLim : oldLim;
+      const dayInt = effR > 0 ? Math.round(remBefore * (effR / 100) / 365) : 0;
+      box.innerHTML = `
+        <span>금리 변경: 연 ${oldRate.toFixed(2)}% → <strong style="color:var(--col-teal);">연 ${effR.toFixed(2)}%</strong>${effL > 0 ? ` · 한도 ${fmtCompact(effL)}` : ''}</span>
+        <span>현재 잔액 ${fmtNum(remBefore)}원 유지 · 일 이자 약 <strong>${fmtNum(dayInt)}원</strong></span>
+      `;
+    } else {
+      const effR = newRate > 0 ? newRate : oldRate;
+      const effL = newLim > 0 ? newLim : oldLim;
+      const diff = amt - remBefore;
+      const dayInt = effR > 0 ? Math.round(amt * (effR / 100) / 365) : 0;
+      box.innerHTML = `
+        <span>잔고 기준점 갱신: ${fmtNum(remBefore)}원 → <strong style="color:var(--col-teal);">${fmtNum(amt)}원</strong> (${diff >= 0 ? '+' : '-'}${fmtNum(Math.abs(diff))}원)</span>
+        <span>연 ${effR.toFixed(2)}%${effL > 0 ? ` · 한도 ${fmtCompact(effL)}` : ''} · 일 이자 약 ${fmtNum(dayInt)}원</span>
+      `;
+    }
+    return;
+  }
+
   if (action === 'repay') {
     const rSel = document.getElementById('debtRepayTargetSelect');
     const rOpt = rSel && rSel.options[rSel.selectedIndex];
     const remBefore = (rOpt && Number(rOpt.dataset.rem)) || 0;
     const cumInt = (rOpt && Number(rOpt.dataset.cumint)) || 0;
+    const isTargetCL = rOpt && rOpt.dataset.repayType === 'credit_line';
+    const lim = (rOpt && Number(rOpt.dataset.limit)) || 0;
     const remAfter = Math.max(0, remBefore - amt);
-    const rMode = (document.getElementById('debtRepayModeVal') && document.getElementById('debtRepayModeVal').value) === 'early' ? '조기상환' : '만기상환';
-    const doneNote = remBefore > 0 && remAfter === 0 ? ' · <strong style="color:var(--col-income);">상환완료</strong>' : (remBefore > 0 ? ` · 잔여 ${fmtNum(remAfter)}원` : '');
+    const rMode = isTargetCL ? '수시상환' : ((document.getElementById('debtRepayModeVal') && document.getElementById('debtRepayModeVal').value) === 'early' ? '조기상환' : '만기상환');
+    const doneNote = isTargetCL
+      ? ` · 상환 후 잔액 <strong>${fmtNum(remAfter)}원</strong>${lim > 0 ? ` (${((remAfter / lim) * 100).toFixed(1)}%)` : ''}`
+      : (remBefore > 0 && remAfter === 0 ? ' · <strong style="color:var(--col-income);">상환완료</strong>' : (remBefore > 0 ? ` · 잔여 ${fmtNum(remAfter)}원` : ''));
     const intNote = cumInt > 0 ? ` · 누적 총이자 ${fmtNum(cumInt)}원` : '';
     box.style.borderLeftColor = 'var(--col-income)';
     box.innerHTML = `
@@ -350,8 +514,11 @@ function updateDebtPreview() {
     const cLim = parseNum(document.getElementById('debtCreditLimitInput') && document.getElementById('debtCreditLimitInput').value) || 0;
     const usePct = cLim > 0 ? ((amt / cLim) * 100).toFixed(1) : '';
     const limNote = cLim > 0 ? ` · 한도 ${fmtCompact(cLim)} (${usePct}%)` : '';
-    monthlyPayment = Math.round(amt * monthlyRate);
-    payLabel = `사용잔액 월 이자 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong>${limNote}`;
+    const intDay = Number(document.getElementById('debtInterestDayInput') && document.getElementById('debtInterestDayInput').value) || 25;
+    const intMode = (document.getElementById('debtInterestModeVal') && document.getElementById('debtInterestModeVal').value) === 'separate' ? '별도납부' : '원금가산';
+    const dailyInt = Math.round(amt * (rate / 100) / 365);
+    monthlyPayment = Math.round(amt * (rate / 100) * (30 / 365));
+    payLabel = `일할 이자 약 <strong style="color:var(--col-debt);">일 ${fmtNum(dailyInt)}원 / 월 ${fmtNum(monthlyPayment)}원</strong>${limNote} · 매월 ${intDay}일 ${intMode}`;
   } else if (repayType === 'principal') {
     const monPrin = months > 0 ? Math.round(amt / months) : 0;
     const firstInt = Math.round(amt * monthlyRate);
@@ -374,6 +541,7 @@ function updateDebtPreview() {
 }
 
 function applyDebtTransactionDelta(tx, sign) {
+  if (!tx || tx.action === 'adjust') return;
   const txYM = (tx.startDate || '').slice(0, 7) || ymKey(state.currentYear, state.currentMonth);
   const curYM = ymKey(state.currentYear, state.currentMonth);
   const actionDir = (tx.action || 'start') === 'repay' ? -1 : 1;
@@ -426,6 +594,9 @@ function resetDebtEditMode() {
   document.getElementById('debtCustomAcctInput').value = '';
   document.getElementById('debtAmountInput').value = '';
   if (document.getElementById('debtCreditLimitInput')) document.getElementById('debtCreditLimitInput').value = '';
+  if (document.getElementById('debtInterestDayInput')) document.getElementById('debtInterestDayInput').value = '25';
+  setDebtInterestModeUI('capitalize');
+  setDebtAdjustModeUI('snapshot');
   document.getElementById('debtRateInput').value = '';
   document.getElementById('debtMemoInput').value = '';
   setDebtActionUI('start');
@@ -451,7 +622,17 @@ function populateDebtFormFromTx(tx, isEdit) {
   syncUserDropdowns({ debtor: tx.debtor || (state.users[0] && state.users[0].name) || '본인' });
   document.getElementById('creditorInput').value = tx.creditor || '';
   refreshDebtFormDropdowns({ category: tx.category, propertyName: tx.propertyName || '', bank: tx.bank, account: tx.account });
-  setCommaVal('debtAmountInput', (tx.amount === 0 && tx.repayType === 'credit_line') ? '0' : (tx.amount || ''), false);
+  if (tx.action && tx.action !== 'start' && tx.targetDebtId) {
+    refreshDebtRepayTargets(tx.targetDebtId);
+  }
+  if (tx.action === 'adjust') {
+    setDebtAdjustModeUI(tx.adjustMode || 'snapshot');
+  }
+  if (document.getElementById('debtInterestDayInput')) {
+    document.getElementById('debtInterestDayInput').value = tx.interestDay || 25;
+  }
+  setDebtInterestModeUI(tx.interestMode || 'capitalize');
+  setCommaVal('debtAmountInput', (tx.amount === 0 && (tx.repayType === 'credit_line' || tx.action === 'adjust')) ? '0' : (tx.amount || ''), false);
   setCommaVal('debtCreditLimitInput', tx.creditLimit || '', false);
   setCommaVal('debtRateInput', tx.rate ?? '', true);
   setDebtRepayUI(tx.repayType || 'bullet');
@@ -517,36 +698,51 @@ function renderDebtRecentLogs() {
   const visibleList = list.slice(0, logSt.limit);
   el.innerHTML = visibleList.map(tx => {
     const act = tx.action || 'start';
+    const isStart = act === 'start';
+    const isDraw = act === 'draw';
     const isRepay = act === 'repay';
+    const isAdjust = act === 'adjust';
     const isRent = tx.category === '임대보증금';
-    const virtAmt = (!isRepay && isRent) ? Math.round((Number(tx.amount) || 0) * ((Number(tx.rate) || 0) / 100) / 12) : 0;
+    const virtAmt = (isStart && isRent) ? Math.round((Number(tx.amount) || 0) * ((Number(tx.rate) || 0) / 100) / 12) : 0;
     const propTag = tx.propertyName ? ` · ${tx.propertyName}` : '';
     const virtNote = virtAmt > 0 ? ` · 월 가상수익 +${fmtNum(virtAmt)}원` : '';
-    const dateStr = isRepay ? tx.startDate : `${tx.startDate} ~ ${tx.endDate}`;
-    const ratePart = isRepay ? '' : ` | ${isRent ? '전환율' : '연'} ${Number(tx.rate || 0).toFixed(2)}% · ${REPAY_LABELS[tx.repayType] || '만기일시'}`;
-    const isFullyDone = !isRepay && !!tx._isFullyRepaid;
-    const loanKindBadge = (!isRepay && !isRent && tx.loanKind)
+    const dateStr = isStart ? `${tx.startDate} ~ ${tx.endDate}` : tx.startDate;
+    const effRate = (isStart && tx._effectiveRate !== undefined) ? Number(tx._effectiveRate) : Number(tx.rate || 0);
+    const effLim = (isStart && tx._effectiveCreditLimit !== undefined) ? Number(tx._effectiveCreditLimit) : Number(tx.creditLimit || 0);
+    const ratePart = isStart
+      ? ` | ${isRent ? '전환율' : '연'} ${effRate.toFixed(2)}% · ${REPAY_LABELS[tx.repayType] || '만기일시'}${tx.repayType === 'credit_line' ? ` (${tx.interestMode === 'separate' ? '별도납부' : '원금가산'} · ${tx.interestDay || 25}일)` : ''}`
+      : (isAdjust ? (tx.adjustMode === 'rate_change' ? ` | 변경금리 연 ${Number(tx.rate || 0).toFixed(2)}%${Number(tx.creditLimit) > 0 ? ` · 한도 ${fmtCompact(tx.creditLimit)}` : ''}` : ` | 잔고 기준점 재설정${Number(tx.rate) > 0 ? ` · 연 ${Number(tx.rate).toFixed(2)}%` : ''}`) : '');
+    const isFullyDone = isStart && !!tx._isFullyRepaid;
+    const loanKindBadge = (isStart && !isRent && tx.loanKind)
       ? `<span class="cat-mgr-count">${tx.loanKind === 'collateral' ? `담보(${tx.collateralAsset || tx.collateralType || '자산'})` : '신용'}</span>`
       : '';
     const repayModeBadge = (isRepay && tx.repayMode)
-      ? `<span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">${tx.repayMode === 'early' ? '조기상환' : '만기상환'}</span>`
+      ? `<span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">${tx.repayMode === 'early' ? '조기/수시상환' : '만기상환'}</span>`
       : '';
     const doneBadge = isFullyDone ? `<span class="disposed-pill matured">상환완료</span>` : '';
-    const remBal = (!isRepay && tx._remainingBalance !== undefined) ? Number(tx._remainingBalance) : (Number(tx.amount) || 0);
-    const remNote = (!isRepay && !isRent && !isFullyDone && remBal !== (Number(tx.amount) || 0))
+    const remBal = (isStart && tx._remainingBalance !== undefined) ? Number(tx._remainingBalance) : (Number(tx.amount) || 0);
+    const remNote = (isStart && !isRent && !isFullyDone && (remBal !== (Number(tx.amount) || 0) || tx.repayType === 'credit_line'))
       ? ` · 현재잔액 <strong>${fmtNum(remBal)}원</strong>`
       : '';
-    const clLimNote = (!isRepay && tx.repayType === 'credit_line' && Number(tx.creditLimit) > 0)
-      ? ` · 한도 ${fmtCompact(tx.creditLimit)} (${((remBal / Number(tx.creditLimit)) * 100).toFixed(0)}%)`
+    const clLimNote = (isStart && tx.repayType === 'credit_line' && effLim > 0)
+      ? ` · 한도 ${fmtCompact(effLim)} (${((remBal / effLim) * 100).toFixed(1)}%)`
       : '';
-    const cumIntNote = (!isRepay && !isRent && (Number(tx._cumulativeInterest) || 0) > 0)
+    const cumIntNote = (isStart && !isRent && (Number(tx._cumulativeInterest) || 0) > 0)
       ? ` · 누적총이자 <strong style="color:var(--col-debt);">${fmtNum(tx._cumulativeInterest)}원</strong>`
       : '';
+
+    const actBadgeCol = isRepay ? 'var(--col-income)' : (isDraw ? 'var(--col-expense)' : (isAdjust ? 'var(--col-teal)' : 'var(--col-debt)'));
+    const actBadgeLbl = isAdjust ? (tx.adjustMode === 'rate_change' ? '금리변경' : '잔고갱신') : (DEBT_ACTION_LABELS[act] || act);
+    const amtColor = isRepay ? 'var(--col-income)' : (isAdjust ? 'var(--col-teal)' : (isDraw ? 'var(--col-expense)' : ((Number(tx.amount) || 0) === 0 ? 'var(--text-muted)' : 'var(--col-debt)')));
+    const amtText = isAdjust
+      ? (tx.adjustMode === 'rate_change' ? `연 ${Number(tx.rate || 0).toFixed(2)}%` : `=${fmtNum(tx.amount)}원`)
+      : ((Number(tx.amount) || 0) === 0 ? '0원' : `${isRepay ? '-' : '+'}${fmtNum(tx.amount)}원`);
+
     return `
       <div class="log-row-item ${editingDebtTxId === tx.id ? 'editing-row' : ''}" style="${isFullyDone ? 'opacity:0.62;' : ''}" data-edit-debttx="${tx.id}">
         <div class="log-left">
           <div class="log-top-line">
-            <span class="tx-badge" style="background:${isRepay ? 'var(--col-income)' : 'var(--col-debt)'};">${DEBT_ACTION_LABELS[act]}</span>
+            <span class="tx-badge" style="background:${actBadgeCol};">${actBadgeLbl}</span>
             <span class="tx-badge" style="background:var(--col-slate);">${tx.category}</span>${loanKindBadge}${repayModeBadge}${doneBadge}
             <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${dateStr}</span>${((tx.startDate || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
             <strong>${tx.propertyName || tx.creditor || tx.bank}</strong>
@@ -557,7 +753,7 @@ function renderDebtRecentLogs() {
           </div>
         </div>
         <div class="log-right">
-          <div class="log-amount" style="color:${isRepay ? 'var(--col-income)' : ((Number(tx.amount) || 0) === 0 ? 'var(--text-muted)' : 'var(--col-debt)')};">${(Number(tx.amount) || 0) === 0 ? '0원' : `${isRepay ? '-' : '+'}${fmtNum(tx.amount)}원`}</div>
+          <div class="log-amount" style="color:${amtColor};">${amtText}</div>
           <button type="button" class="btn-copy" data-copy-debttx="${tx.id}">복사</button>
           <button type="button" class="btn-danger" data-del-debttx="${tx.id}">삭제</button>
         </div>
@@ -589,13 +785,39 @@ function renderDebtRecentLogs() {
       e.stopPropagation();
       const id = btn.dataset.delDebttx;
       const tx = (state.debtTransactions || []).find(t => t.id === id);
-      if (tx) applyDebtTransactionDelta(tx, -1);
-      state.debtTransactions = state.debtTransactions.filter(t => t.id !== id);
-      if (editingDebtTxId === id) resetDebtEditMode();
-      recomputeAllDerivedLedgers();
-      saveState();
-      renderAll();
-      showToast('부채 내역이 삭제되었습니다.');
+      const executeDelete = () => {
+        if (tx) applyDebtTransactionDelta(tx, -1);
+        state.debtTransactions = state.debtTransactions.filter(t => t.id !== id);
+        if (editingDebtTxId === id) resetDebtEditMode();
+        recomputeAllDerivedLedgers();
+        saveState();
+        renderAll();
+        showToast('부채 내역이 삭제되었습니다.');
+      };
+      if (tx && typeof openDeleteConfirmModal === 'function') {
+        const act = tx.action || 'start';
+        const actLbl = act === 'adjust' ? (tx.adjustMode === 'rate_change' ? '금리변경' : '잔고갱신') : (DEBT_ACTION_LABELS[act] || act);
+        const valTxt = (act === 'adjust' && tx.adjustMode === 'rate_change')
+          ? `연 ${Number(tx.rate || 0).toFixed(2)}%`
+          : `${act === 'repay' ? '-' : (act === 'adjust' ? '=' : '+')}${fmtNum(tx.amount)}원`;
+        const childCnt = act === 'start'
+          ? (state.debtTransactions || []).filter(c => c.targetDebtId === tx.id).length
+          : 0;
+        openDeleteConfirmModal({
+          tag: '부채 삭제',
+          title: '부채 내역을 삭제할까요?',
+          rows: [
+            { label: '날짜', value: tx.startDate || '-' },
+            { label: '구분 / 금액', value: `${actLbl} · ${valTxt}`, highlight: true },
+            { label: '금융사 · 계좌', value: `${tx.bank || ''} · ${tx.account || ''}`.trim() },
+            { label: '부채종류', value: `${tx.category || ''}${tx.propertyName ? ` (${tx.propertyName})` : ''}` },
+            { label: '적요 (메모)', value: (tx.memo || '').trim() || '-' }
+          ],
+          note: childCnt > 0 ? `주의: 이 대출에 연결된 인출/상환/갱신 내역 ${childCnt}건이 있습니다. 삭제 전 확인해 주세요.` : '삭제한 내역은 되돌릴 수 없습니다.'
+        }, executeDelete);
+      } else {
+        executeDelete();
+      }
     });
   });
 }
@@ -643,6 +865,14 @@ document.querySelectorAll('#debtLoanKindSeg .repay-seg-btn').forEach(btn => {
 document.querySelectorAll('#debtRepayModeSeg .repay-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setDebtRepayModeUI(btn.dataset.repayMode));
 });
+document.querySelectorAll('#debtInterestModeSeg [data-int-mode]').forEach(btn => {
+  btn.addEventListener('click', () => setDebtInterestModeUI(btn.dataset.intMode));
+});
+document.querySelectorAll('#debtAdjustModeSeg [data-adj-mode]').forEach(btn => {
+  btn.addEventListener('click', () => setDebtAdjustModeUI(btn.dataset.adjMode));
+});
+const debtIntDayEl = document.getElementById('debtInterestDayInput');
+if (debtIntDayEl) debtIntDayEl.addEventListener('input', updateDebtPreview);
 const debtColTypeEl = document.getElementById('debtCollateralTypeSelect');
 if (debtColTypeEl) debtColTypeEl.addEventListener('change', () => refreshDebtCollateralAssets());
 const debtColAssetEl = document.getElementById('debtCollateralAssetSelect');
@@ -687,15 +917,35 @@ document.getElementById('debtFilterResetBtn').addEventListener('click', () => {
 document.getElementById('debtEntryForm').addEventListener('submit', e => {
   e.preventDefault();
   const action = document.getElementById('debtActionType').value || 'start';
-  const repayTypeCur = action === 'repay' ? '' : (document.getElementById('debtRepayType').value || 'bullet');
-  const isCreditLineStart = action === 'start' && repayTypeCur === 'credit_line';
+  const isStart = action === 'start';
+  const isDraw = action === 'draw';
+  const isRepay = action === 'repay';
+  const isAdjust = action === 'adjust';
+  const adjustMode = isAdjust ? ((document.getElementById('debtAdjustModeVal') && document.getElementById('debtAdjustModeVal').value) || 'snapshot') : '';
+
+  const repayTypeCur = isStart ? (document.getElementById('debtRepayType').value || 'bullet') : '';
+  const isCreditLineStart = isStart && repayTypeCur === 'credit_line';
   const rawAmtStr = String(document.getElementById('debtAmountInput').value || '').trim();
-  const amt = rawAmtStr === '' ? 0 : (parseNum(rawAmtStr) || 0);
-  if (isCreditLineStart) {
-    if (amt < 0 || !Number.isFinite(amt)) { showToast('올바른 사용 금액을 입력하세요.'); return; }
+  const amt = (isAdjust && adjustMode === 'rate_change') ? 0 : (rawAmtStr === '' ? 0 : (parseNum(rawAmtStr) || 0));
+  const rateVal = (isStart || isAdjust) ? (parseNum(document.getElementById('debtRateInput').value) || 0) : 0;
+  const limitVal = (isCreditLineStart || isAdjust) ? (parseNum(document.getElementById('debtCreditLimitInput') && document.getElementById('debtCreditLimitInput').value) || 0) : 0;
+
+  if (isAdjust && adjustMode === 'rate_change') {
+    if (!(rateVal > 0) && !(limitVal > 0)) { showToast('변경할 이율(%) 또는 약정한도액을 입력하세요.'); return; }
+  } else if (isCreditLineStart || (isAdjust && adjustMode === 'snapshot')) {
+    if (amt < 0 || !Number.isFinite(amt)) { showToast('올바른 사용 잔액을 입력하세요.'); return; }
   } else {
     if (!(amt > 0)) { showToast('금액을 입력하세요.'); return; }
   }
+
+  const targetDebtId = (!isStart && document.getElementById('debtRepayTargetSelect'))
+    ? (document.getElementById('debtRepayTargetSelect').value || '')
+    : '';
+  if ((isDraw || isAdjust) && !targetDebtId) {
+    showToast('대상 한도대출을 먼저 선택하세요.');
+    return;
+  }
+
   const catSelVal = document.getElementById('debtCatSelect').value;
   const category = catSelVal === '__NEW__' ? document.getElementById('debtNewCatInput').value.trim() : catSelVal;
   if (!category) { showToast('신규 부채종류명을 입력하세요.'); return; }
@@ -706,7 +956,7 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
   const acctSelVal = document.getElementById('debtAcctSelect').value;
   const account = acctSelVal === '__CUSTOM__' ? (document.getElementById('debtCustomAcctInput').value.trim() || '직접입력') : acctSelVal;
 
-  const loanKind = (action === 'start' && !isRentDeposit)
+  const loanKind = (isStart && !isRentDeposit)
     ? ((document.getElementById('debtLoanKindVal') && document.getElementById('debtLoanKindVal').value) || 'credit')
     : '';
   const colType = (loanKind === 'collateral' && document.getElementById('debtCollateralTypeSelect'))
@@ -718,18 +968,22 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
   const colAsset = loanKind === 'collateral'
     ? (colSelVal === '__CUSTOM__' ? ((document.getElementById('debtCollateralCustomInput') && document.getElementById('debtCollateralCustomInput').value.trim()) || colType) : colSelVal)
     : '';
-  const targetDebtId = (action === 'repay' && document.getElementById('debtRepayTargetSelect'))
-    ? (document.getElementById('debtRepayTargetSelect').value || '')
-    : '';
-  const repayMode = (action === 'repay' && document.getElementById('debtRepayModeVal'))
+  const repayMode = (isRepay && document.getElementById('debtRepayModeVal'))
     ? (document.getElementById('debtRepayModeVal').value || 'maturity')
+    : '';
+  const interestDay = isCreditLineStart
+    ? Math.max(1, Math.min(31, Number(document.getElementById('debtInterestDayInput') && document.getElementById('debtInterestDayInput').value) || 25))
+    : 0;
+  const interestMode = isCreditLineStart
+    ? ((document.getElementById('debtInterestModeVal') && document.getElementById('debtInterestModeVal').value) || 'capitalize')
     : '';
 
   const txObj = {
     id: editingDebtTxId || `dtx_${Date.now()}`,
     action,
+    adjustMode,
     startDate: document.getElementById('debtStartDateVal').value || getTodayISO(),
-    endDate: action === 'repay' ? '' : (document.getElementById('debtEndDateVal').value || getOneYearLaterISO(getTodayISO())),
+    endDate: !isStart ? '' : (document.getElementById('debtEndDateVal').value || getOneYearLaterISO(getTodayISO())),
     debtor: document.getElementById('debtorSelect').value,
     creditor: document.getElementById('creditorInput').value.trim(),
     category,
@@ -737,9 +991,11 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
     bank,
     account,
     amount: amt,
-    rate: action === 'repay' ? 0 : (parseNum(document.getElementById('debtRateInput').value) || 0),
-    repayType: action === 'repay' ? '' : (document.getElementById('debtRepayType').value || 'bullet'),
-    creditLimit: (action === 'start' && (document.getElementById('debtRepayType').value === 'credit_line')) ? (parseNum(document.getElementById('debtCreditLimitInput') && document.getElementById('debtCreditLimitInput').value) || 0) : 0,
+    rate: rateVal,
+    repayType: repayTypeCur,
+    creditLimit: limitVal,
+    interestDay,
+    interestMode,
     loanKind,
     collateralType: colType,
     collateralAsset: colAsset,
@@ -761,7 +1017,12 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
   } else {
     state.debtTransactions.push(txObj);
     applyDebtTransactionDelta(txObj, +1);
-    showToast(action === 'repay' ? '부채 상환 내역이 반영되었습니다.' : (isRentDeposit ? '임대보증금 및 매월 가상 임대수익이 자동 등록되었습니다.' : '부채 내역이 저장되었습니다.'));
+    const toastMsg = isDraw
+      ? '한도대출 추가인출 내역이 반영되었습니다.'
+      : (isAdjust
+          ? (adjustMode === 'rate_change' ? '한도대출 금리·한도 변경이 반영되었습니다.' : '한도대출 잔고 기준점이 갱신되었습니다.')
+          : (isRepay ? '부채 상환 내역이 반영되었습니다.' : (isRentDeposit ? '임대보증금 및 매월 가상 임대수익이 자동 등록되었습니다.' : '부채 내역이 저장되었습니다.')));
+    showToast(toastMsg);
   }
 
   recomputeAllDerivedLedgers();
@@ -1386,13 +1647,32 @@ function renderAssetRecentLogs() {
       e.stopPropagation();
       const id = btn.dataset.delAssettx;
       const tx = (state.assetTransactions || []).find(t => t.id === id);
-      if (tx) applyAssetTransactionDelta(tx, -1);
-      state.assetTransactions = state.assetTransactions.filter(t => t.id !== id);
-      if (editingAssetTxId === id) resetAssetEditMode();
-      recomputeAllDerivedLedgers();
-      saveState();
-      renderAll();
-      showToast('자산 내역이 삭제되었습니다.');
+      const executeDelete = () => {
+        if (tx) applyAssetTransactionDelta(tx, -1);
+        state.assetTransactions = state.assetTransactions.filter(t => t.id !== id);
+        if (editingAssetTxId === id) resetAssetEditMode();
+        recomputeAllDerivedLedgers();
+        saveState();
+        renderAll();
+        showToast('자산 내역이 삭제되었습니다.');
+      };
+      if (tx && typeof openDeleteConfirmModal === 'function') {
+        const act = tx.action || 'acquire';
+        const actLbl = tx.isCardBillPayment ? '카드대금 출금' : (tx.isBalanceSnapshot ? '잔고 기준점' : (ASSET_ACTION_LABELS[act] || act));
+        openDeleteConfirmModal({
+          tag: '자산 삭제',
+          title: '자산 내역을 삭제할까요?',
+          rows: [
+            { label: '날짜', value: tx.date || '-' },
+            { label: '구분 / 금액', value: `${actLbl} · ${act === 'dispose' ? '-' : '+'}${fmtNum(tx.amount)}원`, highlight: true },
+            { label: '금융사 · 계좌', value: `${tx.bank || ''} · ${tx.account || ''}`.trim() },
+            { label: '자산종류 · 자산명', value: `${tx.category || ''}${tx.itemName ? ` › ${tx.itemName}` : ''}` },
+            { label: '적요 (메모)', value: (tx.memo || '').trim() || '-' }
+          ]
+        }, executeDelete);
+      } else {
+        executeDelete();
+      }
     });
   });
 }

@@ -1541,7 +1541,7 @@ function renderExpenseSubAnalysis() {
     const loanMap = new Map();
     const ensureLoan = (r) => {
       if (!loanMap.has(r.id)) {
-        loanMap.set(r.id, { name: r.name, category: r.category, rate: r.rate, prev: 0, cur: 0, next: 0, ytd: 0 });
+        loanMap.set(r.id, { name: r.name, category: r.category, repayType: r.repayType || 'bullet', rate: r.rate, creditLimit: Number(r.creditLimit) || 0, balance: Number(r.balance) || 0, prev: 0, cur: 0, next: 0, ytd: 0 });
       }
       return loanMap.get(r.id);
     };
@@ -1559,20 +1559,32 @@ function renderExpenseSubAnalysis() {
       grandYtd  += fcYtdTot;
 
       (fcPrev.rows || []).forEach(r => { ensureLoan(r).prev = r.interest; });
-      (fcCur.rows || []).forEach(r => { ensureLoan(r).cur = r.interest; });
+      (fcCur.rows || []).forEach(r => {
+        const e = ensureLoan(r);
+        e.cur = r.interest;
+        e.rate = r.rate;
+        e.balance = Number(r.balance) || 0;
+        if (Number(r.creditLimit) > 0) e.creditLimit = Number(r.creditLimit);
+      });
       (fcNext.rows || []).forEach(r => { ensureLoan(r).next = r.interest; });
 
-      const fcRowsHtml = [...loanMap.values()].map(lr => `
+      const fcRowsHtml = [...loanMap.values()].map(lr => {
+        const isCL = lr.repayType === 'credit_line';
+        const clBadge = isCL
+          ? `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">일할</span>${lr.creditLimit > 0 ? `<span class="cat-mgr-count">사용 ${((lr.balance / lr.creditLimit) * 100).toFixed(0)}% (${fmtCompact(lr.balance)}/${fmtCompact(lr.creditLimit)})</span>` : ''}`
+          : '';
+        return `
         <div class="product-block">
           <div class="product-top-row exp-ytd-grid" style="margin-bottom:0;">
-            <div class="product-name"><span class="product-dot" style="background:var(--col-debt);"></span><span>${lr.name}</span><span class="cat-mgr-count">연 ${lr.rate.toFixed(2)}%</span></div>
+            <div class="product-name"><span class="product-dot" style="background:var(--col-debt);"></span><span>${lr.name}</span><span class="cat-mgr-count">연 ${lr.rate.toFixed(2)}%</span>${clBadge}</div>
             <div class="num-cell prev">${fmtNum(lr.prev)}원</div>
             <div class="num-cell cur">${fmtNum(lr.cur)}원</div>
             <div class="num-cell next">${fmtNum(lr.next)}원</div>
             <div class="num-cell ytd ytd-landscape-col">${fmtNum(lr.ytd)}원</div>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
 
       fcPrevTot = fcPrev.total; fcCurTot = fcCur.total; fcNextTot = fcNext.total; fcLoanCnt = loanMap.size;
       finCostBlockHtml = `<div class="inst-block" style="margin-bottom:6px;">${fcRowsHtml}</div>`;

@@ -1381,18 +1381,36 @@ function renderExpRecentLogs() {
       e.stopPropagation();
       const id = btn.dataset.delExptx;
       const tx = (state.expenseTransactions || []).find(t => t.id === id);
-      if (tx) applyExpenseTransactionDelta(tx, -1);
-      state.expenseTransactions = state.expenseTransactions.filter(t => t.id !== id);
-      if (tx) recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, (tx.date || '').slice(0, 7));
-      if (editingExpTxId === id) resetExpEditMode();
-      recomputeCardInstallmentDebt();
-      if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
-      if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
-      if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
-      if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
-      saveState();
-      renderAll();
-      showToast('지출 내역이 삭제되었습니다.');
+      const executeDelete = () => {
+        if (tx) applyExpenseTransactionDelta(tx, -1);
+        state.expenseTransactions = state.expenseTransactions.filter(t => t.id !== id);
+        if (tx) recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, (tx.date || '').slice(0, 7));
+        if (editingExpTxId === id) resetExpEditMode();
+        recomputeCardInstallmentDebt();
+        if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
+        if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+        if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+        if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
+        saveState();
+        renderAll();
+        showToast('지출 내역이 삭제되었습니다.');
+      };
+      if (tx && typeof openDeleteConfirmModal === 'function') {
+        const instPart = (Number(tx.installment) || 1) > 1 ? ` (${tx.installment}개월 할부)` : '';
+        openDeleteConfirmModal({
+          tag: '지출 삭제',
+          title: '지출 내역을 삭제할까요?',
+          rows: [
+            { label: '날짜', value: tx.date || '-' },
+            { label: '금액', value: `-${fmtNum(tx.netAmount ?? tx.amount)}원${instPart}`, highlight: true },
+            { label: '카드사 · 상품명', value: `${tx.payInst || ''} · ${tx.payProd || ''}${tx.payType ? ` (${tx.payType})` : ''}`.trim() },
+            { label: '분류', value: [tx.cat1, tx.cat2, tx.cat3].filter(Boolean).join(' › ') },
+            { label: '적요 (메모)', value: (tx.memo || '').trim() || '-' }
+          ]
+        }, executeDelete);
+      } else {
+        executeDelete();
+      }
     });
   });
 }

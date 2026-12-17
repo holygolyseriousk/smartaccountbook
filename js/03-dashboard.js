@@ -195,11 +195,21 @@ function getFilteredCatValue(secKey, cat, y, m) {
       });
       return remTotal;
     }
+    if (typeof computeDebtCatBalancesAsOf === 'function') {
+      const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+      const cutoff = (y === state.currentYear && m === state.currentMonth && typeof getActiveCutoffDateISO === 'function')
+        ? getActiveCutoffDateISO()
+        : `${y}-${pad2(m)}-${pad2(maxD)}`;
+      const res = computeDebtCatBalancesAsOf(cutoff, isUserSelected);
+      return res.catsWithTxs.has(cat.name) ? Math.max(0, Math.round(res.catBalanceSum[cat.name] || 0)) : 0;
+    }
     const txBal = (state.debtTransactions || []).reduce((sum, tx) => {
       if (tx.category !== cat.name) return sum;
       if (((tx.startDate || '').slice(0, 7)) > key) return sum;
       if (!isUserSelected(tx.debtor || primaryUser)) return sum;
-      const dir = (tx.action || 'start') === 'repay' ? -1 : 1;
+      const act = tx.action || 'start';
+      if (act === 'adjust') return sum;
+      const dir = act === 'repay' ? -1 : 1;
       return sum + dir * (Number(tx.amount) || 0);
     }, 0);
     return Math.max(0, txBal);
@@ -1191,7 +1201,274 @@ function openDetailModal(secKey, catId) {
   document.getElementById('detailAnalysisText').textContent = analysis.summary;
   document.getElementById('detailAnalysisBullets').innerHTML = analysis.bullets.map(b => `<li>${b}</li>`).join('');
 
+  renderCreditLineDetailSection(secKey, cat, catId);
+
   document.getElementById('detailModal').classList.add('open');
+}
+
+function renderCreditLineDetailSection(secKey, cat, catId) {
+  const extraEl = document.getElementById('detailExtraSection');
+  if (!extraEl) return;
+  if (secKey !== 'debt') {
+    extraEl.innerHTML = '';
+    return;
+  }
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO();
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const curMoEndIso = `${state.currentYear}-${pad2(state.currentMonth)}-${pad2(daysInMonth(state.currentYear, state.currentMonth))}`;
+
+  const clLoans = (state.debtTransactions || []).filter(tx => {
+    if ((tx.action || 'start') !== 'start' || tx.repayType !== 'credit_line') return false;
+    if (cat && tx.category !== cat.name) return false;
+    if (!isUserSelected(tx.debtor || primaryUser)) return false;
+    return true;
+  });
+
+  if (!clLoans.length) {
+    extraEl.innerHTML = '';
+    return;
+  }
+
+  const cardsHtml = clLoans.map(loan => {
+    const sim = typeof simulateCreditLine === 'function'
+      ? simulateCreditLine(loan, state.debtTransactions || [], cutoffIso)
+      : { balance: Number(loan.amount) || 0, rate: Number(loan.rate) || 0, creditLimit: Number(loan.creditLimit) || 0, dailyInterest: 0, interestByYM: {}, cumulativeInterest: 0, interestDay: 25, interestMode: 'capitalize', eventsLog: [] };
+    const simMo = typeof simulateCreditLine === 'function'
+      ? simulateCreditLine(loan, state.debtTransactions || [], curMoEndIso)
+      : sim;
+    const lim = sim.creditLimit;
+    const used = sim.balance;
+    const remLim = lim > 0 ? Math.max(0, lim - used) : 0;
+    const pct = lim > 0 ? Math.min(100, (used / lim) * 100) : 0;
+    const pctReal = lim > 0 ? (used / lim) * 100 : 0;
+    const barCol = pctReal >= 90 ? 'var(--col-expense)' : (pctReal >= 70 ? '#d97706' : 'var(--col-teal)');
+    const modeLabel = sim.interestMode === 'separate' ? `별도납부 (매월 ${sim.interestDay}일)` : `원금가산 (매월 ${sim.interestDay}일)`;
+    const curMoInt = simMo.interestByYM[curKey] || 0;
+    const recentEvs = (sim.eventsLog || []).slice().reverse().slice(0, 12);
+
+    const evKindBadge = {
+      start: ['시작', 'var(--col-debt)'],
+      draw: ['인출', 'var(--col-expense)'],
+      repay: ['상환', 'var(--col-income)'],
+      snapshot: ['기준점', 'var(--col-teal)'],
+      rate_change: ['금리', 'var(--col-purple)'],
+      interest_cap: ['이자', '#d97706']
+    };
+
+    const evsHtml = recentEvs.length
+      ? recentEvs.map(ev => {
+          const [bTxt, bCol] = evKindBadge[ev.kind] || ['변동', 'var(--col-slate)'];
+          const dStr = ev.kind === 'rate_change'
+            ? `연 ${Number(ev.rate || 0).toFixed(2)}%`
+            : (ev.kind === 'snapshot'
+                ? `→ ${fmtNum(ev.balanceAfter)}원`
+                : `${ev.delta >= 0 ? '+' : '-'}${fmtNum(Math.abs(ev.delta))}원`);
+          const dCol = ev.kind === 'repay' ? 'var(--col-income)' : (ev.kind === 'rate_change' || ev.kind === 'snapshot' ? 'var(--col-teal)' : 'var(--col-expense)');
+          return `
+            <div class="cash-flow-row">
+              <span><span class="tx-badge" style="background:${bCol}; margin-right:5px; font-size:9.5px; padding:1px 5px;">${bTxt}</span><strong style="color:var(--text-muted); margin-right:5px;">${ev.date}</strong>${ev.label}</span>
+              <span style="white-space:nowrap;"><strong style="color:${dCol};">${dStr}</strong> <span style="color:var(--text-muted); font-size:10px;">(잔액 ${fmtCompact(ev.balanceAfter)})</span></span>
+            </div>
+          `;
+        }).join('')
+      : `<div style="color:var(--text-muted); text-align:center; padding:6px 0;">변동 내역이 없습니다.</div>`;
+
+    return `
+      <div class="cl-card" data-cl-card-id="${loan.id}">
+        <div class="cl-card-top">
+          <div class="cl-card-title">
+            <span>💳 ${loan.bank || ''} ${loan.account || '한도대출'}</span>
+            <span class="cat-mgr-count" style="color:var(--col-debt); border-color:var(--col-debt);">연 ${sim.rate.toFixed(2)}%</span>
+            <span class="cat-mgr-count">${modeLabel}</span>
+          </div>
+          <div class="cl-card-bal">${fmtNum(used)}원</div>
+        </div>
+        ${lim > 0 ? `
+          <div class="cl-gauge-wrap">
+            <div class="cl-gauge-top">
+              <span>한도 사용률 <strong style="color:${barCol};">${pctReal.toFixed(1)}%</strong> (${fmtNum(used)} / ${fmtNum(lim)}원)</span>
+              <span>잔여한도 <strong style="color:var(--col-income);">${fmtNum(remLim)}원</strong></span>
+            </div>
+            <div class="cl-gauge-track">
+              <div class="cl-gauge-fill" style="width:${pct.toFixed(1)}%; background:${barCol};"></div>
+            </div>
+          </div>
+        ` : ''}
+        <div class="cl-metrics-row">
+          <div class="cl-metric-box">
+            <div class="cl-metric-lbl">일 평균 이자 (연 ${sim.rate.toFixed(2)}% 일할)</div>
+            <div class="cl-metric-val" style="color:var(--col-debt);">일 약 ${fmtNum(sim.dailyInterest)}원</div>
+          </div>
+          <div class="cl-metric-box">
+            <div class="cl-metric-lbl">${state.currentMonth}월 예상 이자 (일할 적수)</div>
+            <div class="cl-metric-val" style="color:var(--col-expense);">${fmtNum(curMoInt)}원</div>
+          </div>
+          <div class="cl-metric-box">
+            <div class="cl-metric-lbl">누적 발생 이자${sim.lastSnapshotDate ? ` · 기준 ${sim.lastSnapshotDate.slice(2).replace(/-/g, '.')}` : ''}</div>
+            <div class="cl-metric-val">${fmtNum(sim.cumulativeInterest)}원</div>
+          </div>
+        </div>
+        <div class="cl-actions-row">
+          <div class="cl-quick-btns">
+            <button type="button" class="btn-mini" style="color:var(--col-expense); border-color:var(--col-expense);" data-cl-quick="draw" data-cl-id="${loan.id}">+ 인출</button>
+            <button type="button" class="btn-mini" style="color:var(--col-income); border-color:var(--col-income);" data-cl-quick="repay" data-cl-id="${loan.id}">− 상환</button>
+            <button type="button" class="btn-mini accent" data-cl-quick="snapshot" data-cl-id="${loan.id}">잔고 갱신</button>
+            <button type="button" class="btn-mini" style="color:var(--col-purple); border-color:var(--col-purple);" data-cl-quick="rate_change" data-cl-id="${loan.id}">금리·한도</button>
+          </div>
+          <button type="button" class="btn-mini" data-cl-toggle-evs="${loan.id}">변동내역 ${recentEvs.length}건 ▾</button>
+        </div>
+        <div class="cl-inline-slot" data-cl-slot="${loan.id}"></div>
+        <div class="cl-events-box" data-cl-evs="${loan.id}" style="display:none;">
+          <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">최근 한도대출 변동·이자 내역 (최대 12건)</div>
+          ${evsHtml}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  extraEl.innerHTML = `
+    <div class="cl-dash-section">
+      <div class="cl-dash-head">
+        <span>■ 한도대출 (단독 마이너스통장) 실시간 현황 · 일할 이자 관리</span>
+        <span style="font-size:11px; color:var(--text-muted); font-weight:600;">기준일 ${cutoffIso}</span>
+      </div>
+      ${cardsHtml}
+    </div>
+  `;
+
+  extraEl.querySelectorAll('[data-cl-toggle-evs]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.clToggleEvs;
+      const box = extraEl.querySelector(`[data-cl-evs="${id}"]`);
+      if (box) box.style.display = box.style.display === 'none' ? '' : 'none';
+    });
+  });
+
+  extraEl.querySelectorAll('[data-cl-quick]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.clQuick;
+      const id = btn.dataset.clId;
+      const loan = clLoans.find(l => l.id === id);
+      const slot = extraEl.querySelector(`[data-cl-slot="${id}"]`);
+      if (!loan || !slot) return;
+
+      const sim = typeof simulateCreditLine === 'function'
+        ? simulateCreditLine(loan, state.debtTransactions || [], cutoffIso)
+        : { balance: Number(loan.amount) || 0, rate: Number(loan.rate) || 0, creditLimit: Number(loan.creditLimit) || 0 };
+
+      const modeTitleMap = {
+        draw: '+ 한도대출 추가인출',
+        repay: '− 한도대출 수시상환',
+        snapshot: '🏦 잔고 기준점 갱신 (현재 실제 마이너스 잔액)',
+        rate_change: '📈 금리 · 약정한도 변경'
+      };
+      const isRateOnly = mode === 'rate_change';
+      const isSnap = mode === 'snapshot';
+
+      slot.innerHTML = `
+        <div class="cl-inline-drawer">
+          <div class="card-bill-pay-drawer-head" style="margin-bottom:7px;">
+            <span>${modeTitleMap[mode] || mode}</span>
+            <button type="button" class="btn-mini" data-cl-close-drawer>닫기 ✕</button>
+          </div>
+          <div class="tax-extra-editor-grid ${isRateOnly ? '' : 'cols-4'}">
+            <div class="tax-extra-field">
+              <label>적용일</label>
+              <input type="date" id="clQuickDate" value="${getTodayISO()}" style="text-align:left;" />
+            </div>
+            ${!isRateOnly ? `
+              <div class="tax-extra-field">
+                <label>${isSnap ? '현재 실제 사용잔액 (원)' : (mode === 'draw' ? '인출 금액 (원)' : '상환 금액 (원)')}</label>
+                <input type="text" inputmode="numeric" id="clQuickAmt" value="${isSnap ? fmtNum(sim.balance) : ''}" placeholder="0" />
+              </div>
+            ` : `
+              <div class="tax-extra-field">
+                <label>변경 연이율 (%)</label>
+                <input type="text" inputmode="decimal" id="clQuickRate" value="${sim.rate.toFixed(2)}" placeholder="예: 4.5" />
+              </div>
+              <div class="tax-extra-field">
+                <label>변경 약정한도 (원 · 선택)</label>
+                <input type="text" inputmode="numeric" id="clQuickLimit" value="${sim.creditLimit > 0 ? fmtNum(sim.creditLimit) : ''}" placeholder="유지 시 그대로" />
+              </div>
+            `}
+            <div class="tax-extra-field" style="${!isRateOnly ? 'grid-column: span 2;' : ''}">
+              <label>메모 (선택)</label>
+              <input type="text" id="clQuickMemo" placeholder="${isSnap ? '예: 은행 앱 잔액 기준 보정' : (isRateOnly ? '예: 만기 연장 금리 조정' : '예: 생활비 인출, 급여 상환')}" style="text-align:left;" />
+            </div>
+          </div>
+          <div class="tax-extra-actions">
+            <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">저장 즉시 대시보드 부채 잔액과 일할 금융비용이 재계산됩니다.</span>
+            <button type="button" class="btn-mini accent" id="clQuickSaveBtn" style="padding:5px 12px;">저장 반영</button>
+          </div>
+        </div>
+      `;
+
+      ['clQuickAmt', 'clQuickLimit'].forEach(fid => {
+        const el = slot.querySelector(`#${fid}`);
+        if (!el) return;
+        el.addEventListener('input', () => {
+          const fmt = formatCommaInputStr(el.value, false);
+          if (el.value !== fmt) el.value = fmt;
+        });
+      });
+
+      const closeBtn = slot.querySelector('[data-cl-close-drawer]');
+      if (closeBtn) closeBtn.addEventListener('click', () => { slot.innerHTML = ''; });
+      const saveBtn = slot.querySelector('#clQuickSaveBtn');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+          const dt = (slot.querySelector('#clQuickDate') && slot.querySelector('#clQuickDate').value) || getTodayISO();
+          const memo = (slot.querySelector('#clQuickMemo') && slot.querySelector('#clQuickMemo').value.trim()) || '';
+          const newTx = {
+            id: `dtx_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            action: (mode === 'snapshot' || mode === 'rate_change') ? 'adjust' : mode,
+            adjustMode: (mode === 'snapshot' || mode === 'rate_change') ? mode : '',
+            startDate: dt,
+            endDate: '',
+            debtor: loan.debtor || primaryUser,
+            creditor: loan.creditor || loan.bank || '',
+            category: loan.category,
+            propertyName: '',
+            bank: loan.bank || '',
+            account: loan.account || '',
+            amount: 0,
+            rate: 0,
+            repayType: '',
+            creditLimit: 0,
+            targetDebtId: loan.id,
+            repayMode: mode === 'repay' ? 'early' : '',
+            memo,
+            createdAt: Date.now()
+          };
+
+          if (mode === 'draw' || mode === 'repay') {
+            const v = parseNum(slot.querySelector('#clQuickAmt') && slot.querySelector('#clQuickAmt').value);
+            if (!(v > 0)) { showToast('금액을 입력하세요.'); return; }
+            newTx.amount = v;
+          } else if (mode === 'snapshot') {
+            const rawStr = String((slot.querySelector('#clQuickAmt') && slot.querySelector('#clQuickAmt').value) || '').trim();
+            const v = rawStr === '' ? 0 : parseNum(rawStr);
+            if (v < 0 || !Number.isFinite(v)) { showToast('올바른 잔액을 입력하세요.'); return; }
+            newTx.amount = v;
+          } else if (mode === 'rate_change') {
+            const r = parseNum(slot.querySelector('#clQuickRate') && slot.querySelector('#clQuickRate').value);
+            const l = parseNum(slot.querySelector('#clQuickLimit') && slot.querySelector('#clQuickLimit').value);
+            if (!(r > 0) && !(l > 0)) { showToast('변경할 금리 또는 한도를 입력하세요.'); return; }
+            newTx.rate = r;
+            newTx.creditLimit = l;
+          }
+
+          state.debtTransactions.push(newTx);
+          recomputeAllDerivedLedgers();
+          saveState();
+          renderAll();
+          openDetailModal(secKey, catId);
+          showToast('한도대출 변동 내역이 반영되었습니다.');
+        });
+      }
+    });
+  });
 }
 
 function buildLineChartSVG(series, colorVar) {
@@ -1470,7 +1747,14 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
       ).sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
 
       if (curDebtTxs.length) {
-        bullets.push(`당월 주요 변동: ${curDebtTxs.slice(0, 3).map(t => `${t.propertyName || t.creditor || t.bank}(${t.action === 'repay' ? '상환 -' : '실행 +'}${fmtNum(t.amount)}원)`).join(', ')}`);
+        const fmtDebtAct = t => {
+          const nm = t.propertyName || t.creditor || t.bank || t.account;
+          if (t.action === 'repay') return `${nm}(상환 -${fmtNum(t.amount)}원)`;
+          if (t.action === 'draw') return `${nm}(인출 +${fmtNum(t.amount)}원)`;
+          if (t.action === 'adjust') return t.adjustMode === 'rate_change' ? `${nm}(금리 연 ${Number(t.rate || 0).toFixed(2)}%)` : `${nm}(잔고기준 ${fmtNum(t.amount)}원)`;
+          return `${nm}(실행 +${fmtNum(t.amount)}원)`;
+        };
+        bullets.push(`당월 주요 변동: ${curDebtTxs.slice(0, 3).map(fmtDebtAct).join(', ')}`);
       }
     }
   }

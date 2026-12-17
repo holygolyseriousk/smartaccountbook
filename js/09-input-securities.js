@@ -1200,12 +1200,30 @@ function renderSecRecentLogs() {
       const id = btn.dataset.delSectx;
       const targetTx = (state.secTransactions || []).find(t => t.id === id);
       const pairId = targetTx && targetTx.linkedPairId ? targetTx.linkedPairId : null;
-      state.secTransactions = state.secTransactions.filter(t => t.id !== id && (!pairId || t.id !== pairId));
-      if (editingSecTxId === id || (pairId && editingSecTxId === pairId)) resetSecEditMode();
-      recomputeAllDerivedLedgers();
-      saveState();
-      renderAll();
-      showToast('증권 거래 내역이 삭제되고 잔고가 재계산되었습니다.');
+      const executeDelete = () => {
+        state.secTransactions = state.secTransactions.filter(t => t.id !== id && (!pairId || t.id !== pairId));
+        if (editingSecTxId === id || (pairId && editingSecTxId === pairId)) resetSecEditMode();
+        recomputeAllDerivedLedgers();
+        saveState();
+        renderAll();
+        showToast('증권 거래 내역이 삭제되고 잔고가 재계산되었습니다.');
+      };
+      if (targetTx && typeof openDeleteConfirmModal === 'function') {
+        const bLbl = typeof getSecTxBadgeLabel === 'function' ? getSecTxBadgeLabel(targetTx) : (TX_LABELS[targetTx.txType] || targetTx.txType);
+        openDeleteConfirmModal({
+          tag: '증권 삭제',
+          title: '증권 거래 내역을 삭제할까요?',
+          rows: [
+            { label: '날짜', value: targetTx.date || '-' },
+            { label: '구분 / 금액', value: `${bLbl} · ${fmtNum(targetTx.amount)}원`, highlight: true },
+            { label: '금융사 · 계좌', value: `${targetTx.institution || ''} · ${targetTx.account || ''}`.trim() },
+            { label: '종목 / 적요', value: [targetTx.itemName, targetTx.memo].filter(Boolean).join(' | ') || '-' }
+          ],
+          note: pairId ? '연결된 상대 증권계좌 이체 페어 내역 1건도 함께 삭제됩니다.' : '삭제 후 계좌 예수금과 보유수량이 자동 재계산됩니다.'
+        }, executeDelete);
+      } else {
+        executeDelete();
+      }
     });
   });
 }
@@ -1582,18 +1600,34 @@ function renderLogs() {
       e.stopPropagation();
       const id = btn.dataset.delGlog;
       const log = state.logs.find(x => x.id === id);
-      if (log && log.mode === 'add') {
-        const cat = (state.categories[log.section] || []).find(c => c.id === log.catId || c.name === log.category);
-        const key = log.ymKey || ymKey(state.currentYear, state.currentMonth);
-        if (cat && cat.history && cat.history[key] !== undefined) {
-          cat.history[key] = Math.max(0, cat.history[key] - (Number(log.amount) || 0));
+      const executeDelete = () => {
+        if (log && log.mode === 'add') {
+          const cat = (state.categories[log.section] || []).find(c => c.id === log.catId || c.name === log.category);
+          const key = log.ymKey || ymKey(state.currentYear, state.currentMonth);
+          if (cat && cat.history && cat.history[key] !== undefined) {
+            cat.history[key] = Math.max(0, cat.history[key] - (Number(log.amount) || 0));
+          }
         }
+        state.logs = state.logs.filter(x => x.id !== id);
+        if (editingGenLogId === id) resetGenEditMode();
+        saveState();
+        renderAll();
+        showToast('내역이 삭제되었습니다.');
+      };
+      if (log && typeof openDeleteConfirmModal === 'function') {
+        openDeleteConfirmModal({
+          tag: '내역 삭제',
+          title: '입력 내역을 삭제할까요?',
+          rows: [
+            { label: '날짜', value: log.date || '-' },
+            { label: '금액', value: `${fmtNum(log.amount)}원`, highlight: true },
+            { label: '분류', value: `${(SECTION_META[log.section] && SECTION_META[log.section].label) || log.section} › ${log.category || ''}` },
+            { label: '적요 (메모)', value: (log.memo || '').trim() || '-' }
+          ]
+        }, executeDelete);
+      } else {
+        executeDelete();
       }
-      state.logs = state.logs.filter(x => x.id !== id);
-      if (editingGenLogId === id) resetGenEditMode();
-      saveState();
-      renderAll();
-      showToast('내역이 삭제되었습니다.');
     });
   });
 }
