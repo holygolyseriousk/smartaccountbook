@@ -231,7 +231,7 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed.assetDetails && parsed.investAccounts && Array.isArray(parsed.secTransactions)) { if (!Array.isArray(parsed.expenseTransactions)) parsed.expenseTransactions = []; if (!Array.isArray(parsed.incomeTransactions)) parsed.incomeTransactions = []; if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = []; if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = []; if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = []; if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0; if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = []; if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers(); if (!Array.isArray(parsed.payrollRecords)) parsed.payrollRecords = []; if (typeof parsed.annualSalaryOverride !== 'number') parsed.annualSalaryOverride = 0; if (!parsed.nationalPensionBase || typeof parsed.nationalPensionBase !== 'object') parsed.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' }; if (typeof parsed.currentDay !== 'number' || parsed.currentDay < 1) parsed.currentDay = new Date().getDate(); ensureTaxCategoryRules(parsed); return parsed; }
+      if (parsed.assetDetails && parsed.investAccounts && Array.isArray(parsed.secTransactions)) { if (!Array.isArray(parsed.expenseTransactions)) parsed.expenseTransactions = []; if (!Array.isArray(parsed.incomeTransactions)) parsed.incomeTransactions = []; if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = []; if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = []; if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = []; if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0; if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = []; if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers(); if (!Array.isArray(parsed.payrollRecords)) parsed.payrollRecords = []; if (typeof parsed.annualSalaryOverride !== 'number') parsed.annualSalaryOverride = 0; if (!parsed.nationalPensionBase || typeof parsed.nationalPensionBase !== 'object') parsed.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' }; if (typeof parsed.currentDay !== 'number' || parsed.currentDay < 1) parsed.currentDay = new Date().getDate(); ensureTaxCategoryRules(parsed); ensureCashAndTransferPaymentMethods(parsed); return parsed; }
     }
   } catch (e) {}
   return getDefaultState();
@@ -561,6 +561,144 @@ function syncAccountRegistryToApp(targetState = state) {
 
     targetState.paymentHierarchy = [...nextCardPayInsts, ...nonCardPayInsts];
   }
+  ensureCashAndTransferPaymentMethods(targetState);
+}
+
+function ensureCashAndTransferPaymentMethods(targetState = state) {
+  if (!targetState) return;
+  if (!Array.isArray(targetState.paymentHierarchy)) targetState.paymentHierarchy = [];
+
+  const curKey = ymKey(targetState.currentYear || new Date().getFullYear(), targetState.currentMonth || (new Date().getMonth() + 1));
+  const prevPayInsts = targetState.paymentHierarchy;
+  const isCardMethodName = (nm) => nm === '신용카드' || nm === '체크카드';
+
+  // Preserve existing history maps for non-card products
+  const prevProdMap = new Map();
+  prevPayInsts.forEach(pi => {
+    (pi.methods || []).forEach(m => {
+      (m.products || []).forEach(p => {
+        prevProdMap.set(`${pi.name}|${m.name}|${p.name}`, p);
+      });
+    });
+  });
+
+  const makeNonCardProd = (instName, methodName, prodName, idFallback) => {
+    const oldP = prevProdMap.get(`${instName}|${methodName}|${prodName}`);
+    return {
+      id: (oldP && oldP.id) || idFallback,
+      name: prodName,
+      cardType: methodName,
+      isCashOrTransfer: true,
+      benefitType: 'discount',
+      perfBasis: 'prev_perf',
+      noPerfTotalLimit: 0,
+      perfTiers: [],
+      perfExcludedCats: [],
+      history: oldP && oldP.history ? JSON.parse(JSON.stringify(oldP.history)) : { [curKey]: 0 },
+      perfHistory: oldP && oldP.perfHistory ? JSON.parse(JSON.stringify(oldP.perfHistory)) : { [curKey]: 0 },
+      benefitCategories: (oldP && Array.isArray(oldP.benefitCategories)) ? JSON.parse(JSON.stringify(oldP.benefitCategories)) : []
+    };
+  };
+
+  // 1) Keep existing card institutions in their exact user-configured order
+  const cardPayInsts = prevPayInsts.filter(pi =>
+    !!pi.isCardCompany || ((pi.methods || []).length > 0 && (pi.methods || []).every(m => isCardMethodName(m.name)))
+  );
+  const cardInstNames = new Set(cardPayInsts.map(c => c.name));
+
+  // 2) Always ensure '현금' (현금 › 현금 › 현금)
+  const existingCashInst = prevPayInsts.find(pi => pi.name === '현금' && !pi.isCardCompany);
+  const cashInst = {
+    id: (existingCashInst && existingCashInst.id) || 'pay_cash_default',
+    name: '현금',
+    isCardCompany: false,
+    isCash: true,
+    methods: [{
+      id: 'm_cash_default',
+      name: '현금',
+      isCredit: false,
+      products: [makeNonCardProd('현금', '현금', '현금', 'p_cash_default')]
+    }]
+  };
+
+  // 3) Auto-sync '계좌이체' from non-card liquid accounts (입출금통장 / CMA / 파킹통장) in accountHierarchy
+  const exclRe = /외화|예적금|정기예금|적금|청약|대출|ISA|연금|IRP|펀드|보증금|사인간/i;
+  const liqProdRe = /입출금|CMA|파킹|생활비|월급통장|보통예금|자유입출금/i;
+  const liqAccRe = /입출금|CMA|파킹|생활비|우대통장|거래통장|보통예금|월급/i;
+
+  const nonCardMap = new Map();
+  nonCardMap.set('현금', cashInst);
+
+  const addNonCardEntry = (instName, methodName, prodName, instIdFallback) => {
+    if (!instName || !methodName || !prodName || cardInstNames.has(instName)) return;
+    if (!nonCardMap.has(instName)) {
+      const oldInst = prevPayInsts.find(pi => pi.name === instName && !pi.isCardCompany);
+      nonCardMap.set(instName, {
+        id: (oldInst && oldInst.id) || instIdFallback || `pay_nc_${instName}`,
+        name: instName,
+        isCardCompany: false,
+        isCash: methodName === '현금',
+        methods: []
+      });
+    }
+    const instObj = nonCardMap.get(instName);
+    let mObj = instObj.methods.find(m => m.name === methodName);
+    if (!mObj) {
+      mObj = {
+        id: `m_${instObj.id}_${methodName}`,
+        name: methodName,
+        isCredit: false,
+        products: []
+      };
+      instObj.methods.push(mObj);
+    }
+    if (!mObj.products.some(p => p.name === prodName)) {
+      mObj.products.push(makeNonCardProd(instName, methodName, prodName, `p_${instObj.id}_${prodName}`));
+    }
+  };
+
+  let syncedTransferCount = 0;
+  (targetState.accountHierarchy || []).forEach(inst => {
+    if (inst.isCardCompany || exclRe.test(String(inst.name || ''))) return;
+    (inst.products || []).forEach(prod => {
+      const tagsStr = normalizeHashtags(prod.hashtags).join(' ');
+      const pName = String(prod.name || '');
+      if (exclRe.test(tagsStr) || exclRe.test(pName)) return;
+      const prodIsLiq = liqProdRe.test(tagsStr) || liqProdRe.test(pName);
+      (prod.accounts || []).forEach(acc => {
+        const aName = String(acc.name || '').trim();
+        if (!aName || exclRe.test(aName)) return;
+        if (prodIsLiq || liqAccRe.test(aName)) {
+          addNonCardEntry(inst.name, '계좌이체', aName, `pay_tr_${inst.id || inst.name}`);
+          syncedTransferCount++;
+        }
+      });
+    });
+  });
+
+  if (syncedTransferCount === 0) {
+    addNonCardEntry('계좌이체', '계좌이체', '입출금통장', 'pay_transfer_default');
+  }
+
+  // 4) Preserve any custom non-card payment instruments from prevPayInsts or historical expenseTransactions
+  prevPayInsts.forEach(pi => {
+    if (cardInstNames.has(pi.name) || pi.isCardCompany) return;
+    (pi.methods || []).forEach(m => {
+      if (isCardMethodName(m.name)) return;
+      (m.products || []).forEach(p => {
+        if (pi.name === '계좌이체' && m.name === '계좌이체' && p.name === '입출금통장' && syncedTransferCount > 0) return;
+        addNonCardEntry(pi.name, m.name, p.name, pi.id);
+      });
+    });
+  });
+
+  (targetState.expenseTransactions || []).forEach(tx => {
+    if (!tx || !tx.payInst || !tx.payType || !tx.payProd) return;
+    if (isCardMethodName(tx.payType)) return;
+    addNonCardEntry(tx.payInst, tx.payType, tx.payProd, `pay_tx_${tx.payInst}`);
+  });
+
+  targetState.paymentHierarchy = [...cardPayInsts, ...nonCardMap.values()];
 }
 
 function saveState() {

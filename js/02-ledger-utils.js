@@ -993,6 +993,9 @@ function recomputeCardInstallmentDebt() {
 }
 
 function recomputePaymentCardHistoryFromLedger() {
+  if (typeof ensureCashAndTransferPaymentMethods === 'function') {
+    ensureCashAndTransferPaymentMethods(state);
+  }
   const expTxs = state.expenseTransactions || [];
   if (!expTxs.length) return;
 

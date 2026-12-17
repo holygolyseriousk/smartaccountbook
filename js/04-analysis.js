@@ -1426,6 +1426,20 @@ function renderExpenseSubAnalysis() {
             ? `<span class="im-num" style="color:var(--col-asset);">${fmtNum(totalBenefit)} / ${fmtNum(cardTotalLimit)}원</span><span class="im-tag benefit">(${benefitRate.toFixed(2)}%)</span>`
             : `<span class="im-num" style="color:var(--col-asset);">${fmtNum(totalBenefit)}원</span><span class="im-tag benefit">(${benefitRate.toFixed(2)}%)</span>`);
 
+        if (!isCardInst && !(prod.benefitCategories && prod.benefitCategories.length)) {
+          return `
+            <div class="product-block">
+              <div class="product-top-row exp-ytd-grid" style="margin-bottom:0;">
+                <div class="product-name"><span class="product-dot" style="background:var(--col-teal);"></span><span>${prod.name}</span></div>
+                <div class="num-cell prev">${fmtNum(pPrev)}원</div>
+                <div class="num-cell cur">${fmtNum(pCur)}원</div>
+                <div class="num-cell next">${fmtNum(pNext)}원</div>
+                <div class="num-cell ytd ytd-landscape-col">${fmtNum(pYtd)}원</div>
+              </div>
+            </div>
+          `;
+        }
+
         return `
           <div class="product-block">
             <div class="product-top-row exp-ytd-grid" data-prod-toggle title="클릭하여 카드별 실적·혜택 접기/펼치기">
@@ -1490,7 +1504,7 @@ function renderExpenseSubAnalysis() {
     const blockHtml = `
       <div class="inst-block collapsed" data-inst-id="${inst.id}" data-inst-idx="${instIdx}" ${reorderMode ? 'draggable="true"' : ''}>
         <div class="inst-header exp-ytd-grid">
-          <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge">청구금액</span>${instOrdBtns}</div>
+          <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge" style="${isCardInst ? '' : 'background:var(--col-teal);'}">${isCardInst ? '청구금액' : '즉시결제'}</span>${instOrdBtns}</div>
           <div class="num-cell prev">${fmtNum(instPrev)}원</div>
           <div class="num-cell cur">${fmtNum(instCur)}원</div>
           <div class="num-cell next">${fmtNum(instNext)}원</div>

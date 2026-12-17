@@ -173,12 +173,23 @@ function getExpenseCat1List() {
 }
 
 function getPayMethodTypes() {
+  if (typeof ensureCashAndTransferPaymentMethods === 'function') {
+    ensureCashAndTransferPaymentMethods(state);
+  }
   const types = new Set();
   (state.paymentHierarchy || []).forEach(inst => {
     (inst.methods || []).forEach(m => types.add(m.name));
   });
-  const list = [...types];
-  return list.length ? list : ['신용카드', '체크카드', '계좌이체/간편결제'];
+  const priority = ['신용카드', '체크카드', '계좌이체', '현금'];
+  const list = [...types].sort((a, b) => {
+    const ia = priority.indexOf(a);
+    const ib = priority.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b, 'ko');
+  });
+  return list.length ? list : ['신용카드', '체크카드', '계좌이체', '현금'];
 }
 
 function getPayInstsByType(payType) {
@@ -724,15 +735,20 @@ function updateExpBenefitAndPreview() {
     : (isFixedMode ? `정액 ${fmtNum(matchedSvc.fixedAmount)}원` : `${effRate.toFixed(1)}%`);
   document.getElementById('expBenefitLabel').textContent = `${bTypeLabel} 혜택 (${metricPart}${capLabelNote}${svcShort})`;
 
+  const isCardPay = pt === '신용카드' || pt === '체크카드';
   const instMonths = Number(document.getElementById('expInstVal').value) || 1;
   const monthlyPart = instMonths > 1 ? ` · 월 ${fmtNum(Math.round(netAmt / instMonths))}원 (${instMonths}개월${expInterestFree ? ' 무이자' : ''})` : '';
-  const matchedPerfExcl = findCardPerfExclusionMatch(pt, inst, prod, c1, c2, c3, expOverseas);
-  const perfTxt = expIncludePerf
-    ? (matchedPerfExcl ? '실적포함(수동)' : '실적포함')
-    : (matchedPerfExcl ? `<span style="color:var(--col-debt); font-weight:800;">실적제외(${matchedPerfExcl})</span>` : '실적제외');
+  const matchedPerfExcl = isCardPay ? findCardPerfExclusionMatch(pt, inst, prod, c1, c2, c3, expOverseas) : null;
+  const perfTxt = !isCardPay
+    ? '즉시결제'
+    : (expIncludePerf
+        ? (matchedPerfExcl ? '실적포함(수동)' : '실적포함')
+        : (matchedPerfExcl ? `<span style="color:var(--col-debt); font-weight:800;">실적제외(${matchedPerfExcl})</span>` : '실적제외'));
 
   const previewNotes = [];
-  if (tierStatus.missed) {
+  if (!isCardPay) {
+    // 현금 · 계좌이체는 카드 실적 구간 안내 생략
+  } else if (tierStatus.missed) {
     previewNotes.push(`<span style="color:var(--col-expense); font-weight:800;">(${tierStatus.label} → 0원)</span>`);
   } else {
     if (tierStatus.isNoPerf && prodObj) previewNotes.push(`(무실적 카드)`);
