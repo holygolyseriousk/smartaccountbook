@@ -331,9 +331,9 @@ function renderAssetDetailModal() {
   document.getElementById('assetModalTitle').textContent = cat.name;
 
   const body = document.getElementById('assetModalBody');
-  const hasNpsBlock = group && group.type === 'pension';
+  const hasAlwaysVisibleUI = group && (group.type === 'pension' || group.type === 'cash');
   const hasDisposed = group && Array.isArray(group.disposedItems) && group.disposedItems.length > 0;
-  if (!group || (!hasNpsBlock && !hasDisposed && (!group.items || !group.items.length) && (!group.accountMeta || !Object.keys(group.accountMeta).length))) {
+  if (!group || (!hasAlwaysVisibleUI && !hasDisposed && (!group.items || !group.items.length) && (!group.accountMeta || !Object.keys(group.accountMeta).length))) {
     body.innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-muted);">등록된 상세 내역이 없습니다.</div>`;
     return;
   }
@@ -506,8 +506,18 @@ function renderAssetDetailModal() {
     let cashSyncHeaderHtml = '';
     if (isCashGroup && typeof getRegisteredLiquidAccounts === 'function') {
       const regAccts = getRegisteredLiquidAccounts(false);
+      const secCmaAccts = getRegisteredLiquidAccounts(true).filter(a => a.isSecurities);
       const existingKeys = new Set(allShowItems.map(it => `${it.institution || it.bank}|${it.account}`));
       const unreg = regAccts.filter(a => !existingKeys.has(`${a.bank}|${a.account}`));
+      const secCmaRefHtml = secCmaAccts.length
+        ? `<div class="cash-unreg-strip" style="border-style:solid;">
+            <span>📌 증권 CMA (<strong>증권 예수금</strong>에 연동 · 중복 합산 제외):</span>
+            ${secCmaAccts.map(a => {
+              const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
+              return `<span class="cat-mgr-count" style="color:var(--col-asset); border-color:var(--col-asset);">${a.bank} ${a.account} ${live ? fmtNum(live.balance) + '원' : '0원'}</span>`;
+            }).join('')}
+          </div>`
+        : '';
       cashSyncHeaderHtml = `
         <div class="cash-sync-banner">
           <span>🔄 양방향 통장 연동 활성 · 기준일 이후 <strong>수입(+) · 계좌이체/현금(-) · 증권이체(±) · 카드대금(-)</strong> 자동 반영</span>
@@ -520,6 +530,7 @@ function renderAssetDetailModal() {
             ${unreg.map(a => `<button type="button" class="cash-unreg-chip" data-open-cash-snap="${a.bank}|${a.account}|0|0">+ ${a.bank} ${a.account}</button>`).join('')}
           </div>
         ` : ''}
+        ${secCmaRefHtml}
       `;
     }
 
