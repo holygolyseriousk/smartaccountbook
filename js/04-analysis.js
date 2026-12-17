@@ -252,6 +252,22 @@ function renderIncomeSubAnalysis() {
       }
     }
 
+    let finTaxStripHtml = '';
+    if ((cat.id === 'inc_2' || cat.name === '금융소득') && typeof computeFinancialIncomeTaxSummary === 'function') {
+      const finTax = computeFinancialIncomeTaxSummary(y, m, ufActive ? isUserSelected : null);
+      if (finTax.totalAll > 0) {
+        const toneCol = finTax.isGrossExceeded ? 'var(--col-expense)' : (finTax.grossPct >= 75 ? '#d97706' : 'var(--col-income)');
+        finTaxStripHtml = `
+          <div class="payroll-mini-strip">
+            <span class="payroll-link-pill" style="background:${finTax.isGrossExceeded ? 'var(--col-expense)' : 'var(--col-asset)'};">금융소득종합과세 (1~${m}월)</span>
+            <span>과세대상 <strong style="color:${toneCol};">${fmtNum(finTax.taxableTotal)}원</strong> / 2,000만 (${finTax.pct.toFixed(1)}%)</span>
+            <span>세전추정 <strong style="color:${toneCol};">${fmtNum(finTax.taxableGrossEst)}원</strong> (${finTax.grossPct.toFixed(1)}%)</span>
+            <span>분리·비과세 제외 <strong>${fmtNum(finTax.exemptTotal)}원</strong>${finTax.isaTotal > 0 ? ` (ISA ${fmtCompact(finTax.isaTotal)})` : ''}</span>
+          </div>
+        `;
+      }
+    }
+
     return `
       <div class="inst-block" data-inc-cat-block="${cat.id}">
         <div class="inc-inst-header">
@@ -266,6 +282,7 @@ function renderIncomeSubAnalysis() {
         </div>
         <div class="inst-body">
           ${payrollStripHtml}
+          ${finTaxStripHtml}
           ${subRowsHtml}
         </div>
       </div>
@@ -501,6 +518,16 @@ function renderTaxProgressSubAnalysis() {
   const penTotPct = Math.min(100, (penTax.totalYtd / 9000000) * 100);
   const estPenCredit = Math.round(Math.min(penTax.totalYtd, 9000000) * creditRate);
 
+  // 3-B) Financial Income Comprehensive Taxation (금융소득종합과세 2,000만원 기준)
+  const finTax = typeof computeFinancialIncomeTaxSummary === 'function'
+    ? computeFinancialIncomeTaxSummary(y, m, ufActive ? isUserSelected : null)
+    : { limit: 20000000, taxableTotal: 0, taxableGrossEst: 0, taxableSecDiv: 0, taxableSecInt: 0, taxableBankInt: 0, exemptTotal: 0, isaTotal: 0, pensionAcctTotal: 0, taxFreeDepTotal: 0, totalAll: 0, pct: 0, grossPct: 0, remaining: 20000000, grossRemaining: 20000000, isExceeded: false, isGrossExceeded: false };
+  const finTaxBarPct = Math.min(100, finTax.grossPct);
+  const finTaxTone = finTax.isGrossExceeded ? 'var(--col-expense)' : (finTax.grossPct >= 75 ? '#d97706' : 'var(--col-income)');
+  const finTaxStatusPill = finTax.isGrossExceeded
+    ? `기준 초과 (+${fmtCompact(finTax.taxableGrossEst - finTax.limit)}원)`
+    : (finTax.grossPct >= 75 ? `주의 (${finTax.grossPct.toFixed(1)}%)` : `여유 (${finTax.grossPct.toFixed(1)}%)`);
+
   const monthCellsHtml = Array.from({ length: 12 }, (_, i) => {
     const mo = i + 1;
     const isFilled = filledMonths.has(mo);
@@ -673,6 +700,61 @@ function renderTaxProgressSubAnalysis() {
           <span>연금저축 ${fmtNum(penTax.savYtd)}원 + IRP ${fmtNum(penTax.irpYtd)}원</span>
           <span>통합 잔여한도 ${fmtNum(penTax.totalRem)}원 (추가 환급 +${fmtNum(Math.round(penTax.totalRem * creditRate))}원)</span>
         </div>
+      </div>
+    </div>
+
+    <!-- 2-B. 금융소득종합과세 진행률 (연 2,000만원 기준 · ISA/연금 분리과세 자동 제외) -->
+    <div class="tax-card">
+      <div class="tax-card-head">
+        <span>■ 금융소득종합과세 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(연 2,000만원 기준 · ISA·연금·비과세 자동 제외)</span></span>
+        <span class="cat-level-pill" style="color:${finTaxTone};">${finTaxStatusPill}</span>
+      </div>
+
+      <div class="tax-gauge-block">
+        <div class="tax-gauge-top">
+          <span>종합과세 대상 금융소득 (세전 환산 추정 / 2,000만원)</span>
+          <span style="color:${finTaxTone};">${finTax.grossPct.toFixed(1)}% (${fmtNum(finTax.taxableGrossEst)} / 20,000,000원)</span>
+        </div>
+        <div class="tax-bar-track">
+          <div class="tax-bar-fill" style="width:${finTaxBarPct.toFixed(1)}%; background:${finTaxTone};"></div>
+        </div>
+        <div class="tax-gauge-sub">
+          <span>세후 실수령 과세소득: ${fmtNum(finTax.taxableTotal)}원 (${finTax.pct.toFixed(1)}%) · 15.4% 원천징수 역산 추정</span>
+          <span>${finTax.isGrossExceeded ? `2,000만원 초과분 +${fmtNum(finTax.taxableGrossEst - finTax.limit)}원 (종소세 합산 대상)` : `기준까지 약 ${fmtNum(finTax.grossRemaining)}원 여유`}</span>
+        </div>
+      </div>
+
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
+        <table class="detail-table" style="min-width:440px;">
+          <thead>
+            <tr>
+              <th>금융소득 구분</th>
+              <th>과세 방식</th>
+              <th>세부 내역 (${y}.01~${pad2(m)})</th>
+              <th>실수령 누적</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="td-main">일반계좌 · 은행 이자/배당</td>
+              <td><span class="cat-mgr-count" style="color:var(--col-expense); border-color:var(--col-expense);">종합과세 포함</span></td>
+              <td style="text-align:left; font-size:11px; color:var(--text-muted);">증권배당 ${fmtCompact(finTax.taxableSecDiv)} · 증권이자 ${fmtCompact(finTax.taxableSecInt)} · 예적금/은행 ${fmtCompact(finTax.taxableBankInt)}</td>
+              <td class="td-main" style="color:${finTaxTone};">${fmtNum(finTax.taxableTotal)}원</td>
+            </tr>
+            <tr>
+              <td class="td-main">ISA · 연금 · 비과세 예적금</td>
+              <td><span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">분리·비과세 제외</span></td>
+              <td style="text-align:left; font-size:11px; color:var(--text-muted);">ISA ${fmtCompact(finTax.isaTotal)} · 연금/IRP ${fmtCompact(finTax.pensionAcctTotal)} · 비과세/저율예적금 ${fmtCompact(finTax.taxFreeDepTotal)}</td>
+              <td class="td-main" style="color:var(--col-income);">${fmtNum(finTax.exemptTotal)}원</td>
+            </tr>
+            <tr style="background:var(--surface-2); font-weight:800;">
+              <td class="td-main">전체 금융소득 합계</td>
+              <td><span class="cat-mgr-count">대시보드 일치</span></td>
+              <td style="text-align:left; font-size:11px; color:var(--text-muted);">과세 ${finTax.totalAll > 0 ? ((finTax.taxableTotal / finTax.totalAll) * 100).toFixed(1) : '0.0'}% · 분리/비과세 ${finTax.totalAll > 0 ? ((finTax.exemptTotal / finTax.totalAll) * 100).toFixed(1) : '0.0'}%</td>
+              <td class="td-main">${fmtNum(finTax.totalAll)}원</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
 

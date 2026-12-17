@@ -85,6 +85,12 @@ function recomputeDepositMaturityAndInterest() {
   depDisposes.forEach(tx => {
     const fi = Number(tx.finalInterest) || 0;
     if (fi > 0 && tx.date) {
+      const matchedAcq = depAcquires.find(a =>
+        (tx.targetAssetTxId && a.id === tx.targetAssetTxId) ||
+        (a.bank === tx.bank && a.account === tx.account && (a.itemName || a.category) === (tx.itemName || tx.category))
+      );
+      const tType = tx.taxType || (matchedAcq && matchedAcq.taxType) || 'normal';
+      const tRate = tType === 'exempt' ? 0 : (tType === 'low' ? 0.014 : 0.154);
       autoInterests.push({
         id: `dint_man_${tx.id}`,
         date: tx.date,
@@ -92,6 +98,8 @@ function recomputeDepositMaturityAndInterest() {
         cat1: '금융소득',
         cat2: '예적금 이자',
         amount: fi,
+        grossAmount: tRate < 1 ? Math.round(fi / (1 - tRate)) : fi,
+        taxType: tType,
         memo: `${tx.itemName || tx.category} ${tx.isEarlyCancel ? '중도해지' : '해지'} 이자`
       });
     }
@@ -130,6 +138,8 @@ function recomputeDepositMaturityAndInterest() {
         cat1: '금융소득',
         cat2: '예적금 이자',
         amount: calc.net,
+        grossAmount: calc.gross,
+        taxType: tx.taxType || 'normal',
         isAutoMaturity: true,
         memo: `${tx.itemName || tx.account || tx.category} 만기상환 세후이자`
       });
@@ -458,6 +468,129 @@ function recomputeSecuritiesDividendIncome() {
     finIncCat.reason = `증권·연금 계좌 배당·이자입금(+${fmtNum(curDiv)}원)이 금융소득에 자동 합산되었습니다.`;
   }
 }
+
+/* ================= FINANCIAL INCOME COMPREHENSIVE TAX TRACKER (v36.63: 연 2,000만원 기준) =================
+   Separates comprehensive-taxable financial income (general securities + normal bank deposits/cash)
+   from tax-exempt / separately-taxed accounts (ISA, Pension Savings, IRP, tax-free/low-tax deposits).
+*/
+function classifySecAccountTaxBucket(accInfo, tx = null) {
+  const textPool = [
+    accInfo && accInfo.productName,
+    accInfo && accInfo.account,
+    accInfo && Array.isArray(accInfo.hashtags) ? accInfo.hashtags.join(' ') : '',
+    tx && tx.productName,
+    tx && tx.account
+  ].filter(Boolean).join(' ');
+  if (/ISA/i.test(textPool)) return 'isa';
+  if ((accInfo && (accInfo.isPension || accInfo.groupCatId === 'ast_pen')) ||
+      (tx && tx.groupCatId === 'ast_pen') ||
+      /(연금|IRP|퇴직연금)/i.test(textPool)) {
+    return 'pension';
+  }
+  return 'taxable';
+}
+
+function computeFinancialIncomeTaxSummary(targetYear, targetMonth, filterUserFn = null) {
+  const y = Number(targetYear) || state.currentYear;
+  const m = Number(targetMonth) || state.currentMonth;
+  const yearPrefix = `${y}-`;
+  const cutoffYM = ymKey(y, m);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const inWindow = (dt) => {
+    const ym = String(dt || '').slice(0, 7);
+    return ym.startsWith(yearPrefix) && ym <= cutoffYM;
+  };
+
+  let taxableSecDiv = 0;
+  let taxableSecInt = 0;
+  let taxableBankInt = 0;
+  let taxableGrossEst = 0;
+
+  let isaTotal = 0;
+  let pensionAcctTotal = 0;
+  let taxFreeDepTotal = 0;
+
+  // 1) Securities dividend / interest transactions
+  (state.secTransactions || []).forEach(tx => {
+    if (tx.txType !== 'dividend' || !inWindow(tx.date) || !passUser(tx.user)) return;
+    const amt = Number(tx.amount) || 0;
+    if (amt <= 0) return;
+    const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+    const bucket = classifySecAccountTaxBucket(accInfo, tx);
+    if (bucket === 'isa') {
+      isaTotal += amt;
+    } else if (bucket === 'pension') {
+      pensionAcctTotal += amt;
+    } else {
+      const isPureDiv = typeof isPureStockDividendTx === 'function' ? isPureStockDividendTx(tx) : true;
+      if (isPureDiv) taxableSecDiv += amt;
+      else taxableSecInt += amt;
+      // 세후 실수령 기준 -> 15.4% 원천징수 역산 세전 추정
+      taxableGrossEst += Math.round(amt / 0.846);
+    }
+  });
+
+  // 2) Auto deposit maturity / early-cancel interest
+  (state.autoDepositInterestTxs || []).forEach(tx => {
+    if (!inWindow(tx.date) || !passUser(tx.user)) return;
+    const amt = Number(tx.amount) || 0;
+    if (amt <= 0) return;
+    const tType = tx.taxType || 'normal';
+    if (tType === 'exempt' || tType === 'low') {
+      taxFreeDepTotal += amt;
+    } else {
+      taxableBankInt += amt;
+      taxableGrossEst += Number(tx.grossAmount) > 0 ? Number(tx.grossAmount) : Math.round(amt / 0.846);
+    }
+  });
+
+  // 3) Manual incomeTransactions under 금융소득
+  (state.incomeTransactions || []).forEach(tx => {
+    if (tx.cat1 !== '금융소득' || !inWindow(tx.date) || !passUser(tx.user)) return;
+    const amt = Number(tx.amount) || 0;
+    if (amt <= 0) return;
+    const textPool = `${tx.account || ''} ${tx.bank || ''} ${tx.cat2 || ''} ${tx.memo || ''}`;
+    if (/ISA/i.test(textPool)) {
+      isaTotal += amt;
+    } else if (/(연금|IRP|퇴직연금)/i.test(textPool)) {
+      pensionAcctTotal += amt;
+    } else if (/(비과세|분리과세|저율|세금우대)/.test(textPool)) {
+      taxFreeDepTotal += amt;
+    } else {
+      taxableBankInt += amt;
+      taxableGrossEst += Math.round(amt / 0.846);
+    }
+  });
+
+  const taxableTotal = Math.round(taxableSecDiv + taxableSecInt + taxableBankInt);
+  const exemptTotal = Math.round(isaTotal + pensionAcctTotal + taxFreeDepTotal);
+  const totalAll = taxableTotal + exemptTotal;
+  const limit = 20000000;
+  const pct = limit > 0 ? (taxableTotal / limit) * 100 : 0;
+  const grossPct = limit > 0 ? (taxableGrossEst / limit) * 100 : 0;
+
+  return {
+    limit,
+    taxableTotal,
+    taxableGrossEst: Math.round(taxableGrossEst),
+    taxableSecDiv: Math.round(taxableSecDiv),
+    taxableSecInt: Math.round(taxableSecInt),
+    taxableBankInt: Math.round(taxableBankInt),
+    exemptTotal,
+    isaTotal: Math.round(isaTotal),
+    pensionAcctTotal: Math.round(pensionAcctTotal),
+    taxFreeDepTotal: Math.round(taxFreeDepTotal),
+    totalAll,
+    pct,
+    grossPct,
+    remaining: Math.max(0, limit - taxableTotal),
+    grossRemaining: Math.max(0, limit - Math.round(taxableGrossEst)),
+    isExceeded: taxableTotal > limit,
+    isGrossExceeded: Math.round(taxableGrossEst) > limit
+  };
+}
+
 
 /* ================= CARD INSTALLMENT DEBT AUTO-ENGINE (v18) =================
    Computes remaining unpaid installment principal for each month from expenseTransactions
