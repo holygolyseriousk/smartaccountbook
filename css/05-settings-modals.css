@@ -2128,3 +2128,21 @@
   color: #f87171 !important;
   font-weight: 900 !important;
 }
+
+
+/* ================= v36.64: 연금수령 배지 스타일 ================= */
+.tx-badge.pension_payout {
+  background: color-mix(in srgb, var(--col-purple) 15%, var(--surface));
+  color: var(--col-purple);
+  border: 1px solid color-mix(in srgb, var(--col-purple) 42%, transparent);
+}
+.tx-badge.pension_exempt {
+  background: color-mix(in srgb, var(--col-income) 15%, var(--surface));
+  color: var(--col-income);
+  border: 1px solid color-mix(in srgb, var(--col-income) 42%, transparent);
+}
+.tx-badge.pension_severance {
+  background: color-mix(in srgb, var(--col-teal) 15%, var(--surface));
+  color: var(--col-teal);
+  border: 1px solid color-mix(in srgb, var(--col-teal) 42%, transparent);
+}

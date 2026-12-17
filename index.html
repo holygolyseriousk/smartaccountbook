@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.63" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.63" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.63" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.63" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.63" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.63" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.64" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.64" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.64" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.64" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.64" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.64" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.63</span>
+      <span class="version-text">v36.64</span>
     </div>
   </header>
 
@@ -698,6 +698,18 @@
               </div>
             </div>
 
+            <!-- 연금계좌 출금 전용: 연금수령 연동 및 과세 재원 구분 (v36.64) -->
+            <div class="field sec-pension-withdraw-only" style="grid-column: 1 / -1; display:none;">
+              <label>연금수령 구분 <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(연금수령 선택 시 대시보드 '연금소득' 자동 반영)</span></label>
+              <div class="tx-type-seg sec-div-kind-seg" id="secPensionPayoutSeg">
+                <button type="button" class="tx-seg-btn active" data-pen-src="general" data-tx="withdraw">일반출금</button>
+                <button type="button" class="tx-seg-btn" data-pen-src="taxable_private" data-tx="dividend">사적과세(1,500만)</button>
+                <button type="button" class="tx-seg-btn" data-pen-src="non_taxable" data-tx="deposit">비과세원금</button>
+                <button type="button" class="tx-seg-btn" data-pen-src="severance" data-tx="buy">퇴직금원금</button>
+              </div>
+              <input type="hidden" id="secPensionPayoutSource" value="general" />
+            </div>
+
             <!-- 입금/출금 전용: 출처/대상 계좌 선택 -->
             <div class="field sec-transfer-only" style="grid-column: 1 / -1; display:none;">
               <label id="secCounterAcctLabel">출처 계좌 (보내는 계좌 · 금융사 › 계좌)</label>
@@ -757,6 +769,7 @@
               <option value="sell">매도</option>
               <option value="deposit">입금</option>
               <option value="withdraw">출금</option>
+              <option value="pension_payout">└ 연금수령</option>
               <option value="dividend">배당/이자 전체</option>
               <option value="div_stock">└ 주식배당</option>
               <option value="div_bond">└ 채권이자</option>
@@ -2109,17 +2122,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.63"></script>
-  <script src="js/02-ledger-utils.js?v=36.63"></script>
-  <script src="js/03-dashboard.js?v=36.63"></script>
-  <script src="js/04-analysis.js?v=36.63"></script>
-  <script src="js/05-invest.js?v=36.63"></script>
-  <script src="js/06-input-expense.js?v=36.63"></script>
-  <script src="js/07-input-income-payroll.js?v=36.63"></script>
-  <script src="js/08-input-asset-debt.js?v=36.63"></script>
-  <script src="js/09-input-securities.js?v=36.63"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.63"></script>
-  <script src="js/11-settings-user-data.js?v=36.63"></script>
-  <script src="js/12-app-init.js?v=36.63"></script>
+  <script src="js/01-state.js?v=36.64"></script>
+  <script src="js/02-ledger-utils.js?v=36.64"></script>
+  <script src="js/03-dashboard.js?v=36.64"></script>
+  <script src="js/04-analysis.js?v=36.64"></script>
+  <script src="js/05-invest.js?v=36.64"></script>
+  <script src="js/06-input-expense.js?v=36.64"></script>
+  <script src="js/07-input-income-payroll.js?v=36.64"></script>
+  <script src="js/08-input-asset-debt.js?v=36.64"></script>
+  <script src="js/09-input-securities.js?v=36.64"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.64"></script>
+  <script src="js/11-settings-user-data.js?v=36.64"></script>
+  <script src="js/12-app-init.js?v=36.64"></script>
 </body>
 </html>

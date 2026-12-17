@@ -221,6 +221,39 @@ function setSecDivIncomeKindUI(kind, skipRefresh = false) {
   }
 }
 
+
+function getSelectedSecPensionPayoutSource() {
+  const el = document.getElementById('secPensionPayoutSource');
+  const v = el ? String(el.value || '').trim() : 'general';
+  return (typeof PENSION_PAYOUT_SOURCE_META !== 'undefined' && PENSION_PAYOUT_SOURCE_META[v]) ? v : 'general';
+}
+
+function setSecPensionPayoutUI(src, skipRefresh = false) {
+  const safeSrc = (typeof PENSION_PAYOUT_SOURCE_META !== 'undefined' && PENSION_PAYOUT_SOURCE_META[src]) ? src : 'general';
+  const hidden = document.getElementById('secPensionPayoutSource');
+  if (hidden) hidden.value = safeSrc;
+  document.querySelectorAll('#secPensionPayoutSeg [data-pen-src]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.penSrc === safeSrc);
+  });
+  if (!skipRefresh) {
+    updateForeignAccountUI();
+    updateSecPreview();
+  }
+}
+
+function updatePensionWithdrawVisibility(resetIfHidden = false) {
+  const txType = document.getElementById('secTxType') && document.getElementById('secTxType').value;
+  const accInfo = getSelectedInvestAccount();
+  const isPenWithdraw = txType === 'withdraw' && typeof isPensionInvestAccount === 'function' && isPensionInvestAccount(accInfo);
+  document.querySelectorAll('.sec-pension-withdraw-only').forEach(el => {
+    el.style.display = isPenWithdraw ? '' : 'none';
+  });
+  if (!isPenWithdraw && resetIfHidden) {
+    setSecPensionPayoutUI('general', true);
+  }
+  return isPenWithdraw;
+}
+
 function updateForeignAccountUI() {
   const isForeign = isEffectiveForeignMode();
   const txType = document.getElementById('secTxType').value;
@@ -247,7 +280,13 @@ function updateForeignAccountUI() {
       cashLabel.textContent = isForeign ? '총 배당금 (세후 실수령 · USD)' : '총 배당금 (수량×단가 · 원)';
       if (memoInp) memoInp.placeholder = '예: 분기 배당금, ETF 분배금 등';
     }
+  } else if (txType === 'withdraw' && updatePensionWithdrawVisibility(false) && getSelectedSecPensionPayoutSource() !== 'general') {
+    const pSrc = getSelectedSecPensionPayoutSource();
+    const pMeta = (typeof PENSION_PAYOUT_SOURCE_META !== 'undefined' && PENSION_PAYOUT_SOURCE_META[pSrc]) || { label: '연금수령' };
+    cashLabel.textContent = `${pMeta.label} 수령액 (${unitTxt})`;
+    if (memoInp) memoInp.placeholder = `예: ${pMeta.label} 월정기 연금수령 등`;
   } else {
+    updatePensionWithdrawVisibility(false);
     cashLabel.textContent = isForeign ? '거래금액 (USD)' : '거래금액 (원)';
     if (memoInp) memoInp.placeholder = '예: 연말정산 추가납입, 계좌이체 등';
   }
@@ -298,6 +337,7 @@ function setSecTxTypeUI(txType) {
   if (isDividend) {
     setSecDivIncomeKindUI(getSelectedSecDivIncomeKind(), true);
   }
+  updatePensionWithdrawVisibility(txType !== 'withdraw');
   updateForeignAccountUI();
   syncSecStockDropdown();
   if (isDividend && getSelectedSecDivIncomeKind() === 'dividend') {
@@ -691,6 +731,16 @@ function updateSecPreview() {
         <span>${kindTitle}: <strong style="color:var(--col-purple);">${fmtNum(krwAmt)}원</strong>${calcStr}${fxNote}${fxWarn}${exclNote}</span>
         <span>예수금: ${fmtNum(curCash)}원 → <strong style="color:var(--col-asset);">${fmtNum(nextCash)}원</strong></span>
       `;
+    } else if (txType === 'withdraw' && typeof isPensionInvestAccount === 'function' && isPensionInvestAccount(accInfo) && getSelectedSecPensionPayoutSource() !== 'general') {
+      const pSrc = getSelectedSecPensionPayoutSource();
+      const pMeta = (typeof PENSION_PAYOUT_SOURCE_META !== 'undefined' && PENSION_PAYOUT_SOURCE_META[pSrc]) || { label: '연금수령', inPrivateLimit: false };
+      const limitTag = pMeta.inPrivateLimit
+        ? '연 1,500만 분리과세 한도 포함'
+        : (pSrc === 'severance' ? '퇴직소득세 감면 분리과세 · 한도 제외' : '비과세 원금 · 한도 제외');
+      box.innerHTML = `
+        <span><strong style="color:var(--col-purple);">연금수령 (${pMeta.label})</strong>: <strong>+${fmtNum(krwAmt)}원</strong> → 대시보드 '연금소득' 자동 반영 <span style="font-size:10.5px; color:var(--text-muted);">(${limitTag})</span></span>
+        <span>계좌 예수금: ${fmtNum(curCash)}원 → <strong style="color:var(--col-asset);">${fmtNum(nextCash)}원</strong>${counterNote}</span>
+      `;
     } else if (acctMeta && acctMeta.isPension) {
       const limit = acctMeta.taxLimit || 0;
       const curYtd = acctMeta.ytdDeposit || 0;
@@ -814,6 +864,7 @@ function resetSecEditMode() {
   if (document.getElementById('secDivQtyInput')) document.getElementById('secDivQtyInput').value = '';
   if (document.getElementById('secDivUnitInput')) document.getElementById('secDivUnitInput').value = '';
   setSecDivIncomeKindUI('dividend', true);
+  setSecPensionPayoutUI('general', true);
   setSecDateValue(getTodayISO());
   setSecDivRecordDateValue(getTodayISO());
   refreshSecCounterAccountDropdowns('', '');
@@ -877,6 +928,11 @@ function startEditSecTx(txId) {
       setCommaVal('secDivUnitInput', tx.divUnit || '', true);
     } else if (tx.txType === 'deposit' || tx.txType === 'withdraw') {
       refreshSecCounterAccountDropdowns(tx.counterBank || '', tx.counterAccount || '');
+      if (tx.txType === 'withdraw') {
+        const pSrc = typeof getPensionPayoutSource === 'function' ? getPensionPayoutSource(tx) : (tx.isPensionPayout ? (tx.pensionSource || 'taxable_private') : 'general');
+        setSecPensionPayoutUI(pSrc, true);
+        updateForeignAccountUI();
+      }
     }
     setCommaVal('secCashAmountInput', tx.isForeign ? (tx.rawAmount || '') : (tx.amount || ''), !!tx.isForeign);
     document.getElementById('secCashMemoInput').value = tx.memo || '';
@@ -966,6 +1022,8 @@ function renderSecRecentLogs() {
         if (tx.txType !== 'dividend' || (typeof getSecIncomeKind === 'function' && getSecIncomeKind(tx) !== 'rp_interest')) return false;
       } else if (fType === 'div_deposit') {
         if (tx.txType !== 'dividend' || (typeof getSecIncomeKind === 'function' && getSecIncomeKind(tx) !== 'deposit_interest')) return false;
+      } else if (fType === 'pension_payout') {
+        if (!(typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx))) return false;
       } else if (tx.txType !== fType) {
         return false;
       }
@@ -1000,11 +1058,15 @@ function renderSecRecentLogs() {
     const kMeta = tx.txType === 'dividend' && typeof getSecIncomeKindMeta === 'function' ? getSecIncomeKindMeta(tx) : null;
     const badgeCls = typeof getSecTxBadgeClass === 'function' ? getSecTxBadgeClass(tx) : tx.txType;
     const badgeLbl = typeof getSecTxBadgeLabel === 'function' ? getSecTxBadgeLabel(tx) : TX_LABELS[tx.txType];
+    const isPenPay = typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx);
+    const pMeta = isPenPay && typeof getPensionPayoutSourceMeta === 'function' ? getPensionPayoutSourceMeta(tx) : null;
     const titleStr = isTrade
       ? `${tx.itemName}${tx.ticker ? ` (${tx.ticker})` : ''}`
       : (tx.txType === 'dividend'
           ? (tx.itemName ? `${tx.itemName} ${kMeta ? kMeta.badge : '배당'}` : `${tx.account} ${kMeta ? kMeta.label : '배당/이자'}`)
-          : `${tx.account} ${TX_LABELS[tx.txType]}`);
+          : (isPenPay
+              ? `${tx.account} 연금수령 (${pMeta ? pMeta.label : '사적연금'})`
+              : `${tx.account} ${TX_LABELS[tx.txType]}`));
     const fxTag = tx.isForeign ? ` [환율 ${fmtNum(tx.fxRate)}원]` : '';
     const feeSum = (Number(tx.fee) || 0) + (Number(tx.tax) || 0);
     const feeNote = isTrade && feeSum > 0
@@ -1032,6 +1094,7 @@ function renderSecRecentLogs() {
     }
     const isFundTx = !!tx.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(tx.ticker));
     const pairPill = (tx.linkedPairId ? '<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">이체페어</span>' : '')
+      + (isPenPay ? '<span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">연금소득</span>' : '')
       + (isFundTx ? '<span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">펀드</span>' : '');
     const tradeUnitStr = isFundTx
       ? `${fmtNum(tx.fundUnits || Math.round((Number(tx.qty) || 0) * 1000))}좌 × 기준가 ${Number(tx.rawPrice || tx.price || 0).toLocaleString('ko-KR', { maximumFractionDigits: 2 })}원`
@@ -1113,6 +1176,13 @@ function renderSecRecentLogs() {
           setSecDivRecordDateValue(tx.recordDate || tx.date || getTodayISO());
           setCommaVal('secDivQtyInput', tx.divQty || '', true);
           setCommaVal('secDivUnitInput', tx.divUnit || '', true);
+        } else if (tx.txType === 'deposit' || tx.txType === 'withdraw') {
+          refreshSecCounterAccountDropdowns(tx.counterBank || '', tx.counterAccount || '');
+          if (tx.txType === 'withdraw') {
+            const pSrc = typeof getPensionPayoutSource === 'function' ? getPensionPayoutSource(tx) : (tx.isPensionPayout ? (tx.pensionSource || 'taxable_private') : 'general');
+            setSecPensionPayoutUI(pSrc, true);
+            updateForeignAccountUI();
+          }
         }
         setCommaVal('secCashAmountInput', tx.isForeign ? (tx.rawAmount || '') : (tx.amount || ''), !!tx.isForeign);
         document.getElementById('secCashMemoInput').value = tx.memo || '';
@@ -1147,11 +1217,13 @@ document.querySelectorAll('#secTxTypeSeg .tx-seg-btn').forEach(btn => {
 document.getElementById('secInstSelect').addEventListener('change', () => syncSecProductDropdown());
 document.getElementById('secProdSelect').addEventListener('change', () => syncSecAccountDropdown());
 document.getElementById('secAcctSelect').addEventListener('change', () => {
+  updatePensionWithdrawVisibility(true);
   updateForeignAccountUI();
   syncSecStockDropdown();
   if (document.getElementById('secTxType').value === 'dividend') {
     syncSecDividendQtyFromRecordDate(false);
   }
+  updateSecPreview();
 });
 document.getElementById('secStockSelect').addEventListener('change', () => {
   syncSecStockSelectionUI(true);
@@ -1165,6 +1237,9 @@ const secFxLookupBtnEl = document.getElementById('secFxLookupBtn');
 if (secFxLookupBtnEl) secFxLookupBtnEl.addEventListener('click', lookupSecFxRate);
 document.querySelectorAll('#secDivKindSeg [data-div-kind]').forEach(btn => {
   btn.addEventListener('click', () => setSecDivIncomeKindUI(btn.dataset.divKind));
+});
+document.querySelectorAll('#secPensionPayoutSeg [data-pen-src]').forEach(btn => {
+  btn.addEventListener('click', () => setSecPensionPayoutUI(btn.dataset.penSrc));
 });
 const secDivQtyEl = document.getElementById('secDivQtyInput');
 if (secDivQtyEl) secDivQtyEl.addEventListener('input', recalcDividendTotalFromQtyUnit);
@@ -1342,6 +1417,14 @@ document.getElementById('secEntryForm').addEventListener('submit', e => {
     } else if (txType === 'deposit' || txType === 'withdraw') {
       txObj.counterBank = (document.getElementById('secCounterBankSelect') && document.getElementById('secCounterBankSelect').value) || '';
       txObj.counterAccount = (document.getElementById('secCounterAcctSelect') && document.getElementById('secCounterAcctSelect').value) || '';
+      if (txType === 'withdraw' && typeof isPensionInvestAccount === 'function' && isPensionInvestAccount(accInfo)) {
+        const pSrc = getSelectedSecPensionPayoutSource();
+        if (pSrc && pSrc !== 'general') {
+          txObj.isPensionPayout = true;
+          txObj.pensionSource = pSrc;
+          txObj.pensionCat2 = typeof resolvePensionPayoutCat2 === 'function' ? resolvePensionPayoutCat2(txObj) : '연금저축';
+        }
+      }
     }
     txObj.rawAmount = rawAmt;
     txObj.amount = Math.round(rawAmt * fxRate);

@@ -143,12 +143,26 @@ function renderIncomeSubAnalysis() {
     isDepInt: true
   }));
 
+  const secPenPayoutIncTxs = (state.secTransactions || [])
+    .filter(tx => (typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx)) && (Number(tx.amount) || 0) > 0 && tx.date)
+    .map(tx => ({
+      id: `spen_${tx.id}`,
+      date: tx.date,
+      user: tx.user || primaryUser,
+      cat1: '연금소득',
+      cat2: typeof resolvePensionPayoutCat2 === 'function' ? resolvePensionPayoutCat2(tx) : '연금저축',
+      amount: Number(tx.amount) || 0,
+      isVirtual: false,
+      isSecPensionPayout: true
+    }));
+
   const allIncTxs = [
     ...(state.incomeTransactions || []).map(t => ({ ...t, isVirtual: false })),
     ...(state.virtualIncomeTransactions || []).map(t => ({ ...t, isVirtual: true })),
     ...secDivIncTxs,
     ...depIntIncTxs,
-    ...secCapGainIncTxs
+    ...secCapGainIncTxs,
+    ...secPenPayoutIncTxs
   ].filter(t => isUserSelected(t.user || primaryUser));
 
   const totalIncCur = getFilteredSectionTotal('income', y, m);
@@ -268,6 +282,22 @@ function renderIncomeSubAnalysis() {
       }
     }
 
+    let penTaxStripHtml = '';
+    if ((cat.id === 'inc_5' || cat.name === '연금소득') && typeof computePensionIncomeTaxSummary === 'function') {
+      const penIncTax = computePensionIncomeTaxSummary(y, m, ufActive ? isUserSelected : null);
+      if (penIncTax.totalAll > 0) {
+        const pTone = penIncTax.isExceeded ? 'var(--col-expense)' : (penIncTax.pct >= 75 ? '#d97706' : 'var(--col-income)');
+        penTaxStripHtml = `
+          <div class="payroll-mini-strip">
+            <span class="payroll-link-pill" style="background:${penIncTax.isExceeded ? 'var(--col-expense)' : 'var(--col-purple)'};">사적연금 분리과세 (1~${m}월)</span>
+            <span>사적과세 <strong style="color:${pTone};">${fmtNum(penIncTax.privateTaxable)}원</strong> / 1,500만 (${penIncTax.pct.toFixed(1)}%)</span>
+            <span>비과세·퇴직원금 <strong>${fmtNum(penIncTax.exemptPrivateTotal)}원</strong></span>
+            ${penIncTax.publicPension > 0 ? `<span>공적연금(합산) <strong>${fmtNum(penIncTax.publicPension)}원</strong></span>` : ''}
+          </div>
+        `;
+      }
+    }
+
     return `
       <div class="inst-block" data-inc-cat-block="${cat.id}">
         <div class="inc-inst-header">
@@ -283,6 +313,7 @@ function renderIncomeSubAnalysis() {
         <div class="inst-body">
           ${payrollStripHtml}
           ${finTaxStripHtml}
+          ${penTaxStripHtml}
           ${subRowsHtml}
         </div>
       </div>
@@ -528,6 +559,16 @@ function renderTaxProgressSubAnalysis() {
     ? `기준 초과 (+${fmtCompact(finTax.taxableGrossEst - finTax.limit)}원)`
     : (finTax.grossPct >= 75 ? `주의 (${finTax.grossPct.toFixed(1)}%)` : `여유 (${finTax.grossPct.toFixed(1)}%)`);
 
+  // 3-C) Private Pension Separate Taxation Tracker (사적연금 연 1,500만원 저율 분리과세 기준)
+  const penIncTax = typeof computePensionIncomeTaxSummary === 'function'
+    ? computePensionIncomeTaxSummary(y, m, ufActive ? isUserSelected : null)
+    : { limit: 15000000, privateTaxable: 0, privateNonTaxable: 0, severancePrincipal: 0, exemptPrivateTotal: 0, publicPension: 0, totalAll: 0, pct: 0, remaining: 15000000, isExceeded: false };
+  const penIncBarPct = Math.min(100, penIncTax.pct);
+  const penIncTone = penIncTax.isExceeded ? 'var(--col-expense)' : (penIncTax.pct >= 75 ? '#d97706' : 'var(--col-income)');
+  const penIncStatusPill = penIncTax.isExceeded
+    ? `1,500만 초과 (+${fmtCompact(penIncTax.privateTaxable - penIncTax.limit)}원)`
+    : (penIncTax.pct >= 75 ? `주의 (${penIncTax.pct.toFixed(1)}%)` : (penIncTax.totalAll > 0 ? `저율구간 (${penIncTax.pct.toFixed(1)}%)` : '수령 전 (0.0%)'));
+
   const monthCellsHtml = Array.from({ length: 12 }, (_, i) => {
     const mo = i + 1;
     const isFilled = filledMonths.has(mo);
@@ -752,6 +793,67 @@ function renderTaxProgressSubAnalysis() {
               <td><span class="cat-mgr-count">대시보드 일치</span></td>
               <td style="text-align:left; font-size:11px; color:var(--text-muted);">과세 ${finTax.totalAll > 0 ? ((finTax.taxableTotal / finTax.totalAll) * 100).toFixed(1) : '0.0'}% · 분리/비과세 ${finTax.totalAll > 0 ? ((finTax.exemptTotal / finTax.totalAll) * 100).toFixed(1) : '0.0'}%</td>
               <td class="td-main">${fmtNum(finTax.totalAll)}원</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 2-C. 사적연금 저율 분리과세 진행률 (연 1,500만원 기준 · 비과세/퇴직금/공적연금 분리) -->
+    <div class="tax-card">
+      <div class="tax-card-head">
+        <span>■ 사적연금 저율 분리과세 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(연 1,500만원 기준 · 3.3~5.5% 저율과세 구간 관리)</span></span>
+        <span class="cat-level-pill" style="color:${penIncTone};">${penIncStatusPill}</span>
+      </div>
+
+      <div class="tax-gauge-block">
+        <div class="tax-gauge-top">
+          <span>사적연금 과세 수령액 (세액공제분·운용수익 / 1,500만원)</span>
+          <span style="color:${penIncTone};">${penIncTax.pct.toFixed(1)}% (${fmtNum(penIncTax.privateTaxable)} / 15,000,000원)</span>
+        </div>
+        <div class="tax-bar-track">
+          <div class="tax-bar-fill" style="width:${penIncBarPct.toFixed(1)}%; background:${penIncTone};"></div>
+        </div>
+        <div class="tax-gauge-sub">
+          <span>1,500만원 이하: 3.3~5.5% 저율 분리과세 · 초과 시 16.5% 분리과세 또는 종합소득 합산 선택</span>
+          <span>${penIncTax.isExceeded ? `저율한도 초과 +${fmtNum(penIncTax.privateTaxable - penIncTax.limit)}원 (16.5% 분리과세 선택 유리 검토)` : `저율한도까지 ${fmtNum(penIncTax.remaining)}원 여유`}</span>
+        </div>
+      </div>
+
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
+        <table class="detail-table" style="min-width:440px;">
+          <thead>
+            <tr>
+              <th>연금소득 구분</th>
+              <th>과세 · 한도 적용</th>
+              <th>세부 내역 (${y}.01~${pad2(m)})</th>
+              <th>수령 누적</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="td-main">사적연금 과세 (세액공제분·운용수익)</td>
+              <td><span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">1,500만 한도 포함</span></td>
+              <td style="text-align:left; font-size:11px; color:var(--text-muted);">연금저축·IRP 과세 재원 (연 1,500만 이하 3.3~5.5% · 건보료 제외)</td>
+              <td class="td-main" style="color:${penIncTone};">${fmtNum(penIncTax.privateTaxable)}원</td>
+            </tr>
+            <tr>
+              <td class="td-main">비과세 · 퇴직금 원금</td>
+              <td><span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">한도 제외 (비과세/감면)</span></td>
+              <td style="text-align:left; font-size:11px; color:var(--text-muted);">비과세 원금 ${fmtCompact(penIncTax.privateNonTaxable)} · 퇴직금 원금 ${fmtCompact(penIncTax.severancePrincipal)} (퇴직소득세 30~40% 감면)</td>
+              <td class="td-main" style="color:var(--col-income);">${fmtNum(penIncTax.exemptPrivateTotal)}원</td>
+            </tr>
+            <tr>
+              <td class="td-main">공적연금 (국민연금 등)</td>
+              <td><span class="cat-mgr-count" style="color:var(--col-expense); border-color:var(--col-expense);">종소세 합산 (한도 제외)</span></td>
+              <td style="text-align:left; font-size:11px; color:var(--text-muted);">2002년 이후 납입분 종합과세 · 건강보험료 소득월액 반영</td>
+              <td class="td-main">${fmtNum(penIncTax.publicPension)}원</td>
+            </tr>
+            <tr style="background:var(--surface-2); font-weight:800;">
+              <td class="td-main">전체 연금소득 합계</td>
+              <td><span class="cat-mgr-count">대시보드 일치</span></td>
+              <td style="text-align:left; font-size:11px; color:var(--text-muted);">연금계좌 출금 [연금수령] 연동 + 수입 탭 연금소득 자동 합산</td>
+              <td class="td-main">${fmtNum(penIncTax.totalAll)}원</td>
             </tr>
           </tbody>
         </table>

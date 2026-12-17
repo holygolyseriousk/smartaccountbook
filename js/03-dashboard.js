@@ -149,7 +149,15 @@ function getFilteredCatValue(secKey, cat, y, m) {
           return sum + (Number(tx._realizedGain) || 0);
         }, 0))
       : 0;
-    return cashSum + virtSum + divSum + depIntSum + capGainSum;
+    const penPayoutSum = (cat.id === 'inc_5' || cat.name === '연금소득')
+      ? (state.secTransactions || []).reduce((sum, tx) => {
+          if (!(typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx))) return sum;
+          if (!(tx.date || '').startsWith(key)) return sum;
+          if (!isUserSelected(tx.user || primaryUser)) return sum;
+          return sum + (Number(tx.amount) || 0);
+        }, 0)
+      : 0;
+    return cashSum + virtSum + divSum + depIntSum + capGainSum + penPayoutSum;
   }
 
   if (secKey === 'asset') {
@@ -789,6 +797,14 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
           amount: Number(tx._realizedGain) || 0
         });
       }
+    } else if (typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx)) {
+      const pMeta = typeof getPensionPayoutSourceMeta === 'function' ? getPensionPayoutSourceMeta(tx) : { label: '연금수령' };
+      incItems.push({
+        date: (tx.date || '').slice(5),
+        cat: '연금소득',
+        title: `${tx.account || tx.productName || '연금'} ${pMeta.label}`,
+        amount: Number(tx.amount) || 0
+      });
     }
   });
   (state.autoDepositInterestTxs || []).forEach(tx => {
@@ -1349,6 +1365,15 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
         if (typeof isTaxExemptInvestAccount === 'function' && isTaxExemptInvestAccount(accInfo, tx)) return;
         const gain = Number(tx._realizedGain) || 0;
         if (gain !== 0) pushInc(tx.date, '증권 매매차익', `${tx.itemName || '증권'} 매도`, gain);
+      });
+    }
+    if (cat.id === 'inc_5' || cat.name === '연금소득') {
+      (state.secTransactions || []).forEach(tx => {
+        if (!(typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx))) return;
+        if (!isUserSelected(tx.user || primaryUser)) return;
+        const pSub = typeof resolvePensionPayoutCat2 === 'function' ? resolvePensionPayoutCat2(tx) : '연금저축';
+        const pMeta = typeof getPensionPayoutSourceMeta === 'function' ? getPensionPayoutSourceMeta(tx) : { label: '연금수령' };
+        pushInc(tx.date, pSub, `${tx.account || pSub} ${pMeta.label}`, Number(tx.amount) || 0);
       });
     }
 

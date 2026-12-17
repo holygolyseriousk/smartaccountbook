@@ -239,7 +239,7 @@ function recomputeSecuritiesFromLedger() {
     if (tx.txType === 'withdraw') {
       const amt = Number(tx.amount) || 0;
       acctMeta.cash -= amt;
-      if (acctMeta.isPension && txYear === curYear) {
+      if (acctMeta.isPension && txYear === curYear && !(typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx))) {
         acctMeta.ytdDeposit = Math.max(0, acctMeta.ytdDeposit - amt);
       }
       return;
@@ -384,9 +384,56 @@ function isPureStockDividendTx(tx) {
   return !!(tx && tx.txType === 'dividend' && getSecIncomeKindMeta(tx).isDividend);
 }
 
+const PENSION_PAYOUT_SOURCE_META = {
+  general:         { label: '일반출금',       badge: '출금',         badgeClass: 'withdraw',          isPayout: false, inPrivateLimit: false, desc: '계좌 예수금 차감만 반영 (연금소득 미반영)' },
+  taxable_private: { label: '사적연금 과세',   badge: '연금(과세)',   badgeClass: 'pension_payout',    isPayout: true,  inPrivateLimit: true,  desc: '세액공제 납입분·운용수익 · 연 1,500만원 저율 분리과세(3.3~5.5%) 한도 포함' },
+  non_taxable:     { label: '비과세 원금',     badge: '연금(비과세)', badgeClass: 'pension_exempt',    isPayout: true,  inPrivateLimit: false, desc: '세액공제 미공제 납입원금 · 비과세 (1,500만원 한도 제외)' },
+  severance:       { label: '퇴직금 원금',     badge: '연금(퇴직)',   badgeClass: 'pension_severance', isPayout: true,  inPrivateLimit: false, desc: '퇴직소득세 감면 분리과세 종결 (1,500만원 한도 제외)' }
+};
+
+function isPensionInvestAccount(accInfo, tx = null) {
+  if (accInfo && (accInfo.isPension || accInfo.groupCatId === 'ast_pen')) return true;
+  if (tx && tx.groupCatId === 'ast_pen') return true;
+  const textPool = [
+    accInfo && accInfo.productName,
+    accInfo && accInfo.account,
+    accInfo && Array.isArray(accInfo.hashtags) ? accInfo.hashtags.join(' ') : '',
+    tx && tx.productName,
+    tx && tx.account
+  ].filter(Boolean).join(' ');
+  return /(연금|IRP|퇴직연금)/i.test(textPool);
+}
+
+function getPensionPayoutSource(tx) {
+  if (!tx || tx.txType !== 'withdraw' || !tx.isPensionPayout) return 'general';
+  const raw = String(tx.pensionSource || '').trim();
+  if (raw && PENSION_PAYOUT_SOURCE_META[raw] && PENSION_PAYOUT_SOURCE_META[raw].isPayout) return raw;
+  const textPool = `${tx.account || ''} ${tx.memo || ''}`;
+  if (/(과세제외|비과세|미공제)/.test(textPool)) return 'non_taxable';
+  if (/(퇴직금|퇴직소득)/.test(textPool)) return 'severance';
+  return 'taxable_private';
+}
+
+function getPensionPayoutSourceMeta(tx) {
+  return PENSION_PAYOUT_SOURCE_META[getPensionPayoutSource(tx)] || PENSION_PAYOUT_SOURCE_META.general;
+}
+
+function isPensionPayoutTx(tx) {
+  return !!(tx && tx.txType === 'withdraw' && tx.isPensionPayout && getPensionPayoutSourceMeta(tx).isPayout);
+}
+
+function resolvePensionPayoutCat2(tx) {
+  if (!tx) return '연금저축';
+  if (tx.pensionCat2 && String(tx.pensionCat2).trim()) return String(tx.pensionCat2).trim();
+  const textPool = `${tx.productName || ''} ${tx.account || ''}`;
+  if (/(IRP|퇴직)/i.test(textPool)) return 'IRP/퇴직연금';
+  return '연금저축';
+}
+
 function getSecTxBadgeLabel(tx) {
   if (!tx) return '';
   if (tx.txType === 'dividend') return getSecIncomeKindMeta(tx).badge;
+  if (isPensionPayoutTx(tx)) return getPensionPayoutSourceMeta(tx).badge;
   if (typeof TX_LABELS !== 'undefined' && TX_LABELS[tx.txType]) return TX_LABELS[tx.txType];
   return tx.txType || '';
 }
@@ -394,6 +441,7 @@ function getSecTxBadgeLabel(tx) {
 function getSecTxBadgeClass(tx) {
   if (!tx) return '';
   if (tx.txType === 'dividend') return getSecIncomeKindMeta(tx).badgeClass;
+  if (isPensionPayoutTx(tx)) return getPensionPayoutSourceMeta(tx).badgeClass;
   return tx.txType || '';
 }
 
@@ -590,6 +638,127 @@ function computeFinancialIncomeTaxSummary(targetYear, targetMonth, filterUserFn 
     isGrossExceeded: Math.round(taxableGrossEst) > limit
   };
 }
+
+/* ================= PENSION PAYOUT -> 연금소득 SYNC & SEPARATE TAX TRACKER (v36.64: 연 1,500만원 기준) ================= */
+function recomputePensionPayoutIncome() {
+  const penIncCat = (state.categories.income || []).find(c => c.id === 'inc_5' || c.name === '연금소득');
+  if (!penIncCat) return;
+
+  const secPayoutByYM = {};
+  (state.secTransactions || []).forEach(tx => {
+    if (!isPensionPayoutTx(tx)) return;
+    const ym = (tx.date || '').slice(0, 7);
+    if (!ym) return;
+    const amt = Number(tx.amount) || 0;
+    if (amt <= 0) return;
+    secPayoutByYM[ym] = (secPayoutByYM[ym] || 0) + amt;
+  });
+
+  const manualPenByYM = {};
+  (state.incomeTransactions || []).forEach(tx => {
+    if (tx.cat1 !== penIncCat.name && tx.cat1 !== '연금소득') return;
+    const ym = (tx.date || '').slice(0, 7);
+    if (!ym) return;
+    manualPenByYM[ym] = (manualPenByYM[ym] || 0) + (Number(tx.amount) || 0);
+  });
+
+  const logPenByYM = {};
+  (state.logs || []).forEach(l => {
+    if (l.section !== 'income' || l.mode !== 'add') return;
+    if (String(l.category || '').trim() !== penIncCat.name) return;
+    const ym = l.ymKey || (l.date ? l.date.replace('.', '-') : '');
+    if (!ym) return;
+    logPenByYM[ym] = (logPenByYM[ym] || 0) + (Number(l.amount) || 0);
+  });
+
+  const baseMap = (penIncCat.baseHistory && typeof penIncCat.baseHistory === 'object') ? penIncCat.baseHistory : {};
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const allKeys = new Set([
+    ...Object.keys(baseMap),
+    ...Object.keys(secPayoutByYM),
+    ...Object.keys(manualPenByYM),
+    ...Object.keys(logPenByYM),
+    ...Object.keys(penIncCat.history || {}),
+    curKey
+  ]);
+
+  const nextHistory = {};
+  allKeys.forEach(k => {
+    const v = (Number(baseMap[k]) || 0) + (Number(secPayoutByYM[k]) || 0) + (Number(manualPenByYM[k]) || 0) + (Number(logPenByYM[k]) || 0);
+    nextHistory[k] = Math.abs(v) < 0.001 ? 0 : v;
+  });
+  penIncCat.history = nextHistory;
+
+  const curSecPay = Number(secPayoutByYM[curKey]) || 0;
+  if (curSecPay > 0) {
+    penIncCat.reason = `연금계좌 연금수령(+${fmtNum(curSecPay)}원)이 연금소득에 자동 합산되었습니다.`;
+  }
+}
+
+function computePensionIncomeTaxSummary(targetYear, targetMonth, filterUserFn = null) {
+  const y = Number(targetYear) || state.currentYear;
+  const m = Number(targetMonth) || state.currentMonth;
+  const yearPrefix = `${y}-`;
+  const cutoffYM = ymKey(y, m);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const inWindow = (dt) => {
+    const ym = String(dt || '').slice(0, 7);
+    return ym.startsWith(yearPrefix) && ym <= cutoffYM;
+  };
+
+  let privateTaxable = 0;      // 사적연금 과세 (세액공제 납입분 + 운용수익 · 연 1,500만 한도)
+  let privateNonTaxable = 0;   // 세액공제 미공제 납입원금 (비과세 · 한도 제외)
+  let severancePrincipal = 0;  // 퇴직금 원금 (퇴직소득세 감면 분리과세 · 한도 제외)
+  let publicPension = 0;       // 국민연금 등 공적연금 (종합소득세 합산 · 한도 제외)
+
+  // 1) Linked pension payouts from securities ledger
+  (state.secTransactions || []).forEach(tx => {
+    if (!isPensionPayoutTx(tx) || !inWindow(tx.date) || !passUser(tx.user)) return;
+    const amt = Number(tx.amount) || 0;
+    if (amt <= 0) return;
+    const src = getPensionPayoutSource(tx);
+    if (src === 'non_taxable') privateNonTaxable += amt;
+    else if (src === 'severance') severancePrincipal += amt;
+    else privateTaxable += amt;
+  });
+
+  // 2) Manual incomeTransactions under 연금소득
+  (state.incomeTransactions || []).forEach(tx => {
+    if (tx.cat1 !== '연금소득' || !inWindow(tx.date) || !passUser(tx.user)) return;
+    const amt = Number(tx.amount) || 0;
+    if (amt <= 0) return;
+    const textPool = `${tx.cat2 || ''} ${tx.account || ''} ${tx.memo || ''}`;
+    if (/(국민연금|공적연금|공무원연금|사학연금|군인연금)/.test(textPool)) {
+      publicPension += amt;
+    } else if (/(비과세|미공제|과세제외)/.test(textPool)) {
+      privateNonTaxable += amt;
+    } else if (/(퇴직금|퇴직소득)/.test(textPool)) {
+      severancePrincipal += amt;
+    } else {
+      privateTaxable += amt;
+    }
+  });
+
+  const exemptPrivateTotal = Math.round(privateNonTaxable + severancePrincipal);
+  const totalAll = Math.round(privateTaxable + exemptPrivateTotal + publicPension);
+  const limit = 15000000;
+  const pct = limit > 0 ? (privateTaxable / limit) * 100 : 0;
+
+  return {
+    limit,
+    privateTaxable: Math.round(privateTaxable),
+    privateNonTaxable: Math.round(privateNonTaxable),
+    severancePrincipal: Math.round(severancePrincipal),
+    exemptPrivateTotal,
+    publicPension: Math.round(publicPension),
+    totalAll,
+    pct,
+    remaining: Math.max(0, limit - Math.round(privateTaxable)),
+    isExceeded: Math.round(privateTaxable) > limit
+  };
+}
+
 
 
 /* ================= CARD INSTALLMENT DEBT AUTO-ENGINE (v18) =================
@@ -1756,7 +1925,8 @@ function recomputeCashIncomeAndExpenseFromLedger() {
       if (
         cat.id === 'inc_2' || cat.name === '금융소득' ||
         cat.id === 'inc_3' || cat.name === '사업소득' || cat.name === '임대소득' ||
-        cat.id === 'inc_4' || cat.name === '양도·기타소득'
+        cat.id === 'inc_4' || cat.name === '양도·기타소득' ||
+        cat.id === 'inc_5' || cat.name === '연금소득'
       ) {
         return;
       }
@@ -2185,6 +2355,7 @@ function recomputeAllDerivedLedgers() {
   recomputeDebtLedgerAndFinanceCost();
   recomputeSecuritiesDividendIncome();
   recomputeSecuritiesCapitalGainIncome();
+  recomputePensionPayoutIncome();
   recomputeCardInstallmentDebt();
   recomputePaymentCardHistoryFromLedger();
   recomputeVirtualRentIncome();
