@@ -2186,3 +2186,97 @@
     grid-template-columns: minmax(280px, 1fr) 132px 140px 132px 152px !important;
   }
 }
+
+
+/* ================= v36.66: 연말정산 카드별 접기/펼치기 · 소득공제 입력 · 지출 개별카드 접기 ================= */
+.tax-card-head[data-tax-card-toggle] {
+  cursor: pointer;
+  user-select: none;
+}
+.tax-card-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tax-card-caret {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--text-muted);
+  transition: transform 0.18s ease;
+  flex-shrink: 0;
+}
+.tax-card.collapsed .tax-card-head {
+  margin-bottom: 0 !important;
+}
+.tax-card.collapsed .tax-card-caret {
+  transform: rotate(-90deg);
+}
+.tax-card.collapsed .tax-card-body {
+  display: none;
+}
+.tax-extra-editor {
+  margin-top: 8px;
+  padding: 9px 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.tax-extra-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+@media (min-width: 768px) {
+  .tax-extra-editor-grid.cols-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.tax-extra-field label {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+.tax-extra-field input,
+.tax-extra-field select {
+  width: 100%;
+  height: 32px;
+  font-size: 12px;
+  padding: 4px 8px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.tax-extra-field select {
+  text-align: left;
+}
+.tax-extra-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.product-block .product-top-row[data-prod-toggle] {
+  cursor: pointer;
+  user-select: none;
+}
+.prod-caret {
+  display: inline-block;
+  font-size: 9px;
+  color: var(--text-muted);
+  transition: transform 0.16s ease;
+  margin-right: 1px;
+}
+.product-block.collapsed .prod-caret {
+  transform: rotate(-90deg);
+}
+.product-block.collapsed .product-top-row {
+  margin-bottom: 0 !important;
+}
+.product-block.collapsed .product-detail-body {
+  display: none;
+}

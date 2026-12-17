@@ -323,260 +323,7 @@ function renderIncomeSubAnalysis() {
     `;
   }).join('');
 
-  document.getElementById('expenseAnalysisContainer').innerHTML = `
-    <div class="kpi-grid">
-      <div class="kpi-card" style="--kpi-accent: var(--col-income);">
-        <div class="kpi-label">당월 실수령 현금수입 (${y}.${pad2(m)}${ufSuffix})</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val" style="color:var(--col-income);">${fmtNum(cashCur)}원</div>
-          <div class="kpi-sub">${virtCur > 0 ? `장부상 가상 +${fmtNum(virtCur)}원` : '세후 실수령 기준'}</div>
-        </div>
-      </div>
-      <div class="kpi-card" style="--kpi-accent: var(--col-asset);">
-        <div class="kpi-label">전월 대비 수입증감 (${prev.m}월 → ${m}월)</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val ${incDelta.cls}">${incDelta.amountText}원</div>
-          <div class="kpi-sub ${incDelta.cls}">${incDelta.pctText}</div>
-        </div>
-      </div>
-      <div class="kpi-card" style="--kpi-accent: var(--col-purple);">
-        <div class="kpi-label">${y}년 누적(YTD) 수입 (1~${m}월)</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val" style="color:var(--col-purple);">${fmtCompact(ytdTotal)}원</div>
-          <div class="kpi-sub">월평균 ${fmtCompact(avgMonthlyInc)}원 · 현금 ${fmtCompact(ytdCash)}</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="exp-toolbar">
-      <div class="exp-toolbar-note">■ 수입 대분류 → 중분류별 <strong>전월 · 당월 · 올해 누적(YTD)</strong> 수입 분석</div>
-      <div class="exp-toolbar-btns">
-        <button type="button" class="btn-mini accent" id="jumpPayrollInputBtn">+ 급여명세서 입력</button>
-        <button type="button" class="btn-mini" id="expandAllIncBtn">전체 펼치기</button>
-        <button type="button" class="btn-mini" id="collapseAllIncBtn">전체 접기</button>
-      </div>
-    </div>
-
-    <div class="inc-col-header">
-      <div>수입 대분류 / 중분류</div>
-      <div class="num-col prev">전월 (${prev.m}월)</div>
-      <div class="num-col cur-col">당월 (${m}월)</div>
-      <div class="num-col">누적 (1~${m}월)</div>
-    </div>
-
-    ${catBlocksHtml}
-
-    <div class="grand-total-bar">
-      <div style="font-size:13px; font-weight:800;">전체 수입 합계</div>
-      <div class="num-cell prev">${fmtNum(grandPrev)}원</div>
-      <div class="num-cell cur" style="color:var(--col-income);">${fmtNum(grandCur)}원</div>
-      <div class="num-cell next">${fmtNum(grandYtd)}원</div>
-    </div>
-  `;
-
-  document.querySelectorAll('#expenseAnalysisContainer .inc-inst-header').forEach(hdr => {
-    hdr.addEventListener('click', () => hdr.parentElement.classList.toggle('collapsed'));
-  });
-  const jumpBtn = document.getElementById('jumpPayrollInputBtn');
-  if (jumpBtn) {
-    jumpBtn.addEventListener('click', () => {
-      const inputNav = document.querySelector('.nav-btn[data-tab="input"]');
-      if (inputNav) inputNav.click();
-      const incTypeBtn = document.querySelector('.input-type-btn[data-input-type="income"]');
-      if (incTypeBtn) incTypeBtn.click();
-      setIncomeInputSubMode('payroll');
-    });
-  }
-  const expAll = document.getElementById('expandAllIncBtn'), colAll = document.getElementById('collapseAllIncBtn');
-  if (expAll) expAll.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.remove('collapsed')));
-  if (colAll) colAll.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.add('collapsed')));
-}
-
-function renderTaxProgressSubAnalysis() {
-  const { currentYear: y, currentMonth: m } = state;
-  const curKey = ymKey(y, m);
-  const yearPrefix = `${y}-`;
-  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
-  const ufActive = isUserFilterActive();
-  const ufSuffix = ufActive ? ` · ${getSelectedUsersLabel()}` : '';
-
-  // 1) Payroll records in currentYear up to selected month
-  const yearPayrolls = (state.payrollRecords || []).filter(p =>
-    (p.payYM || '').startsWith(yearPrefix) && (p.payYM || '') <= curKey && isUserSelected(p.user || primaryUser)
-  );
-  const curMonthPayrolls = yearPayrolls.filter(p => p.payYM === curKey);
-
-  let ytdTaxablePay = 0, ytdNonTaxablePay = 0, ytdGrossPay = 0;
-  const ytdDed = { incomeTax: 0, localIncomeTax: 0, nationalPension: 0, healthInsurance: 0, longTermCare: 0, employmentInsurance: 0, other: 0 };
-  const curDed = { incomeTax: 0, localIncomeTax: 0, nationalPension: 0, healthInsurance: 0, longTermCare: 0, employmentInsurance: 0, other: 0 };
-  const filledMonths = new Set();
-
-  yearPayrolls.forEach(p => {
-    filledMonths.add(Number((p.payYM || '').slice(5, 7)));
-    ytdTaxablePay += Number(p.taxablePay) || 0;
-    ytdNonTaxablePay += Number(p.nonTaxablePay) || 0;
-    ytdGrossPay += Number(p.grossPay) || 0;
-    const d = p.deductions || {};
-    const oth = (p.otherDeductions || []).reduce((s, o) => s + (Number(o.amount) || 0), 0);
-    ytdDed.incomeTax += Number(d.incomeTax) || 0;
-    ytdDed.localIncomeTax += Number(d.localIncomeTax) || 0;
-    ytdDed.nationalPension += Number(d.nationalPension) || 0;
-    ytdDed.healthInsurance += Number(d.healthInsurance) || 0;
-    ytdDed.longTermCare += Number(d.longTermCare) || 0;
-    ytdDed.employmentInsurance += Number(d.employmentInsurance) || 0;
-    ytdDed.other += oth;
-  });
-
-  curMonthPayrolls.forEach(p => {
-    const d = p.deductions || {};
-    const oth = (p.otherDeductions || []).reduce((s, o) => s + (Number(o.amount) || 0), 0);
-    curDed.incomeTax += Number(d.incomeTax) || 0;
-    curDed.localIncomeTax += Number(d.localIncomeTax) || 0;
-    curDed.nationalPension += Number(d.nationalPension) || 0;
-    curDed.healthInsurance += Number(d.healthInsurance) || 0;
-    curDed.longTermCare += Number(d.longTermCare) || 0;
-    curDed.employmentInsurance += Number(d.employmentInsurance) || 0;
-    curDed.other += oth;
-  });
-
-  const ytdPrepaidTax = ytdDed.incomeTax + ytdDed.localIncomeTax;
-  const ytdSocialIns = ytdDed.nationalPension + ytdDed.healthInsurance + ytdDed.longTermCare + ytdDed.employmentInsurance;
-
-  // Estimate annual taxable salary for 25% card threshold & pension credit rate
-  const monthCnt = filledMonths.size;
-  const autoAnnualSalary = monthCnt > 0
-    ? Math.round((ytdTaxablePay / monthCnt) * 12)
-    : (() => {
-        const wageCat = (state.categories.income || []).find(c => c.name === '근로소득');
-        if (!wageCat) return 60000000;
-        const curW = getFilteredCatValue('income', wageCat, y, m);
-        return curW > 0 ? Math.round(curW * 12 * 1.15) : 60000000;
-      })();
-  const refAnnualSalary = Number(state.annualSalaryOverride) > 0 ? Number(state.annualSalaryOverride) : autoAnnualSalary;
-
-  // 2) 2-Track Year-End Tax Classification (Track A: Card/Cash Income Deduction, Track B: Special Tax Credits)
-  let creditSpend = 0, debitSpend = 0, cashSpend = 0;
-  let cultureSpend = 0, transitSpend = 0, marketSpend = 0, taxExcludedSpend = 0;
-  let medicalSpend = 0, educationSpend = 0, donationSpend = 0, rentSpend = 0;
-
-  const applyTaxDelta = (cls, delta) => {
-    if (!delta) return;
-    if (cls.cardBucket === 'credit') creditSpend += delta;
-    else if (cls.cardBucket === 'debit') debitSpend += delta;
-    else if (cls.cardBucket === 'cash') cashSpend += delta;
-    else if (cls.cardBucket === 'culture') cultureSpend += delta;
-    else if (cls.cardBucket === 'transit') transitSpend += delta;
-    else if (cls.cardBucket === 'market') marketSpend += delta;
-    else taxExcludedSpend += delta;
-
-    (cls.specialCredits || []).forEach(sk => {
-      if (sk === 'medical') medicalSpend += delta;
-      else if (sk === 'education') educationSpend += delta;
-      else if (sk === 'donation') donationSpend += delta;
-      else if (sk === 'rent') rentSpend += delta;
-    });
-  };
-
-  (state.expenseTransactions || []).forEach(tx => {
-    if (!isUserSelected(tx.user || primaryUser)) return;
-    const tYM = (tx.date || '').slice(0, 7);
-    const inPayWindow = tYM.startsWith(yearPrefix) && tYM <= curKey;
-    const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
-    const inCancelWindow = cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelYM.startsWith(yearPrefix) && cInfo.cancelYM <= curKey;
-    if (!inPayWindow && !inCancelWindow) return;
-
-    const amt = Number(tx.netAmount) || 0;
-    const cls = typeof classifyExpenseForYearEndTax === 'function'
-      ? classifyExpenseForYearEndTax(tx, refAnnualSalary)
-      : { cardBucket: tx.includeTax === false ? 'excluded' : (tx.payType === '신용카드' ? 'credit' : 'debit'), specialCredits: [] };
-
-    if (inPayWindow && amt > 0) applyTaxDelta(cls, amt);
-    if (inCancelWindow && cInfo.cancelAmount > 0) applyTaxDelta(cls, -cInfo.cancelAmount);
-  });
-
-  creditSpend = Math.max(0, creditSpend);
-  debitSpend = Math.max(0, debitSpend);
-  cashSpend = Math.max(0, cashSpend);
-  cultureSpend = Math.max(0, cultureSpend);
-  transitSpend = Math.max(0, transitSpend);
-  marketSpend = Math.max(0, marketSpend);
-  taxExcludedSpend = Math.max(0, taxExcludedSpend);
-  medicalSpend = Math.max(0, medicalSpend);
-  educationSpend = Math.max(0, educationSpend);
-  donationSpend = Math.max(0, donationSpend);
-  rentSpend = Math.max(0, rentSpend);
-
-  const checkCashSpend = debitSpend + cashSpend;
-  const totalTaxSpend = creditSpend + checkCashSpend + cultureSpend + transitSpend + marketSpend;
-  const threshold25 = Math.round(refAnnualSalary * 0.25);
-  const thresholdPct = threshold25 > 0 ? Math.min(100, (totalTaxSpend / threshold25) * 100) : 0;
-
-  // Legal 25% threshold consumption order (lowest rate first: credit 15% -> debit/cash 30% -> culture 30% -> transit 40% -> market 40%)
-  let remT = threshold25;
-  const consumeThresh = (v) => { const used = Math.min(v, remT); remT = Math.max(0, remT - used); return Math.max(0, v - used); };
-  const creditExcess  = consumeThresh(creditSpend);
-  const checkExcess   = consumeThresh(checkCashSpend);
-  const cultureExcess = consumeThresh(cultureSpend);
-  const transitExcess = consumeThresh(transitSpend);
-  const marketExcess  = consumeThresh(marketSpend);
-
-  const rawCardDed = Math.round(creditExcess * 0.15 + checkExcess * 0.30);
-  const cardDedLimit = refAnnualSalary <= 70000000 ? 3000000 : 2500000;
-  const estCardDed = Math.min(rawCardDed, cardDedLimit);
-  const cardDedPct = cardDedLimit > 0 ? Math.min(100, (estCardDed / cardDedLimit) * 100) : 0;
-
-  const rawAddDed = Math.round(cultureExcess * 0.30 + transitExcess * 0.40 + marketExcess * 0.40);
-  const addDedLimit = refAnnualSalary <= 70000000 ? 3000000 : 2000000;
-  const estAddDed = Math.min(rawAddDed, addDedLimit);
-  const addDedPct = addDedLimit > 0 ? Math.min(100, (estAddDed / addDedLimit) * 100) : 0;
-
-  // Track B: Special Tax Credits
-  const medThresh3 = Math.round(refAnnualSalary * 0.03);
-  const medPct = medThresh3 > 0 ? Math.min(100, (medicalSpend / medThresh3) * 100) : 0;
-  const medExcess = Math.max(0, medicalSpend - medThresh3);
-  const estMedCredit = Math.round(medExcess * 0.15);
-  const estEduCredit = Math.round(educationSpend * 0.15);
-  const estDonCredit = donationSpend > 10000000
-    ? Math.round(10000000 * 0.15 + (donationSpend - 10000000) * 0.30)
-    : Math.round(donationSpend * 0.15);
-  const rentRate = refAnnualSalary <= 55000000 ? 0.17 : (refAnnualSalary <= 80000000 ? 0.15 : 0);
-  const estRentCredit = Math.round(Math.min(rentSpend, 10000000) * rentRate);
-  const totalSpecialCredit = estMedCredit + estEduCredit + estDonCredit + estRentCredit;
-
-  // 3) Pension Tax Credit (from ast_pen)
-  const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
-  const penTax = calcPensionTaxSummary(penGroup);
-  const creditRate = refAnnualSalary <= 55000000 ? 0.165 : 0.132;
-  const creditRateLabel = refAnnualSalary <= 55000000 ? '16.5% (총급여 5,500만 이하)' : '13.2% (총급여 5,500만 초과)';
-  const penSavPct = Math.min(100, (penTax.savYtd / 6000000) * 100);
-  const penTotPct = Math.min(100, (penTax.totalYtd / 9000000) * 100);
-  const estPenCredit = Math.round(Math.min(penTax.totalYtd, 9000000) * creditRate);
-
-  // 3-B) Financial Income Comprehensive Taxation (금융소득종합과세 2,000만원 기준)
-  const finTax = typeof computeFinancialIncomeTaxSummary === 'function'
-    ? computeFinancialIncomeTaxSummary(y, m, ufActive ? isUserSelected : null)
-    : { limit: 20000000, taxableTotal: 0, taxableGrossEst: 0, taxableSecDiv: 0, taxableSecInt: 0, taxableBankInt: 0, exemptTotal: 0, isaTotal: 0, pensionAcctTotal: 0, taxFreeDepTotal: 0, totalAll: 0, pct: 0, grossPct: 0, remaining: 20000000, grossRemaining: 20000000, isExceeded: false, isGrossExceeded: false };
-  const finTaxBarPct = Math.min(100, finTax.grossPct);
-  const finTaxTone = finTax.isGrossExceeded ? 'var(--col-expense)' : (finTax.grossPct >= 75 ? '#d97706' : 'var(--col-income)');
-  const finTaxStatusPill = finTax.isGrossExceeded
-    ? `기준 초과 (+${fmtCompact(finTax.taxableGrossEst - finTax.limit)}원)`
-    : (finTax.grossPct >= 75 ? `주의 (${finTax.grossPct.toFixed(1)}%)` : `여유 (${finTax.grossPct.toFixed(1)}%)`);
-
-  // 3-C) Private Pension Separate Taxation Tracker (사적연금 연 1,500만원 저율 분리과세 기준)
-  const penIncTax = typeof computePensionIncomeTaxSummary === 'function'
-    ? computePensionIncomeTaxSummary(y, m, ufActive ? isUserSelected : null)
-    : { limit: 15000000, privateTaxable: 0, privateNonTaxable: 0, severancePrincipal: 0, exemptPrivateTotal: 0, publicPension: 0, totalAll: 0, pct: 0, remaining: 15000000, isExceeded: false };
-  const penIncBarPct = Math.min(100, penIncTax.pct);
-  const penIncTone = penIncTax.isExceeded ? 'var(--col-expense)' : (penIncTax.pct >= 75 ? '#d97706' : 'var(--col-income)');
-  const penIncStatusPill = penIncTax.isExceeded
-    ? `1,500만 초과 (+${fmtCompact(penIncTax.privateTaxable - penIncTax.limit)}원)`
-    : (penIncTax.pct >= 75 ? `주의 (${penIncTax.pct.toFixed(1)}%)` : (penIncTax.totalAll > 0 ? `저율구간 (${penIncTax.pct.toFixed(1)}%)` : '수령 전 (0.0%)'));
-
-  const monthCellsHtml = Array.from({ length: 12 }, (_, i) => {
-    const mo = i + 1;
-    const isFilled = filledMonths.has(mo);
-    return `<div class="tax-month-cell ${isFilled ? 'filled' : ''}">${mo}월${isFilled ? ' ✓' : ''}</div>`;
-  }).join('');
+  const isCardCollapsed = (cid) => taxCardCollapsedSet.has(cid) ? 'collapsed' : '';
 
   document.getElementById('expenseAnalysisContainer').innerHTML = `
     <div class="kpi-grid">
@@ -595,10 +342,10 @@ function renderTaxProgressSubAnalysis() {
         </div>
       </div>
       <div class="kpi-card" style="--kpi-accent: var(--col-income);">
-        <div class="kpi-label">연금 세액공제 예상 환급액</div>
+        <div class="kpi-label">예상 세액공제 합계 (연금+특별)</div>
         <div class="kpi-val-row">
-          <div class="kpi-val" style="color:var(--col-income);">+${fmtNum(estPenCredit)}원</div>
-          <div class="kpi-sub">${creditRateLabel}</div>
+          <div class="kpi-val" style="color:var(--col-income);">+${fmtNum(estPenCredit + totalSpecialCredit)}원</div>
+          <div class="kpi-sub">연금 ${fmtCompact(estPenCredit)} · 특별 ${fmtCompact(totalSpecialCredit)}</div>
         </div>
       </div>
     </div>
@@ -617,289 +364,514 @@ function renderTaxProgressSubAnalysis() {
       </div>
     </div>
 
-    <!-- 1. 소득공제 진행률 (신용/체크/현금 + 대중교통/전통시장/문화 추가한도) -->
-    <div class="tax-card">
-      <div class="tax-card-head">
-        <span>■ 신용·체크카드 소득공제 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(분류 매핑 + '연말정산 포함' 기준)</span></span>
+    <!-- 카드별 접기/펼치기 툴바 -->
+    <div class="exp-toolbar" style="margin-bottom:8px;">
+      <div class="exp-toolbar-note">■ 연말정산 항목별 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(8개 카드 · 각 카드 제목 클릭 시 접기/펼치기)</span></div>
+      <div class="exp-toolbar-btns">
+        <button type="button" class="btn-mini" id="expandAllTaxCardsBtn">전체 펼치기</button>
+        <button type="button" class="btn-mini" id="collapseAllTaxCardsBtn">전체 접기</button>
+      </div>
+    </div>
+
+    <!-- 1. 신용·체크카드 소득공제 진행률 -->
+    <div class="tax-card ${isCardCollapsed('tax_card_card')}" data-tax-card-id="tax_card_card">
+      <div class="tax-card-head" data-tax-card-toggle="tax_card_card">
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 신용·체크카드 소득공제 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(분류 매핑 + '연말정산 포함' 기준)</span></span></span>
         <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
           <button type="button" class="btn-mini accent" id="taxOpenMapSettingsBtn">연말정산 분류 설정</button>
-          <span class="cat-level-pill" style="color:var(--col-asset);">25% 문턱 ${fmtCompact(threshold25)}원</span>
+          <span class="cat-level-pill" style="color:var(--col-asset);">예상 공제 ${fmtCompact(estCardDed + estAddDed)}원</span>
         </div>
       </div>
+      <div class="tax-card-body">
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>① 최저사용금액 (총급여 25%) 달성률</span>
+            <span style="color:${thresholdPct >= 100 ? 'var(--col-income)' : 'var(--col-expense)'};">${thresholdPct.toFixed(1)}% (${fmtNum(totalTaxSpend)} / ${fmtNum(threshold25)}원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${thresholdPct.toFixed(1)}%; background:${thresholdPct >= 100 ? 'var(--col-income)' : 'var(--col-expense)'};"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>신용 ${fmtCompact(creditSpend)} · 체크 ${fmtCompact(debitSpend)} · 현금 ${fmtCompact(cashSpend)} · 추가(${fmtCompact(transitSpend + marketSpend + cultureSpend)})${taxExcludedSpend > 0 ? ` · 제외 ${fmtCompact(taxExcludedSpend)}` : ''}</span>
+            <span>${totalTaxSpend >= threshold25 ? `문턱 초과 +${fmtNum(totalTaxSpend - threshold25)}원 (공제 구간 진입)` : `문턱까지 ${fmtNum(threshold25 - totalTaxSpend)}원 남음`}</span>
+          </div>
+        </div>
 
-      <div class="tax-gauge-block">
-        <div class="tax-gauge-top">
-          <span>① 최저사용금액 (총급여 25%) 달성률</span>
-          <span style="color:${thresholdPct >= 100 ? 'var(--col-income)' : 'var(--col-expense)'};">${thresholdPct.toFixed(1)}% (${fmtNum(totalTaxSpend)} / ${fmtNum(threshold25)}원)</span>
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>② 기본한도 채움률 (${refAnnualSalary <= 70000000 ? '300만원' : '250만원'} 한도)</span>
+            <span style="color:var(--col-asset);">${cardDedPct.toFixed(1)}% (${fmtNum(estCardDed)} / ${fmtNum(cardDedLimit)}원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${cardDedPct.toFixed(1)}%; background:var(--col-asset);"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>초과분 공제: 신용(15%) ${fmtNum(Math.round(creditExcess * 0.15))}원 + 직불·현금(30%) ${fmtNum(Math.round(checkExcess * 0.30))}원</span>
+            <span>잔여 기본한도 ${fmtNum(Math.max(0, cardDedLimit - estCardDed))}원</span>
+          </div>
         </div>
-        <div class="tax-bar-track">
-          <div class="tax-bar-fill" style="width:${thresholdPct.toFixed(1)}%; background:${thresholdPct >= 100 ? 'var(--col-income)' : 'var(--col-expense)'};"></div>
-        </div>
-        <div class="tax-gauge-sub">
-          <span>신용 ${fmtCompact(creditSpend)} · 체크 ${fmtCompact(debitSpend)} · 현금 ${fmtCompact(cashSpend)} · 추가(${fmtCompact(transitSpend + marketSpend + cultureSpend)})${taxExcludedSpend > 0 ? ` · 제외 ${fmtCompact(taxExcludedSpend)}` : ''}</span>
-          <span>${totalTaxSpend >= threshold25 ? `문턱 초과 +${fmtNum(totalTaxSpend - threshold25)}원 (공제 구간 진입)` : `문턱까지 ${fmtNum(threshold25 - totalTaxSpend)}원 남음`}</span>
-        </div>
-      </div>
 
-      <div class="tax-gauge-block">
-        <div class="tax-gauge-top">
-          <span>② 기본한도 채움률 (${refAnnualSalary <= 70000000 ? '300만원' : '250만원'} 한도)</span>
-          <span style="color:var(--col-asset);">${cardDedPct.toFixed(1)}% (${fmtNum(estCardDed)} / ${fmtNum(cardDedLimit)}원)</span>
-        </div>
-        <div class="tax-bar-track">
-          <div class="tax-bar-fill" style="width:${cardDedPct.toFixed(1)}%; background:var(--col-asset);"></div>
-        </div>
-        <div class="tax-gauge-sub">
-          <span>초과분 공제: 신용(15%) ${fmtNum(Math.round(creditExcess * 0.15))}원 + 직불·현금(30%) ${fmtNum(Math.round(checkExcess * 0.30))}원</span>
-          <span>잔여 기본한도 ${fmtNum(Math.max(0, cardDedLimit - estCardDed))}원</span>
-        </div>
-      </div>
-
-      <div class="tax-gauge-block">
-        <div class="tax-gauge-top">
-          <span>③ 추가한도 통합 채움률 (대중교통·전통시장·도서공연 · ${refAnnualSalary <= 70000000 ? '300만원' : '200만원'} 한도)</span>
-          <span style="color:#d97706;">${addDedPct.toFixed(1)}% (${fmtNum(estAddDed)} / ${fmtNum(addDedLimit)}원)</span>
-        </div>
-        <div class="tax-bar-track">
-          <div class="tax-bar-fill" style="width:${addDedPct.toFixed(1)}%; background:#d97706;"></div>
-        </div>
-        <div class="tax-gauge-sub">
-          <span>대중교통(40%) ${fmtCompact(transitSpend)} · 전통시장(40%) ${fmtCompact(marketSpend)} · 도서공연(30%) ${fmtCompact(cultureSpend)}${refAnnualSalary > 70000000 ? ' (7천만 초과 문화비 일반분)' : ''}</span>
-          <span>잔여 추가한도 ${fmtNum(Math.max(0, addDedLimit - estAddDed))}원</span>
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>③ 추가한도 통합 채움률 (대중교통·전통시장·도서공연 · ${refAnnualSalary <= 70000000 ? '300만원' : '200만원'} 한도)</span>
+            <span style="color:#d97706;">${addDedPct.toFixed(1)}% (${fmtNum(estAddDed)} / ${fmtNum(addDedLimit)}원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${addDedPct.toFixed(1)}%; background:#d97706;"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>대중교통(40%) ${fmtCompact(transitSpend)} · 전통시장(40%) ${fmtCompact(marketSpend)} · 도서공연(30%) ${fmtCompact(cultureSpend)}${refAnnualSalary > 70000000 ? ' (7천만 초과 문화비 일반분)' : ''}</span>
+            <span>잔여 추가한도 ${fmtNum(Math.max(0, addDedLimit - estAddDed))}원</span>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- 1-B. 특별 세액공제 진행률 (의료비·교육비·기부금·월세) -->
-    <div class="tax-card">
-      <div class="tax-card-head">
-        <span>■ 특별 세액공제 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(지출 분류 매핑 기준 · 의료비는 카드공제 중복)</span></span>
+    <!-- 1-A. 주택자금 소득공제 진행률 (청약저축 · 전세대출 · 주담대) -->
+    <div class="tax-card ${isCardCollapsed('tax_card_housing')}" data-tax-card-id="tax_card_housing">
+      <div class="tax-card-head" data-tax-card-toggle="tax_card_housing">
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 주택자금 소득공제 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(청약저축 · 전세대출 · 주담대 이자 · 자산/부채 자동연동 + 보정)</span></span></span>
+        <span class="cat-level-pill" style="color:var(--col-teal);">예상 소득공제 ${fmtNum(hDed.totalDed)}원</span>
+      </div>
+      <div class="tax-card-body">
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>① 주택청약저축 (연 300만원 한도 × 40% · 총급여 7천만 이하 무주택 세대주)</span>
+            <span style="color:${hDed.isHousingSavingEligible ? 'var(--col-teal)' : 'var(--text-muted)'};">${hSavingPct.toFixed(1)}% (${fmtNum(hDed.housingSavingPaid)} / 3,000,000원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${hSavingPct.toFixed(1)}%; background:${hDed.isHousingSavingEligible ? 'var(--col-teal)' : '#94a3b8'};"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>${hDed.isManualSaving ? '수기 보정 적용' : `자산 원장 자동집계 ${fmtNum(hDed.autoHousingSaving)}원`}${!hDed.isHousingSavingEligible ? ' · 총급여 7천만 초과 대상외' : ''}</span>
+            <span>공제액 ${fmtNum(hDed.housingSavingDed)}원 (청약+전세 통합 400만 중 ${hCombPct.toFixed(1)}%)</span>
+          </div>
+        </div>
+
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>② 주택담보대출 이자 상환액 (장기주택저당차입금 · 연 ${fmtCompact(hDed.mortgageLimit)} 한도 100%)</span>
+            <span style="color:var(--col-asset);">${hMortPct.toFixed(1)}% (${fmtNum(hDed.mortgageInterestPaid)} / ${fmtNum(hDed.mortgageLimit)}원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${hMortPct.toFixed(1)}%; background:var(--col-asset);"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>${hDed.isManualMortgage ? '수기 보정 적용' : `부채 원장 자동집계 ${fmtNum(hDed.autoMortgageInterest)}원`}</span>
+            <span>예상 공제액 ${fmtNum(hDed.mortgageDed)}원</span>
+          </div>
+        </div>
+
+        <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
+          <table class="detail-table" style="min-width:440px;">
+            <thead>
+              <tr>
+                <th>주택자금 항목</th>
+                <th>공제율 · 한도</th>
+                <th>${y}년 납입/상환액</th>
+                <th>예상 소득공제</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="td-main">주택마련저축 (청약저축)</td>
+                <td><span class="cat-mgr-count">40% · 연 300만 한도</span></td>
+                <td>${fmtNum(hDed.housingSavingPaid)}원</td>
+                <td class="td-main" style="color:var(--col-teal);">${fmtNum(hDed.housingSavingDed)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main">전세자금대출 원리금상환</td>
+                <td><span class="cat-mgr-count">40% · 청약합산 400만</span></td>
+                <td>${fmtNum(hDed.jeonseRepayPaid)}원</td>
+                <td class="td-main" style="color:var(--col-teal);">${fmtNum(hDed.jeonseDed)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main">주담대 이자상환 (장기저당)</td>
+                <td><span class="cat-mgr-count">100% · 연 ${fmtCompact(hDed.mortgageLimit)} 한도</span></td>
+                <td>${fmtNum(hDed.mortgageInterestPaid)}원</td>
+                <td class="td-main" style="color:var(--col-asset);">${fmtNum(hDed.mortgageDed)}원</td>
+              </tr>
+              <tr style="background:var(--surface-2); font-weight:800;">
+                <td class="td-main">주택자금 소득공제 합계</td>
+                <td><span class="cat-mgr-count">한도 통합 반영</span></td>
+                <td>${fmtNum(hDed.housingSavingPaid + hDed.jeonseRepayPaid + hDed.mortgageInterestPaid)}원</td>
+                <td class="td-main" style="color:var(--col-teal);">${fmtNum(hDed.totalDed)}원</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="tax-extra-editor">
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>청약저축 연간 납입액 (비움=자동)</label>
+              <input type="text" inputmode="numeric" id="taxHousingSavingInp" value="${hDed.isManualSaving ? fmtNum(hDed.housingSavingPaid) : ''}" placeholder="자동 ${fmtNum(hDed.autoHousingSaving)}" />
+            </div>
+            <div class="tax-extra-field">
+              <label>전세대출 원리금 상환액 (비움=자동)</label>
+              <input type="text" inputmode="numeric" id="taxJeonseRepayInp" value="${hDed.isManualJeonse ? fmtNum(hDed.jeonseRepayPaid) : ''}" placeholder="자동 ${fmtNum(hDed.autoJeonseRepay)}" />
+            </div>
+            <div class="tax-extra-field">
+              <label>주담대 이자 상환액 (비움=자동)</label>
+              <input type="text" inputmode="numeric" id="taxMortgageIntInp" value="${hDed.isManualMortgage ? fmtNum(hDed.mortgageInterestPaid) : ''}" placeholder="자동 ${fmtNum(hDed.autoMortgageInterest)}" />
+            </div>
+            <div class="tax-extra-field">
+              <label>주담대 공제한도 (상환요건별)</label>
+              <select id="taxMortgageLimitSel">
+                <option value="6000000" ${hDed.mortgageLimit === 6000000 ? 'selected' : ''}>600만원 (10년↑)</option>
+                <option value="8000000" ${hDed.mortgageLimit === 8000000 ? 'selected' : ''}>800만원 (15년↑ 기타)</option>
+                <option value="15000000" ${hDed.mortgageLimit === 15000000 ? 'selected' : ''}>1,500만원 (15년↑ 고정/비거치)</option>
+                <option value="18000000" ${hDed.mortgageLimit === 18000000 ? 'selected' : ''}>1,800만원 (15년↑ 고정+비거치)</option>
+                <option value="20000000" ${hDed.mortgageLimit === 20000000 ? 'selected' : ''}>2,000만원 (15년↑ 고정+비거치 신한도)</option>
+              </select>
+            </div>
+          </div>
+          <div class="tax-extra-actions">
+            <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">입력칸을 비워두면 자산(청약)·부채(전세/주담대) 원장에서 자동 계산됩니다.</span>
+            <div style="display:flex; gap:5px;">
+              <button type="button" class="btn-mini" id="resetTaxHousingBtn">자동복원</button>
+              <button type="button" class="btn-mini accent" id="saveTaxHousingBtn">주택자금 저장</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 1-B. 그 밖의 소득공제 (노란우산 · 장기펀드 · 벤처투자 · 우리사주/기타) -->
+    <div class="tax-card ${isCardCollapsed('tax_card_other_ded')}" data-tax-card-id="tax_card_other_ded">
+      <div class="tax-card-head" data-tax-card-toggle="tax_card_other_ded">
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 그 밖의 소득공제 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(노란우산 · 청년장기펀드 · 벤처투자 · 우리사주 등)</span></span></span>
+        <span class="cat-level-pill" style="color:var(--col-purple);">예상 소득공제 ${fmtNum(oDed.totalDed)}원</span>
+      </div>
+      <div class="tax-card-body">
+        <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+          <table class="detail-table" style="min-width:440px;">
+            <thead>
+              <tr>
+                <th>소득공제 항목</th>
+                <th>공제율 · 한도</th>
+                <th>${y}년 납입/출자액</th>
+                <th>예상 소득공제</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="td-main">소기업·소상공인 (노란우산)</td>
+                <td><span class="cat-mgr-count">100% · 연 ${fmtCompact(oDed.yellowLimit)} 한도</span></td>
+                <td>${fmtNum(oDed.yellowPaid)}원</td>
+                <td class="td-main" style="color:var(--col-purple);">${fmtNum(oDed.yellowDed)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main">장기집합투자증권 / 청년장기펀드</td>
+                <td><span class="cat-mgr-count">40% · 연 600만 한도(최대 240만)</span></td>
+                <td>${fmtNum(oDed.longTermFundPaid)}원</td>
+                <td class="td-main" style="color:var(--col-purple);">${fmtNum(oDed.longTermFundDed)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main">투자조합출자 · 벤처투자</td>
+                <td><span class="cat-mgr-count">100/70/30% · 소득 50% 한도</span></td>
+                <td>${fmtNum(oDed.venturePaid)}원</td>
+                <td class="td-main" style="color:var(--col-purple);">${fmtNum(oDed.ventureDed)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main">우리사주조합 출연 · 기타</td>
+                <td><span class="cat-mgr-count">우리사주 연 400만 등</span></td>
+                <td>${fmtNum(oDed.otherPaid)}원</td>
+                <td class="td-main" style="color:var(--col-purple);">${fmtNum(oDed.otherDed)}원</td>
+              </tr>
+              <tr style="background:var(--surface-2); font-weight:800;">
+                <td class="td-main">그 밖의 소득공제 합계</td>
+                <td><span class="cat-mgr-count">${y}년 입력 기준</span></td>
+                <td>${fmtNum(oDed.yellowPaid + oDed.longTermFundPaid + oDed.venturePaid + oDed.otherPaid)}원</td>
+                <td class="td-main" style="color:var(--col-purple);">${fmtNum(oDed.totalDed)}원</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="tax-extra-editor">
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>노란우산공제 납입액</label>
+              <input type="text" inputmode="numeric" id="taxYellowUmbrellaInp" value="${oDed.yellowPaid > 0 ? fmtNum(oDed.yellowPaid) : ''}" placeholder="0" />
+            </div>
+            <div class="tax-extra-field">
+              <label>장기펀드 납입액 (최대 600만)</label>
+              <input type="text" inputmode="numeric" id="taxLongTermFundInp" value="${oDed.longTermFundPaid > 0 ? fmtNum(oDed.longTermFundPaid) : ''}" placeholder="0" />
+            </div>
+            <div class="tax-extra-field">
+              <label>벤처·투자조합 출자액</label>
+              <input type="text" inputmode="numeric" id="taxVentureInvestInp" value="${oDed.venturePaid > 0 ? fmtNum(oDed.venturePaid) : ''}" placeholder="0" />
+            </div>
+            <div class="tax-extra-field">
+              <label>우리사주 · 기타 소득공제</label>
+              <input type="text" inputmode="numeric" id="taxOtherIncomeDedInp" value="${oDed.otherPaid > 0 ? fmtNum(oDed.otherPaid) : ''}" placeholder="0" />
+            </div>
+          </div>
+          <div class="tax-extra-actions">
+            <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">연도별(${y}년)로 저장되며 소득공제 한도에 맞춰 자동 계산됩니다.</span>
+            <button type="button" class="btn-mini accent" id="saveTaxOtherDedBtn">그 밖의 공제 저장</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. 특별 세액공제 진행률 (보험료·의료비·교육비·기부금·월세) -->
+    <div class="tax-card ${isCardCollapsed('tax_card_special')}" data-tax-card-id="tax_card_special">
+      <div class="tax-card-head" data-tax-card-toggle="tax_card_special">
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 특별 세액공제 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(보험료·의료비·교육비·기부금·월세 · 분류 매핑 기준)</span></span></span>
         <span class="cat-level-pill" style="color:var(--col-expense);">예상 세액공제 +${fmtNum(totalSpecialCredit)}원</span>
       </div>
+      <div class="tax-card-body">
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>① 보장성 보험료 세액공제 (연 100만원 한도 × 12% · 최대 12만원 · 카드 제외)</span>
+            <span style="color:#0369a1;">${insPct.toFixed(1)}% (${fmtNum(insuranceSpend)} / 1,000,000원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${insPct.toFixed(1)}%; background:#0369a1;"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>예상 세액공제 +${fmtNum(estInsCredit)}원 · 잔여 한도 ${fmtNum(Math.max(0, insLimit - insuranceSpend))}원</span>
+            <span>자동차보험 등 추가 시 '연말정산 분류 설정'에서 매핑</span>
+          </div>
+        </div>
 
-      <div class="tax-gauge-block">
-        <div class="tax-gauge-top">
-          <span>① 의료비 세액공제 (총급여 3% 문턱 ${fmtCompact(medThresh3)}원 초과분 × 15% · 카드 중복)</span>
-          <span style="color:${medicalSpend > medThresh3 ? 'var(--col-income)' : 'var(--col-expense)'};">${medPct.toFixed(1)}% (${fmtNum(medicalSpend)} / ${fmtNum(medThresh3)}원)</span>
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>② 의료비 세액공제 (총급여 3% 문턱 ${fmtCompact(medThresh3)}원 초과분 × 15% · 카드 중복)</span>
+            <span style="color:${medicalSpend > medThresh3 ? 'var(--col-income)' : 'var(--col-expense)'};">${medPct.toFixed(1)}% (${fmtNum(medicalSpend)} / ${fmtNum(medThresh3)}원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${medPct.toFixed(1)}%; background:${medicalSpend > medThresh3 ? 'var(--col-income)' : '#e11d48'};"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>${medicalSpend > medThresh3 ? `문턱 초과 +${fmtNum(medExcess)}원 → 예상 세액공제 +${fmtNum(estMedCredit)}원` : `문턱까지 ${fmtNum(Math.max(0, medThresh3 - medicalSpend))}원 남음`}</span>
+            <span>카드·현금 소득공제에도 중복 합산됨</span>
+          </div>
         </div>
-        <div class="tax-bar-track">
-          <div class="tax-bar-fill" style="width:${medPct.toFixed(1)}%; background:${medicalSpend > medThresh3 ? 'var(--col-income)' : '#e11d48'};"></div>
-        </div>
-        <div class="tax-gauge-sub">
-          <span>${medicalSpend > medThresh3 ? `문턱 초과 +${fmtNum(medExcess)}원 → 예상 세액공제 +${fmtNum(estMedCredit)}원` : `문턱까지 ${fmtNum(Math.max(0, medThresh3 - medicalSpend))}원 남음`}</span>
-          <span>카드·현금 소득공제에도 중복 합산됨</span>
-        </div>
-      </div>
 
-      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
-        <table class="detail-table" style="min-width:420px;">
-          <thead>
-            <tr>
-              <th>세액공제 항목</th>
-              <th>카드소득공제 중복</th>
-              <th>${y}년 지출 누적</th>
-              <th>예상 세액공제</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td class="td-main">의료비 (15%)</td><td><span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">중복 가능</span></td><td>${fmtNum(medicalSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estMedCredit)}원</td></tr>
-            <tr><td class="td-main">교육비 (15%)</td><td><span class="cat-mgr-count">선택(미취학·교복)</span></td><td>${fmtNum(educationSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estEduCredit)}원</td></tr>
-            <tr><td class="td-main">기부금 (15~30%)</td><td><span class="cat-mgr-count">카드 제외</span></td><td>${fmtNum(donationSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estDonCredit)}원</td></tr>
-            <tr><td class="td-main">월세 (${rentRate > 0 ? `${Math.round(rentRate * 100)}%` : '대상외'})</td><td><span class="cat-mgr-count">카드 제외</span></td><td>${fmtNum(rentSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estRentCredit)}원</td></tr>
-          </tbody>
-        </table>
+        <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
+          <table class="detail-table" style="min-width:420px;">
+            <thead>
+              <tr>
+                <th>세액공제 항목</th>
+                <th>카드소득공제 중복</th>
+                <th>${y}년 지출 누적</th>
+                <th>예상 세액공제</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="td-main">보장성 보험료 (12%)</td><td><span class="cat-mgr-count">카드 제외</span></td><td>${fmtNum(insuranceSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estInsCredit)}원</td></tr>
+              <tr><td class="td-main">의료비 (15%)</td><td><span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">중복 가능</span></td><td>${fmtNum(medicalSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estMedCredit)}원</td></tr>
+              <tr><td class="td-main">교육비 (15%)</td><td><span class="cat-mgr-count">선택(미취학·교복)</span></td><td>${fmtNum(educationSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estEduCredit)}원</td></tr>
+              <tr><td class="td-main">기부금 (15~30%)</td><td><span class="cat-mgr-count">카드 제외</span></td><td>${fmtNum(donationSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estDonCredit)}원</td></tr>
+              <tr><td class="td-main">월세 (${rentRate > 0 ? `${Math.round(rentRate * 100)}%` : '대상외'})</td><td><span class="cat-mgr-count">카드 제외</span></td><td>${fmtNum(rentSpend)}원</td><td class="td-main" style="color:var(--col-income);">+${fmtNum(estRentCredit)}원</td></tr>
+              <tr style="background:var(--surface-2); font-weight:800;">
+                <td class="td-main">특별 세액공제 합계</td>
+                <td></td>
+                <td>${fmtNum(insuranceSpend + medicalSpend + educationSpend + donationSpend + rentSpend)}원</td>
+                <td class="td-main" style="color:var(--col-income);">+${fmtNum(totalSpecialCredit)}원</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
 
-    <!-- 2. 세액공제 진행률 (연금저축 / IRP) -->
-    <div class="tax-card">
-      <div class="tax-card-head">
-        <span>■ 연금계좌 세액공제 납입 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(증권·연금 탭 입금액 연동)</span></span>
+    <!-- 3. 연금계좌 세액공제 납입 진행률 (연금저축 / IRP) -->
+    <div class="tax-card ${isCardCollapsed('tax_card_pension_credit')}" data-tax-card-id="tax_card_pension_credit">
+      <div class="tax-card-head" data-tax-card-toggle="tax_card_pension_credit">
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 연금계좌 세액공제 납입 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(증권·연금 탭 입금액 연동 · ${creditRateLabel})</span></span></span>
         <span class="cat-level-pill" style="color:var(--col-purple);">예상 세액공제 +${fmtNum(estPenCredit)}원</span>
       </div>
+      <div class="tax-card-body">
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>① 연금저축 (단독 600만원 한도)</span>
+            <span style="color:var(--col-purple);">${penSavPct.toFixed(1)}% (${fmtNum(penTax.savYtd)} / 6,000,000원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${penSavPct.toFixed(1)}%; background:var(--col-purple);"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>연금저축 단독 잔여한도: ${fmtNum(penTax.savRem)}원</span>
+            <span>만도 시 추가 환급 가능액: +${fmtNum(Math.round(penTax.savRem * creditRate))}원</span>
+          </div>
+        </div>
 
-      <div class="tax-gauge-block">
-        <div class="tax-gauge-top">
-          <span>① 연금저축 (단독 600만원 한도)</span>
-          <span style="color:var(--col-purple);">${penSavPct.toFixed(1)}% (${fmtNum(penTax.savYtd)} / 6,000,000원)</span>
-        </div>
-        <div class="tax-bar-track">
-          <div class="tax-bar-fill" style="width:${penSavPct.toFixed(1)}%; background:var(--col-purple);"></div>
-        </div>
-        <div class="tax-gauge-sub">
-          <span>연금저축 단독 잔여한도: ${fmtNum(penTax.savRem)}원</span>
-          <span>만도 시 추가 환급 가능액: +${fmtNum(Math.round(penTax.savRem * creditRate))}원</span>
-        </div>
-      </div>
-
-      <div class="tax-gauge-block">
-        <div class="tax-gauge-top">
-          <span>② 연금저축 + IRP 통합 (900만원 한도)</span>
-          <span style="color:var(--col-income);">${penTotPct.toFixed(1)}% (${fmtNum(penTax.totalYtd)} / 9,000,000원)</span>
-        </div>
-        <div class="tax-bar-track">
-          <div class="tax-bar-fill" style="width:${penTotPct.toFixed(1)}%; background:var(--col-income);"></div>
-        </div>
-        <div class="tax-gauge-sub">
-          <span>연금저축 ${fmtNum(penTax.savYtd)}원 + IRP ${fmtNum(penTax.irpYtd)}원</span>
-          <span>통합 잔여한도 ${fmtNum(penTax.totalRem)}원 (추가 환급 +${fmtNum(Math.round(penTax.totalRem * creditRate))}원)</span>
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>② 연금저축 + IRP 통합 (900만원 한도)</span>
+            <span style="color:var(--col-income);">${penTotPct.toFixed(1)}% (${fmtNum(penTax.totalYtd)} / 9,000,000원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${penTotPct.toFixed(1)}%; background:var(--col-income);"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>연금저축 ${fmtNum(penTax.savYtd)}원 + IRP ${fmtNum(penTax.irpYtd)}원</span>
+            <span>통합 잔여한도 ${fmtNum(penTax.totalRem)}원 (추가 환급 +${fmtNum(Math.round(penTax.totalRem * creditRate))}원)</span>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- 2-B. 금융소득종합과세 진행률 (연 2,000만원 기준 · ISA/연금 분리과세 자동 제외) -->
-    <div class="tax-card">
-      <div class="tax-card-head">
-        <span>■ 금융소득종합과세 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(연 2,000만원 기준 · ISA·연금·비과세 자동 제외)</span></span>
+    <!-- 4. 금융소득종합과세 진행률 (연 2,000만원 기준 · ISA/연금 분리과세 자동 제외) -->
+    <div class="tax-card ${isCardCollapsed('tax_card_fin_tax')}" data-tax-card-id="tax_card_fin_tax">
+      <div class="tax-card-head" data-tax-card-toggle="tax_card_fin_tax">
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 금융소득종합과세 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(연 2,000만원 기준 · ISA·연금·비과세 자동 제외)</span></span></span>
         <span class="cat-level-pill" style="color:${finTaxTone};">${finTaxStatusPill}</span>
       </div>
+      <div class="tax-card-body">
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>종합과세 대상 금융소득 (세전 환산 추정 / 2,000만원)</span>
+            <span style="color:${finTaxTone};">${finTax.grossPct.toFixed(1)}% (${fmtNum(finTax.taxableGrossEst)} / 20,000,000원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${finTaxBarPct.toFixed(1)}%; background:${finTaxTone};"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>세후 실수령 과세소득: ${fmtNum(finTax.taxableTotal)}원 (${finTax.pct.toFixed(1)}%) · 15.4% 원천징수 역산 추정</span>
+            <span>${finTax.isGrossExceeded ? `2,000만원 초과분 +${fmtNum(finTax.taxableGrossEst - finTax.limit)}원 (종소세 합산 대상)` : `기준까지 약 ${fmtNum(finTax.grossRemaining)}원 여유`}</span>
+          </div>
+        </div>
 
-      <div class="tax-gauge-block">
-        <div class="tax-gauge-top">
-          <span>종합과세 대상 금융소득 (세전 환산 추정 / 2,000만원)</span>
-          <span style="color:${finTaxTone};">${finTax.grossPct.toFixed(1)}% (${fmtNum(finTax.taxableGrossEst)} / 20,000,000원)</span>
+        <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
+          <table class="detail-table" style="min-width:440px;">
+            <thead>
+              <tr>
+                <th>금융소득 구분</th>
+                <th>과세 방식</th>
+                <th>세부 내역 (${y}.01~${pad2(m)})</th>
+                <th>실수령 누적</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="td-main">일반계좌 · 은행 이자/배당</td>
+                <td><span class="cat-mgr-count" style="color:var(--col-expense); border-color:var(--col-expense);">종합과세 포함</span></td>
+                <td style="text-align:left; font-size:11px; color:var(--text-muted);">증권배당 ${fmtCompact(finTax.taxableSecDiv)} · 증권이자 ${fmtCompact(finTax.taxableSecInt)} · 예적금/은행 ${fmtCompact(finTax.taxableBankInt)}</td>
+                <td class="td-main" style="color:${finTaxTone};">${fmtNum(finTax.taxableTotal)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main">ISA · 연금 · 비과세 예적금</td>
+                <td><span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">분리·비과세 제외</span></td>
+                <td style="text-align:left; font-size:11px; color:var(--text-muted);">ISA ${fmtCompact(finTax.isaTotal)} · 연금/IRP ${fmtCompact(finTax.pensionAcctTotal)} · 비과세/저율예적금 ${fmtCompact(finTax.taxFreeDepTotal)}</td>
+                <td class="td-main" style="color:var(--col-income);">${fmtNum(finTax.exemptTotal)}원</td>
+              </tr>
+              <tr style="background:var(--surface-2); font-weight:800;">
+                <td class="td-main">전체 금융소득 합계</td>
+                <td><span class="cat-mgr-count">대시보드 일치</span></td>
+                <td style="text-align:left; font-size:11px; color:var(--text-muted);">과세 ${finTax.totalAll > 0 ? ((finTax.taxableTotal / finTax.totalAll) * 100).toFixed(1) : '0.0'}% · 분리/비과세 ${finTax.totalAll > 0 ? ((finTax.exemptTotal / finTax.totalAll) * 100).toFixed(1) : '0.0'}%</td>
+                <td class="td-main">${fmtNum(finTax.totalAll)}원</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-        <div class="tax-bar-track">
-          <div class="tax-bar-fill" style="width:${finTaxBarPct.toFixed(1)}%; background:${finTaxTone};"></div>
-        </div>
-        <div class="tax-gauge-sub">
-          <span>세후 실수령 과세소득: ${fmtNum(finTax.taxableTotal)}원 (${finTax.pct.toFixed(1)}%) · 15.4% 원천징수 역산 추정</span>
-          <span>${finTax.isGrossExceeded ? `2,000만원 초과분 +${fmtNum(finTax.taxableGrossEst - finTax.limit)}원 (종소세 합산 대상)` : `기준까지 약 ${fmtNum(finTax.grossRemaining)}원 여유`}</span>
-        </div>
-      </div>
-
-      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
-        <table class="detail-table" style="min-width:440px;">
-          <thead>
-            <tr>
-              <th>금융소득 구분</th>
-              <th>과세 방식</th>
-              <th>세부 내역 (${y}.01~${pad2(m)})</th>
-              <th>실수령 누적</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td class="td-main">일반계좌 · 은행 이자/배당</td>
-              <td><span class="cat-mgr-count" style="color:var(--col-expense); border-color:var(--col-expense);">종합과세 포함</span></td>
-              <td style="text-align:left; font-size:11px; color:var(--text-muted);">증권배당 ${fmtCompact(finTax.taxableSecDiv)} · 증권이자 ${fmtCompact(finTax.taxableSecInt)} · 예적금/은행 ${fmtCompact(finTax.taxableBankInt)}</td>
-              <td class="td-main" style="color:${finTaxTone};">${fmtNum(finTax.taxableTotal)}원</td>
-            </tr>
-            <tr>
-              <td class="td-main">ISA · 연금 · 비과세 예적금</td>
-              <td><span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">분리·비과세 제외</span></td>
-              <td style="text-align:left; font-size:11px; color:var(--text-muted);">ISA ${fmtCompact(finTax.isaTotal)} · 연금/IRP ${fmtCompact(finTax.pensionAcctTotal)} · 비과세/저율예적금 ${fmtCompact(finTax.taxFreeDepTotal)}</td>
-              <td class="td-main" style="color:var(--col-income);">${fmtNum(finTax.exemptTotal)}원</td>
-            </tr>
-            <tr style="background:var(--surface-2); font-weight:800;">
-              <td class="td-main">전체 금융소득 합계</td>
-              <td><span class="cat-mgr-count">대시보드 일치</span></td>
-              <td style="text-align:left; font-size:11px; color:var(--text-muted);">과세 ${finTax.totalAll > 0 ? ((finTax.taxableTotal / finTax.totalAll) * 100).toFixed(1) : '0.0'}% · 분리/비과세 ${finTax.totalAll > 0 ? ((finTax.exemptTotal / finTax.totalAll) * 100).toFixed(1) : '0.0'}%</td>
-              <td class="td-main">${fmtNum(finTax.totalAll)}원</td>
-            </tr>
-          </tbody>
-        </table>
       </div>
     </div>
 
-    <!-- 2-C. 사적연금 저율 분리과세 진행률 (연 1,500만원 기준 · 비과세/퇴직금/공적연금 분리) -->
-    <div class="tax-card">
-      <div class="tax-card-head">
-        <span>■ 사적연금 저율 분리과세 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(연 1,500만원 기준 · 3.3~5.5% 저율과세 구간 관리)</span></span>
+    <!-- 5. 사적연금 저율 분리과세 진행률 (연 1,500만원 기준) -->
+    <div class="tax-card ${isCardCollapsed('tax_card_pen_tax')}" data-tax-card-id="tax_card_pen_tax">
+      <div class="tax-card-head" data-tax-card-toggle="tax_card_pen_tax">
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 사적연금 저율 분리과세 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(연 1,500만원 기준 · 3.3~5.5% 저율과세 구간 관리)</span></span></span>
         <span class="cat-level-pill" style="color:${penIncTone};">${penIncStatusPill}</span>
       </div>
+      <div class="tax-card-body">
+        <div class="tax-gauge-block">
+          <div class="tax-gauge-top">
+            <span>사적연금 과세 수령액 (세액공제분·운용수익 / 1,500만원)</span>
+            <span style="color:${penIncTone};">${penIncTax.pct.toFixed(1)}% (${fmtNum(penIncTax.privateTaxable)} / 15,000,000원)</span>
+          </div>
+          <div class="tax-bar-track">
+            <div class="tax-bar-fill" style="width:${penIncBarPct.toFixed(1)}%; background:${penIncTone};"></div>
+          </div>
+          <div class="tax-gauge-sub">
+            <span>1,500만원 이하: 3.3~5.5% 저율 분리과세 · 초과 시 16.5% 분리과세 또는 종합소득 합산 선택</span>
+            <span>${penIncTax.isExceeded ? `저율한도 초과 +${fmtNum(penIncTax.privateTaxable - penIncTax.limit)}원 (16.5% 분리과세 선택 유리 검토)` : `저율한도까지 ${fmtNum(penIncTax.remaining)}원 여유`}</span>
+          </div>
+        </div>
 
-      <div class="tax-gauge-block">
-        <div class="tax-gauge-top">
-          <span>사적연금 과세 수령액 (세액공제분·운용수익 / 1,500만원)</span>
-          <span style="color:${penIncTone};">${penIncTax.pct.toFixed(1)}% (${fmtNum(penIncTax.privateTaxable)} / 15,000,000원)</span>
+        <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
+          <table class="detail-table" style="min-width:440px;">
+            <thead>
+              <tr>
+                <th>연금소득 구분</th>
+                <th>과세 · 한도 적용</th>
+                <th>세부 내역 (${y}.01~${pad2(m)})</th>
+                <th>수령 누적</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="td-main">사적연금 과세 (세액공제분·운용수익)</td>
+                <td><span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">1,500만 한도 포함</span></td>
+                <td style="text-align:left; font-size:11px; color:var(--text-muted);">연금저축·IRP 과세 재원 (연 1,500만 이하 3.3~5.5% · 건보료 제외)</td>
+                <td class="td-main" style="color:${penIncTone};">${fmtNum(penIncTax.privateTaxable)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main">비과세 · 퇴직금 원금</td>
+                <td><span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">한도 제외 (비과세/감면)</span></td>
+                <td style="text-align:left; font-size:11px; color:var(--text-muted);">비과세 원금 ${fmtCompact(penIncTax.privateNonTaxable)} · 퇴직금 원금 ${fmtCompact(penIncTax.severancePrincipal)} (퇴직소득세 30~40% 감면)</td>
+                <td class="td-main" style="color:var(--col-income);">${fmtNum(penIncTax.exemptPrivateTotal)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main">공적연금 (국민연금 등)</td>
+                <td><span class="cat-mgr-count" style="color:var(--col-expense); border-color:var(--col-expense);">종소세 합산 (한도 제외)</span></td>
+                <td style="text-align:left; font-size:11px; color:var(--text-muted);">2002년 이후 납입분 종합과세 · 건강보험료 소득월액 반영</td>
+                <td class="td-main">${fmtNum(penIncTax.publicPension)}원</td>
+              </tr>
+              <tr style="background:var(--surface-2); font-weight:800;">
+                <td class="td-main">전체 연금소득 합계</td>
+                <td><span class="cat-mgr-count">대시보드 일치</span></td>
+                <td style="text-align:left; font-size:11px; color:var(--text-muted);">연금계좌 출금 [연금수령] 연동 + 수입 탭 연금소득 자동 합산</td>
+                <td class="td-main">${fmtNum(penIncTax.totalAll)}원</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-        <div class="tax-bar-track">
-          <div class="tax-bar-fill" style="width:${penIncBarPct.toFixed(1)}%; background:${penIncTone};"></div>
-        </div>
-        <div class="tax-gauge-sub">
-          <span>1,500만원 이하: 3.3~5.5% 저율 분리과세 · 초과 시 16.5% 분리과세 또는 종합소득 합산 선택</span>
-          <span>${penIncTax.isExceeded ? `저율한도 초과 +${fmtNum(penIncTax.privateTaxable - penIncTax.limit)}원 (16.5% 분리과세 선택 유리 검토)` : `저율한도까지 ${fmtNum(penIncTax.remaining)}원 여유`}</span>
-        </div>
-      </div>
-
-      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px; margin-top:6px;">
-        <table class="detail-table" style="min-width:440px;">
-          <thead>
-            <tr>
-              <th>연금소득 구분</th>
-              <th>과세 · 한도 적용</th>
-              <th>세부 내역 (${y}.01~${pad2(m)})</th>
-              <th>수령 누적</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td class="td-main">사적연금 과세 (세액공제분·운용수익)</td>
-              <td><span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">1,500만 한도 포함</span></td>
-              <td style="text-align:left; font-size:11px; color:var(--text-muted);">연금저축·IRP 과세 재원 (연 1,500만 이하 3.3~5.5% · 건보료 제외)</td>
-              <td class="td-main" style="color:${penIncTone};">${fmtNum(penIncTax.privateTaxable)}원</td>
-            </tr>
-            <tr>
-              <td class="td-main">비과세 · 퇴직금 원금</td>
-              <td><span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">한도 제외 (비과세/감면)</span></td>
-              <td style="text-align:left; font-size:11px; color:var(--text-muted);">비과세 원금 ${fmtCompact(penIncTax.privateNonTaxable)} · 퇴직금 원금 ${fmtCompact(penIncTax.severancePrincipal)} (퇴직소득세 30~40% 감면)</td>
-              <td class="td-main" style="color:var(--col-income);">${fmtNum(penIncTax.exemptPrivateTotal)}원</td>
-            </tr>
-            <tr>
-              <td class="td-main">공적연금 (국민연금 등)</td>
-              <td><span class="cat-mgr-count" style="color:var(--col-expense); border-color:var(--col-expense);">종소세 합산 (한도 제외)</span></td>
-              <td style="text-align:left; font-size:11px; color:var(--text-muted);">2002년 이후 납입분 종합과세 · 건강보험료 소득월액 반영</td>
-              <td class="td-main">${fmtNum(penIncTax.publicPension)}원</td>
-            </tr>
-            <tr style="background:var(--surface-2); font-weight:800;">
-              <td class="td-main">전체 연금소득 합계</td>
-              <td><span class="cat-mgr-count">대시보드 일치</span></td>
-              <td style="text-align:left; font-size:11px; color:var(--text-muted);">연금계좌 출금 [연금수령] 연동 + 수입 탭 연금소득 자동 합산</td>
-              <td class="td-main">${fmtNum(penIncTax.totalAll)}원</td>
-            </tr>
-          </tbody>
-        </table>
       </div>
     </div>
 
-    <!-- 3. 급여 공제항목 연간 누적표 -->
-    <div class="tax-card">
-      <div class="tax-card-head">
-        <span>■ ${y}년 급여 공제항목 누적 현황 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(4대보험 전액 소득공제 · 기납부세액)</span></span>
+    <!-- 6. 급여 공제항목 연간 누적표 -->
+    <div class="tax-card ${isCardCollapsed('tax_card_payroll')}" data-tax-card-id="tax_card_payroll">
+      <div class="tax-card-head" data-tax-card-toggle="tax_card_payroll">
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ ${y}년 급여 공제항목 누적 현황 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(4대보험 전액 소득공제 · 기납부세액)</span></span></span>
         <button type="button" class="btn-mini accent" id="taxJumpPayrollBtn">+ 급여명세서 등록</button>
       </div>
+      <div class="tax-card-body">
+        <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+          <table class="detail-table" style="min-width:440px;">
+            <thead>
+              <tr>
+                <th>공제 항목</th>
+                <th>연말정산 구분</th>
+                <th>당월 (${m}월)</th>
+                <th>${y}년 누적 (1~${m}월)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="td-main">소득세</td><td><span class="payroll-link-pill">기납부세액</span></td><td>${fmtNum(curDed.incomeTax)}원</td><td class="td-main" style="color:var(--col-purple);">${fmtNum(ytdDed.incomeTax)}원</td></tr>
+              <tr><td class="td-main">지방소득세</td><td><span class="payroll-link-pill">기납부세액</span></td><td>${fmtNum(curDed.localIncomeTax)}원</td><td class="td-main" style="color:var(--col-purple);">${fmtNum(ytdDed.localIncomeTax)}원</td></tr>
+              <tr><td class="td-main">국민연금</td><td><span class="cat-mgr-count">연금보험료 공제 100%</span></td><td>${fmtNum(curDed.nationalPension)}원</td><td class="td-main">${fmtNum(ytdDed.nationalPension)}원</td></tr>
+              <tr><td class="td-main">건강보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.healthInsurance)}원</td><td class="td-main">${fmtNum(ytdDed.healthInsurance)}원</td></tr>
+              <tr><td class="td-main">장기요양보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.longTermCare)}원</td><td class="td-main">${fmtNum(ytdDed.longTermCare)}원</td></tr>
+              <tr><td class="td-main">고용보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.employmentInsurance)}원</td><td class="td-main">${fmtNum(ytdDed.employmentInsurance)}원</td></tr>
+              ${ytdDed.other > 0 ? `<tr><td class="td-main">기타공제</td><td><span class="cat-mgr-count">비공제/기타</span></td><td>${fmtNum(curDed.other)}원</td><td>${fmtNum(ytdDed.other)}원</td></tr>` : ''}
+              <tr style="background:var(--surface-2); font-weight:800;">
+                <td class="td-main">합계 (세금 ${fmtCompact(ytdPrepaidTax)} · 4대보험 ${fmtCompact(ytdSocialIns)})</td>
+                <td></td>
+                <td class="td-main">${fmtNum(curDed.incomeTax + curDed.localIncomeTax + curDed.nationalPension + curDed.healthInsurance + curDed.longTermCare + curDed.employmentInsurance + curDed.other)}원</td>
+                <td class="td-main" style="color:var(--col-expense);">${fmtNum(ytdPrepaidTax + ytdSocialIns + ytdDed.other)}원</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
 
-      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
-        <table class="detail-table" style="min-width:440px;">
-          <thead>
-            <tr>
-              <th>공제 항목</th>
-              <th>연말정산 구분</th>
-              <th>당월 (${m}월)</th>
-              <th>${y}년 누적 (1~${m}월)</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td class="td-main">소득세</td><td><span class="payroll-link-pill">기납부세액</span></td><td>${fmtNum(curDed.incomeTax)}원</td><td class="td-main" style="color:var(--col-purple);">${fmtNum(ytdDed.incomeTax)}원</td></tr>
-            <tr><td class="td-main">지방소득세</td><td><span class="payroll-link-pill">기납부세액</span></td><td>${fmtNum(curDed.localIncomeTax)}원</td><td class="td-main" style="color:var(--col-purple);">${fmtNum(ytdDed.localIncomeTax)}원</td></tr>
-            <tr><td class="td-main">국민연금</td><td><span class="cat-mgr-count">연금보험료 공제 100%</span></td><td>${fmtNum(curDed.nationalPension)}원</td><td class="td-main">${fmtNum(ytdDed.nationalPension)}원</td></tr>
-            <tr><td class="td-main">건강보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.healthInsurance)}원</td><td class="td-main">${fmtNum(ytdDed.healthInsurance)}원</td></tr>
-            <tr><td class="td-main">장기요양보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.longTermCare)}원</td><td class="td-main">${fmtNum(ytdDed.longTermCare)}원</td></tr>
-            <tr><td class="td-main">고용보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.employmentInsurance)}원</td><td class="td-main">${fmtNum(ytdDed.employmentInsurance)}원</td></tr>
-            ${ytdDed.other > 0 ? `<tr><td class="td-main">기타공제</td><td><span class="cat-mgr-count">비공제/기타</span></td><td>${fmtNum(curDed.other)}원</td><td>${fmtNum(ytdDed.other)}원</td></tr>` : ''}
-            <tr style="background:var(--surface-2); font-weight:800;">
-              <td class="td-main">합계 (세금 ${fmtCompact(ytdPrepaidTax)} · 4대보험 ${fmtCompact(ytdSocialIns)})</td>
-              <td></td>
-              <td class="td-main">${fmtNum(curDed.incomeTax + curDed.localIncomeTax + curDed.nationalPension + curDed.healthInsurance + curDed.longTermCare + curDed.employmentInsurance + curDed.other)}원</td>
-              <td class="td-main" style="color:var(--col-expense);">${fmtNum(ytdPrepaidTax + ytdSocialIns + ytdDed.other)}원</td>
-            </tr>
-          </tbody>
-        </table>
+        <div style="font-size:11px; font-weight:700; color:var(--text-muted); margin-top:9px;">${y}년 월별 급여명세서 등록 현황 (${monthCnt}/12개월)</div>
+        <div class="tax-month-grid">${monthCellsHtml}</div>
       </div>
-
-      <div style="font-size:11px; font-weight:700; color:var(--text-muted); margin-top:9px;">${y}년 월별 급여명세서 등록 현황 (${monthCnt}/12개월)</div>
-      <div class="tax-month-grid">${monthCellsHtml}</div>
     </div>
   `;
 
@@ -932,18 +904,109 @@ function renderTaxProgressSubAnalysis() {
   }
   const openTaxMapBtn = document.getElementById('taxOpenMapSettingsBtn');
   if (openTaxMapBtn) {
-    openTaxMapBtn.addEventListener('click', () => {
+    openTaxMapBtn.addEventListener('click', e => {
+      e.stopPropagation();
       if (typeof openTaxMappingModal === 'function') openTaxMappingModal();
     });
   }
   const jumpBtn2 = document.getElementById('taxJumpPayrollBtn');
   if (jumpBtn2) {
-    jumpBtn2.addEventListener('click', () => {
+    jumpBtn2.addEventListener('click', e => {
+      e.stopPropagation();
       const inputNav = document.querySelector('.nav-btn[data-tab="input"]');
       if (inputNav) inputNav.click();
       const incTypeBtn = document.querySelector('.input-type-btn[data-input-type="income"]');
       if (incTypeBtn) incTypeBtn.click();
       setIncomeInputSubMode('payroll');
+    });
+  }
+
+  // Card-by-card collapse/expand toggles
+  document.querySelectorAll('#expenseAnalysisContainer [data-tax-card-toggle]').forEach(hdr => {
+    hdr.addEventListener('click', () => {
+      const cid = hdr.dataset.taxCardToggle;
+      const card = hdr.closest('.tax-card');
+      if (!card) return;
+      const nowCollapsed = card.classList.toggle('collapsed');
+      if (nowCollapsed) taxCardCollapsedSet.add(cid);
+      else taxCardCollapsedSet.delete(cid);
+    });
+  });
+  const expAllTaxBtn = document.getElementById('expandAllTaxCardsBtn');
+  if (expAllTaxBtn) {
+    expAllTaxBtn.addEventListener('click', () => {
+      taxCardCollapsedSet.clear();
+      document.querySelectorAll('#expenseAnalysisContainer .tax-card').forEach(c => c.classList.remove('collapsed'));
+    });
+  }
+  const colAllTaxBtn = document.getElementById('collapseAllTaxCardsBtn');
+  if (colAllTaxBtn) {
+    colAllTaxBtn.addEventListener('click', () => {
+      document.querySelectorAll('#expenseAnalysisContainer .tax-card[data-tax-card-id]').forEach(c => {
+        c.classList.add('collapsed');
+        taxCardCollapsedSet.add(c.dataset.taxCardId);
+      });
+    });
+  }
+
+  // Comma formatting for housing & other deduction inputs
+  ['taxHousingSavingInp', 'taxJeonseRepayInp', 'taxMortgageIntInp', 'taxYellowUmbrellaInp', 'taxLongTermFundInp', 'taxVentureInvestInp', 'taxOtherIncomeDedInp'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', () => {
+      const fmt = formatCommaInputStr(el.value, false);
+      if (el.value !== fmt) el.value = fmt;
+    });
+  });
+
+  const yKey = String(y);
+  const saveHousingBtn = document.getElementById('saveTaxHousingBtn');
+  if (saveHousingBtn) {
+    saveHousingBtn.addEventListener('click', () => {
+      ensureTaxCategoryRules(state);
+      const cur = Object.assign({}, state.taxExtraInputs[yKey] || {});
+      const parseOpt = (id) => {
+        const raw = String((document.getElementById(id) && document.getElementById(id).value) || '').trim();
+        return raw === '' ? null : Math.max(0, parseNum(raw));
+      };
+      cur.housingSaving = parseOpt('taxHousingSavingInp');
+      cur.jeonseRepay = parseOpt('taxJeonseRepayInp');
+      cur.mortgageInterest = parseOpt('taxMortgageIntInp');
+      const mLimEl = document.getElementById('taxMortgageLimitSel');
+      cur.mortgageLimit = mLimEl ? (Number(mLimEl.value) || 20000000) : 20000000;
+      state.taxExtraInputs[yKey] = cur;
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast(`${y}년 주택자금 소득공제 내역이 저장되었습니다.`);
+    });
+  }
+  const resetHousingBtn = document.getElementById('resetTaxHousingBtn');
+  if (resetHousingBtn) {
+    resetHousingBtn.addEventListener('click', () => {
+      ensureTaxCategoryRules(state);
+      const cur = Object.assign({}, state.taxExtraInputs[yKey] || {});
+      cur.housingSaving = null;
+      cur.jeonseRepay = null;
+      cur.mortgageInterest = null;
+      state.taxExtraInputs[yKey] = cur;
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast(`${y}년 주택자금 항목을 자산·부채 원장 자동집계로 복원했습니다.`);
+    });
+  }
+  const saveOtherDedBtn = document.getElementById('saveTaxOtherDedBtn');
+  if (saveOtherDedBtn) {
+    saveOtherDedBtn.addEventListener('click', () => {
+      ensureTaxCategoryRules(state);
+      const cur = Object.assign({}, state.taxExtraInputs[yKey] || {});
+      cur.yellowUmbrella = Math.max(0, parseNum(document.getElementById('taxYellowUmbrellaInp') && document.getElementById('taxYellowUmbrellaInp').value));
+      cur.longTermFund = Math.max(0, parseNum(document.getElementById('taxLongTermFundInp') && document.getElementById('taxLongTermFundInp').value));
+      cur.ventureInvest = Math.max(0, parseNum(document.getElementById('taxVentureInvestInp') && document.getElementById('taxVentureInvestInp').value));
+      cur.otherIncomeDed = Math.max(0, parseNum(document.getElementById('taxOtherIncomeDedInp') && document.getElementById('taxOtherIncomeDedInp').value));
+      state.taxExtraInputs[yKey] = cur;
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast(`${y}년 그 밖의 소득공제 내역이 저장되었습니다.`);
     });
   }
 }
@@ -1089,20 +1152,22 @@ function renderExpenseSubAnalysis() {
 
         return `
           <div class="product-block">
-            <div class="product-top-row exp-ytd-grid">
-              <div class="product-name"><span class="product-dot"></span><span>${prod.name}</span>${prodTierPillHtml}</div>
+            <div class="product-top-row exp-ytd-grid" data-prod-toggle title="클릭하여 카드별 실적·혜택 접기/펼치기">
+              <div class="product-name"><span class="prod-caret">▼</span><span class="product-dot"></span><span>${prod.name}</span>${prodTierPillHtml}</div>
               <div class="num-cell prev">${fmtNum(pPrev)}원</div>
               <div class="num-cell cur">${fmtNum(pCur)}원</div>
               <div class="num-cell next">${fmtNum(pNext)}원</div>
               <div class="num-cell ytd ytd-landscape-col">${fmtNum(pYtd)}원</div>
             </div>
-            <div class="product-inline-metrics">
-              <div class="inline-metric-cell"><span class="im-label">${isBillBasis ? '전월회수' : '전월실적'}${!tierStatus.isNoPerf ? ` <strong style="color:${isBillBasis ? 'var(--col-teal)' : 'var(--col-asset)'};">[기준]</strong>` : ''}</span><span class="im-val-group"><span class="im-num">${fmtNum(prevPerfAmt)}원</span><span class="im-tag ${prevEval.tagCls}">${prevEval.shortTag}</span></span></div>
-              <div class="inline-metric-cell"><span class="im-label">${isBillBasis ? '금월회수' : '금월실적'}</span><span class="im-val-group"><span class="im-num">${fmtNum(curPerfAmt)}원</span><span class="im-tag ${curEval.tagCls}">${curEval.shortTag}</span></span></div>
-              <div class="inline-metric-cell"><span class="im-label">혜택</span><span class="im-val-group">${benMetricValHtml}</span></div>
+            <div class="product-detail-body">
+              <div class="product-inline-metrics">
+                <div class="inline-metric-cell"><span class="im-label">${isBillBasis ? '전월회수' : '전월실적'}${!tierStatus.isNoPerf ? ` <strong style="color:${isBillBasis ? 'var(--col-teal)' : 'var(--col-asset)'};">[기준]</strong>` : ''}</span><span class="im-val-group"><span class="im-num">${fmtNum(prevPerfAmt)}원</span><span class="im-tag ${prevEval.tagCls}">${prevEval.shortTag}</span></span></div>
+                <div class="inline-metric-cell"><span class="im-label">${isBillBasis ? '금월회수' : '금월실적'}</span><span class="im-val-group"><span class="im-num">${fmtNum(curPerfAmt)}원</span><span class="im-tag ${curEval.tagCls}">${curEval.shortTag}</span></span></div>
+                <div class="inline-metric-cell"><span class="im-label">혜택</span><span class="im-val-group">${benMetricValHtml}</span></div>
+              </div>
+              ${(Array.isArray(prod.perfExcludedCats) && prod.perfExcludedCats.length) ? `<div class="prod-perf-excl-note" title="실적제외 전체: ${prod.perfExcludedCats.join(', ')}"><span class="prod-perf-excl-tag">실적제외</span><span>${prod.perfExcludedCats.slice(0, 6).join(' · ')}${prod.perfExcludedCats.length > 6 ? ` 외 ${prod.perfExcludedCats.length - 6}건` : ''}</span></div>` : ''}
+              ${serviceCatsHtml ? `<div class="service-cat-list">${serviceCatsHtml}</div>` : ''}
             </div>
-            ${(Array.isArray(prod.perfExcludedCats) && prod.perfExcludedCats.length) ? `<div class="prod-perf-excl-note" title="실적제외 전체: ${prod.perfExcludedCats.join(', ')}"><span class="prod-perf-excl-tag">실적제외</span><span>${prod.perfExcludedCats.slice(0, 6).join(' · ')}${prod.perfExcludedCats.length > 6 ? ` 외 ${prod.perfExcludedCats.length - 6}건` : ''}</span></div>` : ''}
-            ${serviceCatsHtml ? `<div class="service-cat-list">${serviceCatsHtml}</div>` : ''}
           </div>
         `;
       }).join('');
@@ -1437,6 +1502,9 @@ function renderExpenseSubAnalysis() {
   document.querySelectorAll('#expenseAnalysisContainer .inst-header').forEach(hdr => {
     hdr.addEventListener('click', () => hdr.parentElement.classList.toggle('collapsed'));
   });
+  document.querySelectorAll('#expenseAnalysisContainer [data-prod-toggle]').forEach(row => {
+    row.addEventListener('click', () => row.parentElement.classList.toggle('collapsed'));
+  });
   document.querySelectorAll('#expenseAnalysisContainer [data-inst-move]').forEach(btn => {
     btn.addEventListener('click', e => {
       e.stopPropagation();
@@ -1467,6 +1535,6 @@ function renderExpenseSubAnalysis() {
     });
   }
   const expBtn = document.getElementById('expandAllInstBtn'), colBtn = document.getElementById('collapseAllInstBtn');
-  if (expBtn) expBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block').forEach(b => b.classList.remove('collapsed')));
-  if (colBtn) colBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block').forEach(b => b.classList.add('collapsed')));
+  if (expBtn) expBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block, #expenseAnalysisContainer .product-block').forEach(b => b.classList.remove('collapsed')));
+  if (colBtn) colBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block, #expenseAnalysisContainer .product-block').forEach(b => b.classList.add('collapsed')));
 }

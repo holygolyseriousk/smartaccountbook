@@ -125,6 +125,7 @@ function calcAssetGroupTotal(group) {
 
 function getDefaultTaxCategoryRules() {
   return {
+    insurance: [],
     medical: [],
     transit: [],
     culture: [],
@@ -142,14 +143,24 @@ function ensureTaxCategoryRules(targetState) {
   const def = getDefaultTaxCategoryRules();
   if (!targetState.taxCategoryRules || typeof targetState.taxCategoryRules !== 'object') {
     targetState.taxCategoryRules = def;
-    return;
   }
   const r = targetState.taxCategoryRules;
-  ['medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded'].forEach(k => {
+  ['insurance', 'medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded'].forEach(k => {
     if (!Array.isArray(r[k])) r[k] = [];
   });
+  // v36.66: 기존 excluded에 '보험료'가 매핑되어 있으면 최초 1회 insurance 버킷에도 자동 시드
+  if (!r._insuranceSeeded && r.insurance.length === 0) {
+    const insMatches = (r.excluded || []).filter(p => /보험료/.test(String(p || '')));
+    if (insMatches.length) {
+      r.insurance = insMatches.slice();
+    }
+    r._insuranceSeeded = true;
+  }
   if (!Array.isArray(r.marketKeywords)) {
     r.marketKeywords = def.marketKeywords.slice();
+  }
+  if (!targetState.taxExtraInputs || typeof targetState.taxExtraInputs !== 'object') {
+    targetState.taxExtraInputs = {};
   }
 }
 
@@ -169,6 +180,7 @@ function getDefaultState() {
     annualSalaryOverride: 0,
     nationalPensionBase: { amount: 0, asOfDate: '', memo: '' },
     taxCategoryRules: getDefaultTaxCategoryRules(),
+    taxExtraInputs: {},
     payrollRecords: [],
     incomeTransactions: [],
     debtTransactions: [],

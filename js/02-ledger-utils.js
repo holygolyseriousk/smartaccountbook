@@ -3886,6 +3886,7 @@ if (typeof document !== 'undefined') {
 
 /* ================= YEAR-END TAX 2-TRACK CLASSIFICATION ENGINE (v36.47) ================= */
 const TAX_RULE_BUCKETS = [
+  { key: 'insurance', label: '보험료 세액공제',    short: '보험료(12%)',    color: '#0369a1', track: 'B', desc: '보장성보험 연 100만원 한도 12% 세액공제 (최대 12만원 · 카드 소득공제 제외)' },
   { key: 'medical',   label: '의료비 세액공제',    short: '의료비(15%)',    color: '#e11d48', track: 'B', desc: '총급여 3% 초과분 15% 세액공제 · 카드/현금 소득공제와 중복 적용' },
   { key: 'transit',   label: '대중교통 추가공제',  short: '대중교통(40%)',  color: '#0284c7', track: 'A', desc: '버스·지하철·기차 등 40% 추가한도 적용 (택시·주유 제외)' },
   { key: 'culture',   label: '도서·공연·문화비',   short: '문화비(30%)',    color: '#7c3aed', track: 'A', desc: '총급여 7천만원 이하 시 30% 추가한도 (초과 시 일반 카드분)' },
@@ -3929,7 +3930,11 @@ function isTradMarketByKeywordOrPay(memo, payProd, payInst) {
 function classifyExpenseForYearEndTax(tx, refAnnualSalary = 60000000) {
   ensureTaxCategoryRules(state);
   const matched = getMatchedTaxBucketsForCategory(tx.cat1, tx.cat2, tx.cat3);
+  const hasInsRules = Array.isArray(state.taxCategoryRules && state.taxCategoryRules.insurance) && state.taxCategoryRules.insurance.length > 0;
+  const autoInsFallback = !hasInsRules && (String(tx.cat3 || '').trim() === '보험료' || String(tx.cat2 || '').trim() === '보험료');
+  const isInsurance = matched.has('insurance') || autoInsFallback;
   const specialCredits = [];
+  if (isInsurance) specialCredits.push('insurance');
   ['medical', 'education', 'donation', 'rent'].forEach(k => {
     if (matched.has(k)) specialCredits.push(k);
   });
@@ -3948,9 +3953,9 @@ function classifyExpenseForYearEndTax(tx, refAnnualSalary = 60000000) {
   } else if (tx.includeTax === false) {
     cardBucket = 'excluded';
     cardLabel = '연말정산 제외';
-  } else if (matched.has('excluded') || matched.has('donation') || matched.has('rent')) {
+  } else if (matched.has('excluded') || isInsurance || matched.has('donation') || matched.has('rent')) {
     cardBucket = 'excluded';
-    cardLabel = matched.has('donation') ? '카드제외(기부)' : (matched.has('rent') ? '카드제외(월세)' : '소득공제 제외');
+    cardLabel = isInsurance ? '카드제외(보험)' : (matched.has('donation') ? '카드제외(기부)' : (matched.has('rent') ? '카드제외(월세)' : '소득공제 제외'));
   } else if (isMarket) {
     cardBucket = 'market';
     cardLabel = '전통시장(40%)';
@@ -3997,7 +4002,7 @@ function classifyExpenseForYearEndTax(tx, refAnnualSalary = 60000000) {
 
 function getSuggestedTaxRulesFromExpenseCategories() {
   ensureCategoryHierarchy(state);
-  const sug = { medical: [], transit: [], culture: [], market: [], education: [], donation: [], rent: [], excluded: [] };
+  const sug = { insurance: [], medical: [], transit: [], culture: [], market: [], education: [], donation: [], rent: [], excluded: [] };
   const addUniq = (k, p) => { if (!sug[k].includes(p)) sug[k].push(p); };
 
   const expCats = (state.categories && state.categories.expense) || [];
@@ -4030,9 +4035,196 @@ function getSuggestedTaxRulesFromExpenseCategories() {
         else if (/학원|등록금|수업료|교복|교육/.test(n3)) addUniq('education', p3);
         else if (/기부|후원|헌금/.test(n3)) addUniq('donation', p3);
         else if (/월세/.test(n3)) addUniq('rent', p3);
+        else if (/보험료/.test(n3)) { addUniq('insurance', p3); addUniq('excluded', p3); }
         else if (/보험|세금|재산세|자동차세|공과금|관리비|전기|수도|가스|통신|상품권/.test(n3)) addUniq('excluded', p3);
       });
     });
   });
   return sug;
+}
+
+
+/* ================= HOUSING & OTHER INCOME DEDUCTION ENGINE (v36.66) ================= */
+function getTaxExtraInputForYear(year) {
+  ensureTaxCategoryRules(state);
+  const yk = String(year || state.currentYear);
+  const raw = (state.taxExtraInputs && state.taxExtraInputs[yk]) || {};
+  return {
+    housingSaving: raw.housingSaving !== undefined && raw.housingSaving !== null && raw.housingSaving !== '' ? Number(raw.housingSaving) : null,
+    jeonseRepay: raw.jeonseRepay !== undefined && raw.jeonseRepay !== null && raw.jeonseRepay !== '' ? Number(raw.jeonseRepay) : null,
+    mortgageInterest: raw.mortgageInterest !== undefined && raw.mortgageInterest !== null && raw.mortgageInterest !== '' ? Number(raw.mortgageInterest) : null,
+    mortgageLimit: Number(raw.mortgageLimit) > 0 ? Number(raw.mortgageLimit) : 20000000,
+    yellowUmbrella: Math.max(0, Number(raw.yellowUmbrella) || 0),
+    longTermFund: Math.max(0, Number(raw.longTermFund) || 0),
+    ventureInvest: Math.max(0, Number(raw.ventureInvest) || 0),
+    otherIncomeDed: Math.max(0, Number(raw.otherIncomeDed) || 0)
+  };
+}
+
+function computeHousingAndOtherDeductions(targetYear, targetMonth, refAnnualSalary = 60000000, filterUserFn = null) {
+  const y = Number(targetYear) || state.currentYear;
+  const m = Number(targetMonth) || state.currentMonth;
+  const yearPrefix = `${y}-`;
+  const cutoffYM = ymKey(y, m);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+
+  // 1) Auto 주택청약저축 납입액 (from assetTransactions)
+  let autoHousingSaving = 0;
+  (state.assetTransactions || []).forEach(tx => {
+    if ((tx.action || 'acquire') !== 'acquire') return;
+    if (!passUser(tx.owner)) return;
+    const textPool = `${tx.category || ''} ${tx.account || ''} ${tx.itemName || ''}`;
+    if (!/청약/.test(textPool)) return;
+    const dType = tx.depositType || (/적금|청약/.test(textPool) ? 'installment' : 'deposit');
+    if (dType === 'installment' && Number(tx.monthlyAmount) > 0 && Array.isArray(tx.paidRounds) && tx.date) {
+      const [sy, sm] = tx.date.split('-').map(Number);
+      const mAmt = Number(tx.monthlyAmount) || 0;
+      tx.paidRounds.forEach(rNo => {
+        const rn = Number(rNo);
+        if (!(rn >= 1)) return;
+        const mo = shiftYM(sy, sm, rn - 1);
+        const mk = ymKey(mo.y, mo.m);
+        if (mk.startsWith(yearPrefix) && mk <= cutoffYM) {
+          autoHousingSaving += mAmt;
+        }
+      });
+    } else if (tx.date) {
+      const ym = tx.date.slice(0, 7);
+      if (ym.startsWith(yearPrefix) && ym <= cutoffYM) {
+        autoHousingSaving += Number(tx.amount) || 0;
+      }
+    }
+  });
+
+  // 2) Auto 전세자금대출 원리금상환 & 주택담보대출 이자상환 (from debtTransactions)
+  let autoJeonseRepay = 0;
+  let autoMortgageInterest = 0;
+  const allDebts = state.debtTransactions || [];
+
+  allDebts.forEach(tx => {
+    if (!passUser(tx.debtor)) return;
+    const textPool = `${tx.category || ''} ${tx.account || ''} ${tx.itemName || ''} ${tx.propertyName || ''} ${tx.memo || ''}`;
+    const isJeonseLoan = /전세자금|전세대출|임차차입/.test(textPool) && !/보증금/.test(String(tx.category || ''));
+    const isMortgageLoan = /주택담보|주담대|보금자리론|디딤돌|모기지/.test(textPool);
+    if (!isJeonseLoan && !isMortgageLoan) return;
+
+    const act = tx.action || 'start';
+    if (act === 'repay') {
+      const rYM = (tx.startDate || '').slice(0, 7);
+      if (isJeonseLoan && rYM.startsWith(yearPrefix) && rYM <= cutoffYM) {
+        autoJeonseRepay += Number(tx.amount) || 0;
+      }
+      return;
+    }
+
+    const linkedRepays = typeof getLinkedRepaysForLoan === 'function' ? getLinkedRepaysForLoan(tx, allDebts) : [];
+    for (let mo = 1; mo <= m; mo++) {
+      const res = typeof computeLoanInterestForMonth === 'function'
+        ? computeLoanInterestForMonth(tx, y, mo, linkedRepays)
+        : { balance: 0, interest: 0 };
+      const intAmt = Number(res.interest) || 0;
+      if (isMortgageLoan) {
+        autoMortgageInterest += intAmt;
+      } else if (isJeonseLoan) {
+        autoJeonseRepay += intAmt;
+        // Include scheduled monthly principal repayment for amortizing jeonse loans
+        if (tx.repayType === 'principal' || tx.repayType === 'equal') {
+          const [sy, sm] = (tx.startDate || '').split('-').map(Number);
+          const endYM = (tx.endDate || '').slice(0, 7);
+          const totalM = endYM ? Math.max(1, (Number(endYM.slice(0, 4)) - sy) * 12 + (Number(endYM.slice(5, 7)) - sm)) : 12;
+          const elapsed = (y - sy) * 12 + (mo - sm);
+          if (elapsed >= 0 && elapsed < totalM && res.balance > 0) {
+            const principal = Number(tx.amount) || 0;
+            const rMon = ((Number(tx.rate) || 0) / 100) / 12;
+            if (tx.repayType === 'principal') {
+              autoJeonseRepay += Math.round(principal / totalM);
+            } else if (rMon > 0) {
+              const powN = Math.pow(1 + rMon, totalM);
+              const pmt = principal * (rMon * powN) / (powN - 1);
+              autoJeonseRepay += Math.max(0, Math.round(pmt - intAmt));
+            }
+          }
+        }
+      }
+    }
+  });
+
+  const saved = getTaxExtraInputForYear(y);
+  const housingSavingPaid = saved.housingSaving !== null ? Math.max(0, saved.housingSaving) : Math.round(autoHousingSaving);
+  const jeonseRepayPaid = saved.jeonseRepay !== null ? Math.max(0, saved.jeonseRepay) : Math.round(autoJeonseRepay);
+  const mortgageInterestPaid = saved.mortgageInterest !== null ? Math.max(0, saved.mortgageInterest) : Math.round(autoMortgageInterest);
+  const mortgageLimit = saved.mortgageLimit;
+
+  // Housing deduction rules (2024~2026)
+  const isHousingSavingEligible = Number(refAnnualSalary || 0) <= 70000000;
+  const housingSavingBaseCap = 3000000; // 연 300만원 한도 × 40% = 120만원
+  const housingSavingDed = isHousingSavingEligible
+    ? Math.round(Math.min(housingSavingPaid, housingSavingBaseCap) * 0.40)
+    : 0;
+  const jeonseRawDed = Math.round(jeonseRepayPaid * 0.40);
+  const savingAndJeonseCap = 4000000; // 청약저축 + 전세자금대출 공제 합산 400만원 한도
+  const jeonseDed = Math.min(jeonseRawDed, Math.max(0, savingAndJeonseCap - housingSavingDed));
+  const combinedSavingJeonseDed = Math.min(savingAndJeonseCap, housingSavingDed + jeonseDed);
+
+  const mortgageDedRaw = Math.min(mortgageInterestPaid, mortgageLimit);
+  // 장기주택저당차입금 이자공제가 있는 경우 청약·전세 공제와 합산해 주담대 한도 적용
+  const totalHousingDed = mortgageInterestPaid > 0
+    ? Math.min(mortgageLimit, combinedSavingJeonseDed + mortgageDedRaw)
+    : combinedSavingJeonseDed;
+
+  // Other income deductions (그 밖의 소득공제)
+  const yellowLimit = refAnnualSalary <= 40000000 ? 6000000 : (refAnnualSalary <= 100000000 ? 4000000 : 2000000);
+  const yellowDed = Math.min(saved.yellowUmbrella, yellowLimit);
+
+  const longTermFundCap = 6000000; // 연 600만원 한도 × 40% = 240만원
+  const longTermFundDed = Math.round(Math.min(saved.longTermFund, longTermFundCap) * 0.40);
+
+  // 벤처투자/투자조합출자: 3천만 이하 100%, 3천~5천만 70%, 5천만 초과 30% (종합소득 50% 한도)
+  const vPaid = saved.ventureInvest;
+  const vRaw = Math.min(vPaid, 30000000) * 1.0
+    + Math.min(Math.max(0, vPaid - 30000000), 20000000) * 0.7
+    + Math.max(0, vPaid - 50000000) * 0.3;
+  const ventureCap = Math.round(Math.max(0, Number(refAnnualSalary) || 0) * 0.5);
+  const ventureDed = Math.round(Math.min(vRaw, ventureCap));
+
+  const otherDed = saved.otherIncomeDed;
+  const totalOtherDed = yellowDed + longTermFundDed + ventureDed + otherDed;
+
+  return {
+    housing: {
+      autoHousingSaving: Math.round(autoHousingSaving),
+      autoJeonseRepay: Math.round(autoJeonseRepay),
+      autoMortgageInterest: Math.round(autoMortgageInterest),
+      isManualSaving: saved.housingSaving !== null,
+      isManualJeonse: saved.jeonseRepay !== null,
+      isManualMortgage: saved.mortgageInterest !== null,
+      housingSavingPaid,
+      housingSavingBaseCap,
+      isHousingSavingEligible,
+      housingSavingDed,
+      jeonseRepayPaid,
+      jeonseDed,
+      savingAndJeonseCap,
+      combinedSavingJeonseDed,
+      mortgageInterestPaid,
+      mortgageLimit,
+      mortgageDed: mortgageDedRaw,
+      totalDed: totalHousingDed
+    },
+    other: {
+      yellowPaid: saved.yellowUmbrella,
+      yellowLimit,
+      yellowDed,
+      longTermFundPaid: saved.longTermFund,
+      longTermFundCap,
+      longTermFundDed,
+      venturePaid: vPaid,
+      ventureCap,
+      ventureDed,
+      otherPaid: otherDed,
+      otherDed,
+      totalDed: totalOtherDed
+    }
+  };
 }
