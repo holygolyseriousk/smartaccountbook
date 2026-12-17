@@ -2146,3 +2146,43 @@
   color: var(--col-teal);
   border: 1px solid color-mix(in srgb, var(--col-teal) 42%, transparent);
 }
+
+
+/* ================= v36.65: 가로모드 전용 연간 누계 (사용자별 소비분석 · 금융사/결제수단/상품별 청구금액) ================= */
+.ytd-landscape-col,
+.ytd-landscape-inline {
+  display: none !important;
+}
+
+@media (orientation: landscape) and (min-width: 720px) {
+  th.ytd-landscape-col,
+  td.ytd-landscape-col {
+    display: table-cell !important;
+  }
+  .ytd-landscape-inline {
+    display: inline !important;
+  }
+  .exp-ytd-grid {
+    grid-template-columns: minmax(190px, 1fr) 98px 104px 98px 112px !important;
+  }
+  .exp-ytd-grid > .ytd-landscape-col {
+    display: block !important;
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    color: var(--col-purple);
+    font-weight: 800;
+  }
+}
+
+@media (orientation: landscape) and (min-width: 1024px) {
+  .exp-ytd-grid {
+    grid-template-columns: minmax(240px, 1fr) 120px 128px 120px 138px !important;
+  }
+}
+
+@media (orientation: landscape) and (min-width: 1280px) {
+  .exp-ytd-grid {
+    grid-template-columns: minmax(280px, 1fr) 132px 140px 132px 152px !important;
+  }
+}

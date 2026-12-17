@@ -7,13 +7,14 @@ function computeFilteredPaymentStats(y, m, prev, next) {
   const prevKey = ymKey(prev.y, prev.m);
   const curKey = ymKey(y, m);
   const nextKey = ymKey(next.y, next.m);
+  const yearPrefix = `${y}-`;
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
   const prodStats = new Map();
 
   const getEntry = (instName, payType, prodName) => {
     const k = `${instName}|${payType}|${prodName}`;
     if (!prodStats.has(k)) {
-      prodStats.set(k, { prev: 0, cur: 0, next: 0, unpaidFuture: 0, curUsage: 0, prevPerf: 0, curPerf: 0, prevBillPerf: 0, curBillPerf: 0, benByKey: new Map(), unmatchedBen: 0, unmatchedCnt: 0 });
+      prodStats.set(k, { prev: 0, cur: 0, next: 0, ytd: 0, unpaidFuture: 0, curUsage: 0, prevPerf: 0, curPerf: 0, prevBillPerf: 0, curBillPerf: 0, benByKey: new Map(), unmatchedBen: 0, unmatchedCnt: 0 });
     }
     return prodStats.get(k);
   };
@@ -30,7 +31,9 @@ function computeFilteredPaymentStats(y, m, prev, next) {
     if (eff.billByYM[curKey])  entry.cur  += eff.billByYM[curKey];
     if (eff.billByYM[nextKey]) entry.next += eff.billByYM[nextKey];
     Object.entries(eff.billByYM || {}).forEach(([mk, amt]) => {
-      if (mk > curKey && amt) entry.unpaidFuture += amt;
+      if (!amt) return;
+      if (mk.startsWith(yearPrefix) && mk <= curKey) entry.ytd += amt;
+      if (mk > curKey) entry.unpaidFuture += amt;
     });
 
     if (eff.catByYM && eff.catByYM[curKey]) entry.curUsage += eff.catByYM[curKey];
@@ -967,19 +970,19 @@ function renderExpenseSubAnalysis() {
   const hasRecordedExpTxs = (state.expenseTransactions || []).length > 0;
 
   const hierarchy = state.paymentHierarchy || [];
-  let grandPrev = 0, grandCur = 0, grandNext = 0, grandBenefit = 0;
-  let cardPrevSum = 0, cardCurSum = 0, cardNextSum = 0, cardBlockCount = 0;
-  let cashPrevSum = 0, cashCurSum = 0, cashNextSum = 0, cashBlockCount = 0;
+  let grandPrev = 0, grandCur = 0, grandNext = 0, grandYtd = 0, grandBenefit = 0;
+  let cardPrevSum = 0, cardCurSum = 0, cardNextSum = 0, cardYtdSum = 0, cardBlockCount = 0;
+  let cashPrevSum = 0, cashCurSum = 0, cashNextSum = 0, cashYtdSum = 0, cashBlockCount = 0;
   const cardBlocksArr = [];
   const cashBlocksArr = [];
 
   hierarchy.forEach((inst, instIdx) => {
-    let instPrev = 0, instCur = 0, instNext = 0;
+    let instPrev = 0, instCur = 0, instNext = 0, instYtd = 0;
     let instHasActivity = false;
     const isCardInst = !!inst.isCardCompany || (inst.methods || []).some(mm => mm.name === '신용카드' || mm.name === '체크카드');
 
     const methodsHtml = (inst.methods || []).map(method => {
-      let mPrev = 0, mCur = 0, mNext = 0, mUnpaidFuture = 0;
+      let mPrev = 0, mCur = 0, mNext = 0, mYtd = 0, mUnpaidFuture = 0;
       let methodHasActivity = false;
 
       const productsHtml = (method.products || []).map(prod => {
@@ -988,6 +991,12 @@ function renderExpenseSubAnalysis() {
         const pPrev = useSplitBilling ? (fStat ? fStat.prev : 0) : getHistoryValue(prod, prev.y, prev.m);
         const pCur  = useSplitBilling ? (fStat ? fStat.cur  : 0) : getHistoryValue(prod, y, m);
         const pNext = useSplitBilling ? (fStat ? fStat.next : 0) : getHistoryValue(prod, next.y, next.m);
+        let pYtd = 0;
+        if (useSplitBilling) {
+          pYtd = fStat ? fStat.ytd : 0;
+        } else {
+          for (let mo = 1; mo <= m; mo++) pYtd += getHistoryValue(prod, y, mo);
+        }
         const isBillBasis = typeof isPrevBillPerfBasis === 'function'
           ? isPrevBillPerfBasis(prod)
           : (prod.perfBasis === 'cur_bill' || prod.perfBasis === 'prev_bill');
@@ -998,13 +1007,13 @@ function renderExpenseSubAnalysis() {
           ? Math.max(0, fStat ? (isBillBasis ? fStat.curBillPerf : fStat.curPerf) : 0)
           : getPerfValue(prod, y, m);
 
-        if (ufActive && pPrev === 0 && pCur === 0 && pNext === 0 && prevPerfAmt === 0 && curPerfAmt === 0) {
+        if (ufActive && pPrev === 0 && pCur === 0 && pNext === 0 && pYtd === 0 && prevPerfAmt === 0 && curPerfAmt === 0) {
           return '';
         }
         methodHasActivity = true;
         instHasActivity = true;
 
-        mPrev += pPrev; mCur += pCur; mNext += pNext;
+        mPrev += pPrev; mCur += pCur; mNext += pNext; mYtd += pYtd;
         if (useSplitBilling && fStat && fStat.unpaidFuture > 0) mUnpaidFuture += fStat.unpaidFuture;
 
         const prevEval = evalPerfTiers(prevPerfAmt, prod.perfTiers);
@@ -1080,11 +1089,12 @@ function renderExpenseSubAnalysis() {
 
         return `
           <div class="product-block">
-            <div class="product-top-row">
+            <div class="product-top-row exp-ytd-grid">
               <div class="product-name"><span class="product-dot"></span><span>${prod.name}</span>${prodTierPillHtml}</div>
               <div class="num-cell prev">${fmtNum(pPrev)}원</div>
               <div class="num-cell cur">${fmtNum(pCur)}원</div>
               <div class="num-cell next">${fmtNum(pNext)}원</div>
+              <div class="num-cell ytd ytd-landscape-col">${fmtNum(pYtd)}원</div>
             </div>
             <div class="product-inline-metrics">
               <div class="inline-metric-cell"><span class="im-label">${isBillBasis ? '전월회수' : '전월실적'}${!tierStatus.isNoPerf ? ` <strong style="color:${isBillBasis ? 'var(--col-teal)' : 'var(--col-asset)'};">[기준]</strong>` : ''}</span><span class="im-val-group"><span class="im-num">${fmtNum(prevPerfAmt)}원</span><span class="im-tag ${prevEval.tagCls}">${prevEval.shortTag}</span></span></div>
@@ -1099,7 +1109,7 @@ function renderExpenseSubAnalysis() {
 
       if (ufActive && !methodHasActivity) return '';
 
-      instPrev += mPrev; instCur += mCur; instNext += mNext;
+      instPrev += mPrev; instCur += mCur; instNext += mNext; instYtd += mYtd;
 
       let creditLimitHtml = '';
       if (method.isCredit && Number(method.creditLimit) > 0) {
@@ -1114,11 +1124,12 @@ function renderExpenseSubAnalysis() {
 
       return `
         <div class="method-block">
-          <div class="method-row">
+          <div class="method-row exp-ytd-grid">
             <div class="method-label"><span class="method-pill">결제수단 소계</span><span>${method.name}</span>${creditLimitHtml}</div>
             <div class="num-cell prev">${fmtNum(mPrev)}원</div>
             <div class="num-cell cur">${fmtNum(mCur)}원</div>
             <div class="num-cell next">${fmtNum(mNext)}원</div>
+            <div class="num-cell ytd ytd-landscape-col">${fmtNum(mYtd)}원</div>
           </div>
           ${productsHtml}
         </div>
@@ -1127,7 +1138,7 @@ function renderExpenseSubAnalysis() {
 
     if (ufActive && !instHasActivity) return '';
 
-    grandPrev += instPrev; grandCur += instCur; grandNext += instNext;
+    grandPrev += instPrev; grandCur += instCur; grandNext += instNext; grandYtd += instYtd;
     const instOrdBtns = reorderMode ? `
       <span class="order-controls" onclick="event.stopPropagation()">
         <button type="button" class="ord-btn" data-inst-move="-1" data-inst-idx="${instIdx}" ${instIdx === 0 ? 'disabled' : ''}>▲</button>
@@ -1137,57 +1148,65 @@ function renderExpenseSubAnalysis() {
 
     const blockHtml = `
       <div class="inst-block collapsed" data-inst-id="${inst.id}" data-inst-idx="${instIdx}" ${reorderMode ? 'draggable="true"' : ''}>
-        <div class="inst-header">
+        <div class="inst-header exp-ytd-grid">
           <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge">청구금액</span>${instOrdBtns}</div>
           <div class="num-cell prev">${fmtNum(instPrev)}원</div>
           <div class="num-cell cur">${fmtNum(instCur)}원</div>
           <div class="num-cell next">${fmtNum(instNext)}원</div>
+          <div class="num-cell ytd ytd-landscape-col">${fmtNum(instYtd)}원</div>
         </div>
         <div class="inst-body">${methodsHtml}</div>
       </div>
     `;
     if (isCardInst) {
-      cardPrevSum += instPrev; cardCurSum += instCur; cardNextSum += instNext; cardBlockCount++;
+      cardPrevSum += instPrev; cardCurSum += instCur; cardNextSum += instNext; cardYtdSum += instYtd; cardBlockCount++;
       cardBlocksArr.push(blockHtml);
     } else {
-      cashPrevSum += instPrev; cashCurSum += instCur; cashNextSum += instNext; cashBlockCount++;
+      cashPrevSum += instPrev; cashCurSum += instCur; cashNextSum += instNext; cashYtdSum += instYtd; cashBlockCount++;
       cashBlocksArr.push(blockHtml);
     }
   });
 
-  // Financial Cost (대출 이자 상환분) block for 전월 / 당월 / 익월
+  // Financial Cost (대출 이자 상환분) block for 전월 / 당월 / 익월 / 연간누계
   let finCostBlockHtml = '';
-  let fcPrevTot = 0, fcCurTot = 0, fcNextTot = 0, fcLoanCnt = 0;
+  let fcPrevTot = 0, fcCurTot = 0, fcNextTot = 0, fcYtdTot = 0, fcLoanCnt = 0;
   if (typeof getMonthlyFinanceCostBreakdown === 'function') {
     const uFn = ufActive ? isUserSelected : null;
     const fcPrev = getMonthlyFinanceCostBreakdown(prev.y, prev.m, uFn);
     const fcCur  = getMonthlyFinanceCostBreakdown(y, m, uFn);
     const fcNext = getMonthlyFinanceCostBreakdown(next.y, next.m, uFn);
-    if (fcPrev.total > 0 || fcCur.total > 0 || fcNext.total > 0) {
+    const loanMap = new Map();
+    const ensureLoan = (r) => {
+      if (!loanMap.has(r.id)) {
+        loanMap.set(r.id, { name: r.name, category: r.category, rate: r.rate, prev: 0, cur: 0, next: 0, ytd: 0 });
+      }
+      return loanMap.get(r.id);
+    };
+    for (let mo = 1; mo <= m; mo++) {
+      const fcMo = (mo === m) ? fcCur : getMonthlyFinanceCostBreakdown(y, mo, uFn);
+      fcYtdTot += fcMo.total || 0;
+      (fcMo.rows || []).forEach(r => {
+        ensureLoan(r).ytd += Number(r.interest) || 0;
+      });
+    }
+    if (fcPrev.total > 0 || fcCur.total > 0 || fcNext.total > 0 || fcYtdTot > 0) {
       grandPrev += fcPrev.total;
       grandCur  += fcCur.total;
       grandNext += fcNext.total;
+      grandYtd  += fcYtdTot;
 
-      const loanMap = new Map();
-      const mergeFc = (fc, field) => {
-        fc.rows.forEach(r => {
-          if (!loanMap.has(r.id)) {
-            loanMap.set(r.id, { name: r.name, category: r.category, rate: r.rate, prev: 0, cur: 0, next: 0 });
-          }
-          loanMap.get(r.id)[field] = r.interest;
-        });
-      };
-      mergeFc(fcPrev, 'prev');
-      mergeFc(fcCur, 'cur');
-      mergeFc(fcNext, 'next');
+      (fcPrev.rows || []).forEach(r => { ensureLoan(r).prev = r.interest; });
+      (fcCur.rows || []).forEach(r => { ensureLoan(r).cur = r.interest; });
+      (fcNext.rows || []).forEach(r => { ensureLoan(r).next = r.interest; });
 
       const fcRowsHtml = [...loanMap.values()].map(lr => `
         <div class="product-block">
-          <div class="product-top-row" style="margin-bottom:0;">
+          <div class="product-top-row exp-ytd-grid" style="margin-bottom:0;">
             <div class="product-name"><span class="product-dot" style="background:var(--col-debt);"></span><span>${lr.name}</span><span class="cat-mgr-count">연 ${lr.rate.toFixed(2)}%</span></div>
             <div class="num-cell prev">${fmtNum(lr.prev)}원</div>
             <div class="num-cell cur">${fmtNum(lr.cur)}원</div>
             <div class="num-cell next">${fmtNum(lr.next)}원</div>
+            <div class="num-cell ytd ytd-landscape-col">${fmtNum(lr.ytd)}원</div>
           </div>
         </div>
       `).join('');
@@ -1197,9 +1216,9 @@ function renderExpenseSubAnalysis() {
     }
   }
 
-  const buildExpGroupAcc = (title, accent, countTxt, pSum, cSum, nSum, innerHtml, emptyMsg) => `
+  const buildExpGroupAcc = (title, accent, countTxt, pSum, cSum, nSum, ySum, innerHtml, emptyMsg) => `
     <div class="exp-group-accordion collapsed" style="--grp-accent:${accent};">
-      <div class="exp-group-header">
+      <div class="exp-group-header exp-ytd-grid">
         <div class="inst-title-cell">
           <span class="exp-group-caret">▼</span>
           <span>${title}</span>
@@ -1208,6 +1227,7 @@ function renderExpenseSubAnalysis() {
         <div class="num-cell prev">${fmtNum(pSum)}원</div>
         <div class="num-cell cur" style="color:${accent};">${fmtNum(cSum)}원</div>
         <div class="num-cell next">${fmtNum(nSum)}원</div>
+        <div class="num-cell ytd ytd-landscape-col">${fmtNum(ySum)}원</div>
       </div>
       <div class="exp-group-body">
         ${innerHtml || `<div style="padding:10px 8px; font-size:12px; color:var(--text-muted); text-align:center;">${emptyMsg}</div>`}
@@ -1216,48 +1236,68 @@ function renderExpenseSubAnalysis() {
   `;
 
   const finalInstBlocksHtml = [
-    buildExpGroupAcc('카드사용액', 'var(--col-expense)', `${cardBlockCount}개사`, cardPrevSum, cardCurSum, cardNextSum, cardBlocksArr.join(''), '카드 결제 내역이 없습니다.'),
-    buildExpGroupAcc('현금사용액', 'var(--col-teal)', `${cashBlockCount}개`, cashPrevSum, cashCurSum, cashNextSum, cashBlocksArr.join(''), '현금·계좌이체 결제 내역이 없습니다.'),
-    buildExpGroupAcc('금융비용 (대출 이자)', 'var(--col-debt)', `${fcLoanCnt}건`, fcPrevTot, fcCurTot, fcNextTot, finCostBlockHtml, '해당 월 발생한 대출 이자가 없습니다.')
+    buildExpGroupAcc('카드사용액', 'var(--col-expense)', `${cardBlockCount}개사`, cardPrevSum, cardCurSum, cardNextSum, cardYtdSum, cardBlocksArr.join(''), '카드 결제 내역이 없습니다.'),
+    buildExpGroupAcc('현금사용액', 'var(--col-teal)', `${cashBlockCount}개`, cashPrevSum, cashCurSum, cashNextSum, cashYtdSum, cashBlocksArr.join(''), '현금·계좌이체 결제 내역이 없습니다.'),
+    buildExpGroupAcc('금융비용 (대출 이자)', 'var(--col-debt)', `${fcLoanCnt}건`, fcPrevTot, fcCurTot, fcNextTot, fcYtdTot, finCostBlockHtml, '해당 월 발생한 대출 이자가 없습니다.')
   ].join('');
 
-  // Build Tablet/Landscape-only User Expense Analysis
+  // Build Tablet/Landscape-only User Expense Analysis (with Landscape-only YTD)
   ensureUsersList(state);
   const curYMKey = ymKey(y, m);
   const prevYMKey = ymKey(prev.y, prev.m);
+  const userYearPrefix = `${y}-`;
   const userMap = new Map();
   const userColorByName = new Map();
 
   (state.users || []).forEach((u, idx) => {
     const col = u.color || USER_COLOR_PALETTE[idx % USER_COLOR_PALETTE.length];
     userColorByName.set(u.name, col);
-    userMap.set(u.name, { name: u.name, color: col, note: u.note || '', prevAmt: 0, curAmt: 0, curCount: 0, curBenefit: 0, catSums: {} });
+    userMap.set(u.name, { name: u.name, color: col, note: u.note || '', prevAmt: 0, curAmt: 0, ytdAmt: 0, curCount: 0, ytdCount: 0, curBenefit: 0, catSums: {} });
   });
 
   (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || !tx.date) return;
     const uName = tx.user || '본인';
     const txYM = (tx.date || '').slice(0, 7);
-    if (txYM !== curYMKey && txYM !== prevYMKey) return;
+    const eff = typeof getExpenseMonthlyEffects === 'function'
+      ? getExpenseMonthlyEffects(tx)
+      : { catByYM: { [txYM]: Number(tx.netAmount) || 0 } };
+    const catMap = eff.catByYM || {};
+    const prevDelta = Number(catMap[prevYMKey]) || 0;
+    const curDelta = Number(catMap[curYMKey]) || 0;
+    let ytdDelta = 0;
+    Object.entries(catMap).forEach(([mk, amt]) => {
+      if (mk.startsWith(userYearPrefix) && mk <= curYMKey && amt) ytdDelta += amt;
+    });
+    const isCurTx = txYM === curYMKey;
+    const isYtdTx = txYM.startsWith(userYearPrefix) && txYM <= curYMKey;
+    if (!prevDelta && !curDelta && !ytdDelta && !isCurTx && !isYtdTx) return;
+
     if (!userMap.has(uName)) {
       const col = USER_COLOR_PALETTE[userMap.size % USER_COLOR_PALETTE.length];
-      userMap.set(uName, { name: uName, color: col, note: '', prevAmt: 0, curAmt: 0, curCount: 0, curBenefit: 0, catSums: {} });
+      userMap.set(uName, { name: uName, color: col, note: '', prevAmt: 0, curAmt: 0, ytdAmt: 0, curCount: 0, ytdCount: 0, curBenefit: 0, catSums: {} });
     }
     const uObj = userMap.get(uName);
-    const net = Number(tx.netAmount) || 0;
-    if (txYM === curYMKey) {
-      uObj.curAmt += net;
+    uObj.prevAmt += prevDelta;
+    uObj.curAmt += curDelta;
+    uObj.ytdAmt += ytdDelta;
+    if (isCurTx) {
       uObj.curCount += 1;
       uObj.curBenefit += Number(tx.benefit) || 0;
+    }
+    if (curDelta !== 0) {
       const c1 = tx.cat1 || '기타';
-      uObj.catSums[c1] = (uObj.catSums[c1] || 0) + net;
-    } else if (txYM === prevYMKey) {
-      uObj.prevAmt += net;
+      uObj.catSums[c1] = (uObj.catSums[c1] || 0) + curDelta;
+    }
+    if (isYtdTx) {
+      uObj.ytdCount += 1;
     }
   });
 
   const userRows = [...userMap.values()].filter(u => isUserSelected(u.name));
   const totalUserCurAmt = userRows.reduce((s, u) => s + u.curAmt, 0);
   const totalUserPrevAmt = userRows.reduce((s, u) => s + u.prevAmt, 0);
+  const totalUserYtdAmt = userRows.reduce((s, u) => s + u.ytdAmt, 0);
   const totalUserCurCnt = userRows.reduce((s, u) => s + u.curCount, 0);
 
   const barSegsHtml = totalUserCurAmt > 0
@@ -1269,8 +1309,10 @@ function renderExpenseSubAnalysis() {
 
   const userTableRowsHtml = userRows.map(u => {
     const sharePct = totalUserCurAmt > 0 ? (u.curAmt / totalUserCurAmt) * 100 : 0;
+    const ytdSharePct = totalUserYtdAmt > 0 ? (u.ytdAmt / totalUserYtdAmt) * 100 : 0;
     const uDelta = formatDelta(u.curAmt, u.prevAmt);
     const topCats = Object.entries(u.catSums)
+      .filter(([, cv]) => cv > 0)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 3)
       .map(([cn, cv]) => `<span class="user-cat-chip">${cn} ${fmtCompact(cv)}</span>`)
@@ -1289,6 +1331,7 @@ function renderExpenseSubAnalysis() {
         <td style="color:var(--text-muted);">${fmtNum(u.prevAmt)}원</td>
         <td style="font-weight:800; color:var(--text);">${fmtNum(u.curAmt)}원</td>
         <td class="${uDelta.cls}" style="font-weight:800;">${uDelta.amountText}원 ${uDelta.pctText}</td>
+        <td class="ytd-landscape-col" style="font-weight:800; color:var(--col-purple);" title="${y}년 1~${m}월 누적 (${u.ytdCount}건 · 비중 ${ytdSharePct.toFixed(1)}%)">${fmtNum(u.ytdAmt)}원 <span style="font-size:10.5px; color:var(--text-muted); font-weight:700;">(${ytdSharePct.toFixed(1)}%)</span></td>
       </tr>
     `;
   }).join('');
@@ -1302,7 +1345,7 @@ function renderExpenseSubAnalysis() {
           <span class="tablet-only-pill">태블릿·가로모드</span>
         </div>
         <div style="display:flex; align-items:center; gap:8px;">
-          <span style="font-size:11.5px; font-weight:700; color:var(--text-muted);">당월 입력내역 ${totalUserCurCnt}건 · 합계 <strong style="color:var(--col-expense);">${fmtNum(totalUserCurAmt)}원</strong></span>
+          <span style="font-size:11.5px; font-weight:700; color:var(--text-muted);">당월 입력내역 ${totalUserCurCnt}건 · 합계 <strong style="color:var(--col-expense);">${fmtNum(totalUserCurAmt)}원</strong><span class="ytd-landscape-inline"> · ${y} 누계 <strong style="color:var(--col-purple);">${fmtNum(totalUserYtdAmt)}원</strong></span></span>
           <button type="button" class="btn-mini" id="toggleUserExpPanelBtn">접기</button>
         </div>
       </div>
@@ -1319,6 +1362,7 @@ function renderExpenseSubAnalysis() {
                 <th>전월 (${prev.m}월)</th>
                 <th style="color:var(--col-expense);">당월 (${m}월)</th>
                 <th>전월 대비</th>
+                <th class="ytd-landscape-col" style="color:var(--col-purple);">연간 누계 (1~${m}월)</th>
               </tr>
             </thead>
             <tbody>
@@ -1331,6 +1375,7 @@ function renderExpenseSubAnalysis() {
                 <td style="color:var(--text-muted); font-weight:800;">${fmtNum(totalUserPrevAmt)}원</td>
                 <td style="color:var(--col-expense); font-weight:800;">${fmtNum(totalUserCurAmt)}원</td>
                 <td class="${totalUserDelta.cls}" style="font-weight:800;">${totalUserDelta.amountText}원 ${totalUserDelta.pctText}</td>
+                <td class="ytd-landscape-col" style="color:var(--col-purple); font-weight:800;">${fmtNum(totalUserYtdAmt)}원</td>
               </tr>
             </tbody>
           </table>
@@ -1367,20 +1412,22 @@ function renderExpenseSubAnalysis() {
       </div>
     </div>
 
-    <div class="exp-col-header">
+    <div class="exp-col-header exp-ytd-grid">
       <div>금융사 / 결제수단 / 상품 (월별 청구금액)</div>
       <div class="num-col prev">전월 청구 (${prev.m}월)</div>
       <div class="num-col cur-col">당월 청구 (${m}월)</div>
       <div class="num-col">익월 청구 (${next.m}월)</div>
+      <div class="num-col ytd-landscape-col">연간 누계 (1~${m}월)</div>
     </div>
 
     ${finalInstBlocksHtml}
 
-    <div class="grand-total-bar">
+    <div class="grand-total-bar exp-ytd-grid">
       <div style="font-size:13px; font-weight:800;">전체 금융사 월별 청구 합계</div>
       <div class="num-cell prev">${fmtNum(grandPrev)}원</div>
       <div class="num-cell cur" style="color:var(--col-expense);">${fmtNum(grandCur)}원</div>
       <div class="num-cell next">${fmtNum(grandNext)}원</div>
+      <div class="num-cell ytd ytd-landscape-col">${fmtNum(grandYtd)}원</div>
     </div>
   `;
 
