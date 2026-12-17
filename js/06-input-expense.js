@@ -1,7 +1,7 @@
 /* js/06-input-expense.js — 입력 탭 스위처, 지출 입력, 할부 휠 피커, 카드 혜택·실적제외 자동계산 */
 
 /* ================= 4. INPUT TAB (v09 4-Type Switcher + Securities Engine + Dividend/FX/TickerLookup) ================= */
-const TX_LABELS = { buy: '매수', sell: '매도', deposit: '입금', withdraw: '출금', dividend: '배당입금' };
+const TX_LABELS = { buy: '매수', sell: '매도', deposit: '입금', withdraw: '출금', dividend: '배당/이자' };
 
 const KNOWN_TICKERS = {
   // 국내 주요 대형주 · 배당주 · 금융 · 인프라
@@ -801,18 +801,15 @@ function applyExpenseTransactionDelta(tx, sign) {
   const key = (tx.date || '').slice(0, 7) || ymKey(state.currentYear, state.currentMonth);
   const net = Number(tx.netAmount) || 0;
   const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false, cancelYM: '', cancelAmount: 0, cancelBenefit: 0 };
-
-  // Build exact YM deltas (reversibly handles both same-month and later-month cancellations)
-  const catDeltas = {};
-  catDeltas[key] = (catDeltas[key] || 0) + net * sign;
-  if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelAmount > 0) {
-    catDeltas[cInfo.cancelYM] = (catDeltas[cInfo.cancelYM] || 0) - cInfo.cancelAmount * sign;
-  }
+  const eff = typeof getExpenseMonthlyEffects === 'function'
+    ? getExpenseMonthlyEffects(tx)
+    : { catByYM: { [key]: net }, billByYM: { [key]: net }, perfByYM: tx.includePerf !== false ? { [key]: net } : {} };
 
   const cat = (state.categories.expense || []).find(c => c.name === tx.cat1);
   if (cat) {
     cat.history = cat.history || {};
-    Object.entries(catDeltas).forEach(([mk, delta]) => {
+    Object.entries(eff.catByYM || {}).forEach(([mk, amt]) => {
+      const delta = amt * sign;
       if (!delta) return;
       const base = getCatValue(cat, Number(mk.slice(0, 4)), Number(mk.slice(5, 7)));
       const nextVal = base + delta;
@@ -828,7 +825,8 @@ function applyExpenseTransactionDelta(tx, sign) {
       const pObj = (mObj.products || []).find(p => p.name === tx.payProd);
       if (pObj) {
         pObj.history = pObj.history || {};
-        Object.entries(catDeltas).forEach(([mk, delta]) => {
+        Object.entries(eff.billByYM || {}).forEach(([mk, amt]) => {
+          const delta = amt * sign;
           if (!delta) return;
           const curH = getHistoryValue(pObj, Number(mk.slice(0, 4)), Number(mk.slice(5, 7)));
           pObj.history[mk] = curH + delta;
@@ -836,7 +834,8 @@ function applyExpenseTransactionDelta(tx, sign) {
 
         if (tx.includePerf !== false) {
           pObj.perfHistory = pObj.perfHistory || {};
-          Object.entries(catDeltas).forEach(([mk, delta]) => {
+          Object.entries(eff.perfByYM || {}).forEach(([mk, amt]) => {
+            const delta = amt * sign;
             if (!delta) return;
             const curP = getPerfValue(pObj, Number(mk.slice(0, 4)), Number(mk.slice(5, 7)));
             pObj.perfHistory[mk] = curP + delta;
@@ -1008,12 +1007,16 @@ function updateExpCancelPreview() {
     let instExtra = '';
     if (instM > 1 && isFull) {
       const [ty, tm] = tx.date.split('-').map(Number);
+      const [cy, cm] = cYM.split('-').map(Number);
+      const billOff = typeof getExpenseBillingMonthOffset === 'function' ? getExpenseBillingMonthOffset(tx) : 0;
+      const cBillMo = shiftYM(cy, cm, billOff);
+      const cBillYM = ymKey(cBillMo.y, cBillMo.m);
       const perM = Math.round(net / instM);
       let billedBefore = 0, wipedCnt = 0;
       for (let i = 0; i < instM; i++) {
-        const mo = shiftYM(ty, tm, i);
+        const mo = shiftYM(ty, tm, i + billOff);
         const mk = ymKey(mo.y, mo.m);
-        if (mk < cYM) billedBefore += perM;
+        if (mk < cBillYM) billedBefore += perM;
         else wipedCnt++;
       }
       instExtra = ` (기청구 ${fmtNum(billedBefore)}원 환급${wipedCnt > 0 ? ` + 미도래 ${wipedCnt}회차 소멸` : ''})`;
@@ -1232,6 +1235,7 @@ function renderExpRecentLogs() {
 
   const logSt = typeof getRecentLogPanelState === 'function' ? getRecentLogPanelState('exp') : { limit: 20 };
   const visibleList = list.slice(0, logSt.limit);
+  const todayIso = getTodayISO();
   el.innerHTML = visibleList.map(tx => {
     const instTag = tx.installment > 1 ? ` · ${tx.installment}개월${tx.interestFree ? '(무이자)' : ''}` : '';
     const benTag = tx.benefit > 0 ? ` · 혜택 +${fmtNum(tx.benefit)}원` : '';
@@ -1256,7 +1260,7 @@ function renderExpRecentLogs() {
         <div class="log-left">
           <div class="log-top-line">
             <span class="tx-badge" data-quick-exp-cat="${tx.cat1}" style="background:${getExpenseCatBadgeColor(tx.cat1)}; cursor:pointer;" title="클릭하여 '${tx.cat1}' 카테고리만 필터">${tx.cat1}</span>
-            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>
+            <span class="${tx.date === todayIso ? 'log-date-today' : ''}" style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>
             <strong>${tx.cat2} › ${tx.cat3}</strong>
             <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>${overseasBadge}${cancelBadge}
           </div>
@@ -1338,6 +1342,7 @@ function renderExpRecentLogs() {
       if (tx) recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, (tx.date || '').slice(0, 7));
       if (editingExpTxId === id) resetExpEditMode();
       recomputeCardInstallmentDebt();
+      if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
       saveState();
       renderAll();
       showToast('지출 내역이 삭제되었습니다.');
@@ -1490,6 +1495,7 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
   }
 
   recomputeCardInstallmentDebt();
+      if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
   saveState();
   resetExpEditMode();
   renderAll();
@@ -1565,6 +1571,7 @@ if (expApplyCancelBtnEl) {
       recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, cDate.slice(0, 7));
     }
     recomputeCardInstallmentDebt();
+      if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
     saveState();
     resetExpEditMode();
     renderAll();
@@ -1595,6 +1602,7 @@ if (expUndoCancelBtnEl) {
       recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, prevCancelYM);
     }
     recomputeCardInstallmentDebt();
+      if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
     saveState();
     resetExpEditMode();
     renderAll();

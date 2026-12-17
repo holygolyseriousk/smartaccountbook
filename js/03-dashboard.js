@@ -171,14 +171,10 @@ function getFilteredCatValue(secKey, cat, y, m) {
     if (cat.id === 'dbt_3' || cat.name === '카드할부') {
       let remTotal = 0;
       (state.expenseTransactions || []).forEach(tx => {
-        const totalM = Number(tx.installment) || 1;
-        if (totalM <= 1 || !tx.date) return;
+        if ((Number(tx.installment) || 1) <= 1 || !tx.date) return;
         if (!isUserSelected(tx.user || primaryUser)) return;
-        const [sy, sm] = tx.date.split('-').map(Number);
-        const elapsed = (y - sy) * 12 + (m - sm);
-        const remMonths = totalM - 1 - elapsed;
-        if (elapsed >= 0 && remMonths > 0) {
-          remTotal += Math.round((Number(tx.netAmount) || 0) * (remMonths / totalM));
+        if (typeof getCardInstallmentRemainingAsOf === 'function') {
+          remTotal += getCardInstallmentRemainingAsOf(tx, y, m).remAmount;
         }
       });
       return remTotal;
@@ -1418,18 +1414,15 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
     if (cat.id === 'dbt_3' || cat.name === '카드할부') {
       const activeInsts = [];
       (state.expenseTransactions || []).forEach(tx => {
-        const totalM = Number(tx.installment) || 1;
-        if (totalM <= 1 || !tx.date || !isUserSelected(tx.user || primaryUser)) return;
-        const [sy, sm] = tx.date.split('-').map(Number);
-        const elapsed = (y - sy) * 12 + (m - sm);
-        const remMonths = totalM - 1 - elapsed;
-        if (elapsed >= 0 && remMonths > 0) {
-          const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
-          if (cInfo.isCancelled && cInfo.isFullCancel && cInfo.cancelYM <= curKey) return;
+        if ((Number(tx.installment) || 1) <= 1 || !tx.date || !isUserSelected(tx.user || primaryUser)) return;
+        const rInfo = typeof getCardInstallmentRemainingAsOf === 'function'
+          ? getCardInstallmentRemainingAsOf(tx, y, m)
+          : { remAmount: 0, remMonths: 0 };
+        if (rInfo.remAmount > 0 && rInfo.remMonths > 0) {
           activeInsts.push({
             title: (tx.memo || '').trim() || tx.cat3 || tx.payProd,
-            rem: Math.round((Number(tx.netAmount) || 0) * (remMonths / totalM)),
-            remM: remMonths
+            rem: rInfo.remAmount,
+            remM: rInfo.remMonths
           });
         }
       });

@@ -501,6 +501,11 @@ function getExpenseCancellationInfo(tx) {
   };
 }
 
+function getExpenseBillingMonthOffset(tx) {
+  // 모든 신용카드는 1일~말일 사용액이 익월(+1개월) 청구, 체크카드·현금은 당월(0개월) 즉시 결제
+  return (tx && tx.payType === '신용카드') ? 1 : 0;
+}
+
 function getExpenseMonthlyEffects(tx) {
   const catByYM = {};
   const billByYM = {};
@@ -515,19 +520,20 @@ function getExpenseMonthlyEffects(tx) {
   const perM = Math.round(net / instM);
   const ben = Math.max(0, Number(tx.benefit) || 0);
   const cInfo = getExpenseCancellationInfo(tx);
+  const billOffset = getExpenseBillingMonthOffset(tx);
 
   const addMap = (m, k, v) => {
     if (!k || !v) return;
     m[k] = (m[k] || 0) + v;
   };
 
-  // 1) Category / Expense ledger delta
+  // 1) Category / Expense ledger delta (실제 사용월 기준)
   addMap(catByYM, txYM, net);
   if (cInfo.isCancelled && cInfo.cancelYM) {
     addMap(catByYM, cInfo.cancelYM, -cInfo.cancelAmount);
   }
 
-  // 2) Card performance delta
+  // 2) Card performance delta (실제 사용월 1일~말일 기준)
   if (tx.includePerf !== false) {
     addMap(perfByYM, txYM, net);
     if (cInfo.isCancelled && cInfo.cancelYM) {
@@ -535,7 +541,7 @@ function getExpenseMonthlyEffects(tx) {
     }
   }
 
-  // 3) Card benefit delta
+  // 3) Card benefit delta (실제 사용월 기준)
   if (ben > 0) {
     addMap(benByYM, txYM, ben);
     if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelBenefit > 0) {
@@ -543,53 +549,58 @@ function getExpenseMonthlyEffects(tx) {
     }
   }
 
-  // 4) Card actual billing delta (with installment cancellation handling)
+  // 4) Card actual billing delta (신용카드: 익월 청구 + 할부 분할 + 취소 반영)
+  let cancelBillYM = '';
+  if (cInfo.isCancelled && cInfo.cancelYM) {
+    const [cy, cm] = cInfo.cancelYM.split('-').map(Number);
+    const cBillMo = shiftYM(cy, cm, billOffset);
+    cancelBillYM = ymKey(cBillMo.y, cBillMo.m);
+  }
+
   if (!cInfo.isCancelled || !cInfo.cancelYM) {
     for (let i = 0; i < instM; i++) {
-      const mo = shiftYM(ty, tm, i);
+      const mo = shiftYM(ty, tm, i + billOffset);
       addMap(billByYM, ymKey(mo.y, mo.m), perM);
     }
   } else if (cInfo.isFullCancel) {
     if (cInfo.cancelYM <= txYM) {
-      // Same-month full cancel: all billing wiped to 0
+      // 당월 전액 취소: 청구 전액 소멸
     } else {
-      // Later-month full cancel: keep billed installments strictly before cancelYM, refund billedBefore in cancelYM, wipe future installments
+      // 익월 이후 전액 취소: cancelBillYM 이전 기청구 회차 유지, cancelBillYM에 환급 반영, 미도래 회차 소멸
       let billedBefore = 0;
       for (let i = 0; i < instM; i++) {
-        const mo = shiftYM(ty, tm, i);
+        const mo = shiftYM(ty, tm, i + billOffset);
         const mk = ymKey(mo.y, mo.m);
-        if (mk < cInfo.cancelYM) {
+        if (mk < cancelBillYM) {
           addMap(billByYM, mk, perM);
           billedBefore += perM;
         }
       }
       if (billedBefore > 0) {
-        addMap(billByYM, cInfo.cancelYM, -billedBefore);
+        addMap(billByYM, cancelBillYM, -billedBefore);
       }
     }
   } else {
-    // Partial cancel
+    // 부분 취소
     if (cInfo.cancelYM <= txYM) {
       const effNet = Math.max(0, net - cInfo.cancelAmount);
       const effPerM = Math.round(effNet / instM);
       for (let i = 0; i < instM; i++) {
-        const mo = shiftYM(ty, tm, i);
+        const mo = shiftYM(ty, tm, i + billOffset);
         addMap(billByYM, ymKey(mo.y, mo.m), effPerM);
       }
     } else {
-      // Keep past installments, reduce unbilled future installments first, refund remaining cancel amount in cancelYM
       const futureMonths = [];
       for (let i = 0; i < instM; i++) {
-        const mo = shiftYM(ty, tm, i);
+        const mo = shiftYM(ty, tm, i + billOffset);
         const mk = ymKey(mo.y, mo.m);
-        if (mk < cInfo.cancelYM) {
+        if (mk < cancelBillYM) {
           addMap(billByYM, mk, perM);
         } else {
           futureMonths.push(mk);
         }
       }
       let remCancel = cInfo.cancelAmount;
-      // Reduce from last future installment backward
       const futureAmts = futureMonths.map(() => perM);
       for (let j = futureAmts.length - 1; j >= 0 && remCancel > 0; j--) {
         const cut = Math.min(futureAmts[j], remCancel);
@@ -600,12 +611,46 @@ function getExpenseMonthlyEffects(tx) {
         if (futureAmts[idx] > 0) addMap(billByYM, mk, futureAmts[idx]);
       });
       if (remCancel > 0) {
-        addMap(billByYM, cInfo.cancelYM, -remCancel);
+        addMap(billByYM, cancelBillYM, -remCancel);
       }
     }
   }
 
   return { catByYM, billByYM, perfByYM, benByYM };
+}
+
+function getCardInstallmentRemainingAsOf(tx, targetY, targetM) {
+  const totalM = Number(tx && tx.installment) || 1;
+  if (totalM <= 1 || !tx || !tx.date) return { remAmount: 0, remMonths: 0 };
+  const [sy, sm] = tx.date.split('-').map(Number);
+  const txYM = ymKey(sy, sm);
+  const targetKey = ymKey(targetY, targetM);
+  if (targetKey < txYM) return { remAmount: 0, remMonths: 0 };
+
+  const cInfo = getExpenseCancellationInfo(tx);
+  if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelYM <= targetKey) {
+    const eff = getExpenseMonthlyEffects(tx);
+    let remAmt = 0;
+    let remCnt = 0;
+    Object.entries(eff.billByYM).forEach(([mk, amt]) => {
+      if (mk > targetKey && amt > 0) {
+        remAmt += amt;
+        remCnt += 1;
+      }
+    });
+    return { remAmount: Math.max(0, Math.round(remAmt)), remMonths: remCnt };
+  }
+
+  const billOffset = getExpenseBillingMonthOffset(tx);
+  const elapsed = (targetY - sy) * 12 + (targetM - sm);
+  // 신용카드(billOffset=1): 사용월(elapsed=0)엔 아직 1회차 미청구 → 잔여 totalM회, 익월(elapsed=1)에 1회차 청구 → 잔여 totalM-1회
+  const billedMonths = Math.max(0, elapsed + 1 - billOffset);
+  const remMonths = Math.max(0, totalM - billedMonths);
+  if (remMonths <= 0) return { remAmount: 0, remMonths: 0 };
+  return {
+    remAmount: Math.round((Number(tx.netAmount) || 0) * (remMonths / totalM)),
+    remMonths
+  };
 }
 
 function recomputeCardInstallmentDebt() {
@@ -619,26 +664,8 @@ function recomputeCardInstallmentDebt() {
   months.forEach(mo => {
     let remTotal = 0;
     instTxs.forEach(tx => {
-      if (!tx.date) return;
-      const [sy, sm] = tx.date.split('-').map(Number);
-      const txYM = ymKey(sy, sm);
-      if (mo.key < txYM) return;
-      const cInfo = getExpenseCancellationInfo(tx);
-      if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelYM <= mo.key) {
-        // Cancelled on or before mo.key -> sum strictly future positive billing from effects
-        const eff = getExpenseMonthlyEffects(tx);
-        Object.entries(eff.billByYM).forEach(([mk, amt]) => {
-          if (mk > mo.key && amt > 0) remTotal += amt;
-        });
-        return;
-      }
-      const totalM = Number(tx.installment) || 1;
-      const elapsed = (mo.y - sy) * 12 + (mo.m - sm);
-      // 당월 1회차 결제분 제외 후 남은 미청구 할부 원금
-      const remMonths = totalM - 1 - elapsed;
-      if (elapsed >= 0 && remMonths > 0) {
-        remTotal += Math.round((Number(tx.netAmount) || 0) * (remMonths / totalM));
-      }
+      const rem = getCardInstallmentRemainingAsOf(tx, mo.y, mo.m);
+      if (rem.remAmount > 0) remTotal += rem.remAmount;
     });
     cardDebtCat.history[mo.key] = Math.max(0, Math.round(remTotal));
   });
@@ -646,8 +673,56 @@ function recomputeCardInstallmentDebt() {
   const curKey = ymKey(state.currentYear, state.currentMonth);
   const curVal = cardDebtCat.history[curKey] || 0;
   cardDebtCat.reason = curVal > 0
-    ? `카드 할부 사용내역에서 잔여 할부 원금(${fmtNum(curVal)}원)이 자동 계산되었습니다.`
+    ? `카드 할부(신용 익월 청구 기준) 잔여 원금(${fmtNum(curVal)}원)이 자동 계산되었습니다.`
     : '현재 남은 카드 할부 잔액이 없습니다.';
+}
+
+function recomputePaymentCardHistoryFromLedger() {
+  const expTxs = state.expenseTransactions || [];
+  if (!expTxs.length) return;
+
+  const curKey = ymKey(state.currentYear, state.currentMonth);
+  const billByProd = new Map();
+  const perfByProd = new Map();
+  const unpaidByMethod = new Map();
+
+  expTxs.forEach(tx => {
+    if (!tx || !tx.date || !tx.payInst || !tx.payType || !tx.payProd) return;
+    const pKey = `${tx.payInst}|${tx.payType}|${tx.payProd}`;
+    const mKey = `${tx.payInst}|${tx.payType}`;
+    const eff = getExpenseMonthlyEffects(tx);
+
+    if (!billByProd.has(pKey)) billByProd.set(pKey, {});
+    const bMap = billByProd.get(pKey);
+    Object.entries(eff.billByYM).forEach(([mk, amt]) => {
+      if (!amt) return;
+      bMap[mk] = (bMap[mk] || 0) + amt;
+      if (mk > curKey) {
+        unpaidByMethod.set(mKey, (unpaidByMethod.get(mKey) || 0) + amt);
+      }
+    });
+
+    if (!perfByProd.has(pKey)) perfByProd.set(pKey, {});
+    const pfMap = perfByProd.get(pKey);
+    Object.entries(eff.perfByYM).forEach(([mk, amt]) => {
+      if (!amt) return;
+      pfMap[mk] = (pfMap[mk] || 0) + amt;
+    });
+  });
+
+  (state.paymentHierarchy || []).forEach(inst => {
+    (inst.methods || []).forEach(m => {
+      const mKey = `${inst.name}|${m.name}`;
+      if (m.isCredit) {
+        m.creditUsed = Math.max(0, Math.round(unpaidByMethod.get(mKey) || 0));
+      }
+      (m.products || []).forEach(p => {
+        const pKey = `${inst.name}|${m.name}|${p.name}`;
+        p.history = billByProd.has(pKey) ? billByProd.get(pKey) : {};
+        p.perfHistory = perfByProd.has(pKey) ? perfByProd.get(pKey) : {};
+      });
+    });
+  });
 }
 
 /* ================= VIRTUAL RENT INCOME AUTO-ENGINE (v18) =================
@@ -1955,6 +2030,7 @@ function recomputeAllDerivedLedgers() {
   recomputeSecuritiesDividendIncome();
   recomputeSecuritiesCapitalGainIncome();
   recomputeCardInstallmentDebt();
+  recomputePaymentCardHistoryFromLedger();
   recomputeVirtualRentIncome();
   syncPastMonthsAssetAndDebtHistory();
 }
