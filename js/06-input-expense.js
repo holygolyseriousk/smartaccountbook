@@ -541,6 +541,24 @@ function setExpTradMarketUI(isOn) {
   updateExpBenefitAndPreview();
 }
 
+let expSyncAccountBalance = true;
+
+function setExpSyncBalUI(isOn, skipPreview = false) {
+  expSyncAccountBalance = !!isOn;
+  const ptEl = document.getElementById('expPayType');
+  const pt = ptEl ? ptEl.value : '';
+  const isNonCard = !!pt && pt !== '신용카드' && pt !== '체크카드';
+  const btn = document.getElementById('expSyncBalBtn');
+  if (btn) {
+    btn.style.display = isNonCard ? '' : 'none';
+    setColorToggleBtn(btn, expSyncAccountBalance, '잔고', '잔고');
+    btn.title = expSyncAccountBalance
+      ? '통장 잔고 자동 차감 ON (기준일 이후 거래)'
+      : '통장 잔고 차감 제외 (지출 기록만 저장)';
+  }
+  if (!skipPreview) updateExpBenefitAndPreview();
+}
+
 function recalcKrwFromForeign() {
   if (!expOverseas) return;
   const fInp = document.getElementById('expForeignAmtInput');
@@ -631,6 +649,7 @@ function updateExpInstallmentLock() {
 
   const enableFree = canInstallment && instVal > 1;
   setExpInterestFreeUI(expInterestFree, enableFree);
+  setExpSyncBalUI(expSyncAccountBalance, true);
 }
 
 function setExpBenefitMode(isAuto) {
@@ -739,8 +758,22 @@ function updateExpBenefitAndPreview() {
   const instMonths = Number(document.getElementById('expInstVal').value) || 1;
   const monthlyPart = instMonths > 1 ? ` · 월 ${fmtNum(Math.round(netAmt / instMonths))}원 (${instMonths}개월${expInterestFree ? ' 무이자' : ''})` : '';
   const matchedPerfExcl = isCardPay ? findCardPerfExclusionMatch(pt, inst, prod, c1, c2, c3, expOverseas) : null;
+  let nonCardBalTxt = '즉시결제';
+  if (!isCardPay) {
+    if (!expSyncAccountBalance) {
+      nonCardBalTxt = '즉시결제 · 잔고미연동';
+    } else if (typeof getLiveCashBalanceForAccount === 'function') {
+      const liveBal = getLiveCashBalanceForAccount(inst, prod);
+      if (liveBal) {
+        const nextBal = liveBal.balance - netAmt;
+        nonCardBalTxt = `잔고 ${fmtNum(liveBal.balance)}원 → <strong style="color:${nextBal < 0 ? 'var(--col-expense)' : 'var(--col-teal)'};">${fmtNum(nextBal)}원</strong>`;
+      } else {
+        nonCardBalTxt = '즉시결제 · 통장잔고 연동(기준점 미설정)';
+      }
+    }
+  }
   const perfTxt = !isCardPay
-    ? '즉시결제'
+    ? nonCardBalTxt
     : (expIncludePerf
         ? (matchedPerfExcl ? '실적포함(수동)' : '실적포함')
         : (matchedPerfExcl ? `<span style="color:var(--col-debt); font-weight:800;">실적제외(${matchedPerfExcl})</span>` : '실적제외'));
@@ -786,6 +819,7 @@ function updateExpBenefitAndPreview() {
       payProd: document.getElementById('expPayProd').value,
       includeTax: expIncludeTax,
       isTradMarket: expTradMarket,
+    syncAccountBalance: (document.getElementById('expPayType').value !== '신용카드' && document.getElementById('expPayType').value !== '체크카드') ? expSyncAccountBalance : false,
       isOverseas: expOverseas,
       memo: (document.getElementById('expMemoInput') && document.getElementById('expMemoInput').value) || ''
     }, refSal);
@@ -1076,6 +1110,7 @@ function resetExpEditMode() {
   setColorToggleBtn(document.getElementById('expTaxBtn'), true, '연말', '연말');
   expTradMarket = false;
   if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), false, '전통', '전통');
+  setExpSyncBalUI(true, true);
   if (document.getElementById('expForeignAmtInput')) document.getElementById('expForeignAmtInput').value = '';
   setExpOverseasUI(false, false);
   document.getElementById('expMemoInput').value = '';
@@ -1134,6 +1169,7 @@ function startEditExpTx(txId) {
   setColorToggleBtn(document.getElementById('expTaxBtn'), expIncludeTax, '연말', '연말');
   expTradMarket = !!tx.isTradMarket;
   if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), expTradMarket, '전통', '전통');
+  setExpSyncBalUI(tx.syncAccountBalance !== false, true);
   document.getElementById('expMemoInput').value = tx.memo || '';
 
   updateExpBenefitAndPreview();
@@ -1332,6 +1368,7 @@ function renderExpRecentLogs() {
       setColorToggleBtn(document.getElementById('expTaxBtn'), expIncludeTax, '연말', '연말');
       expTradMarket = !!tx.isTradMarket;
       if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), expTradMarket, '전통', '전통');
+      setExpSyncBalUI(tx.syncAccountBalance !== false, true);
       document.getElementById('expMemoInput').value = tx.memo || '';
       updateExpBenefitAndPreview();
       renderExpRecentLogs();
@@ -1350,6 +1387,9 @@ function renderExpRecentLogs() {
       if (editingExpTxId === id) resetExpEditMode();
       recomputeCardInstallmentDebt();
       if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
+      if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+      if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+      if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
       saveState();
       renderAll();
       showToast('지출 내역이 삭제되었습니다.');
@@ -1403,6 +1443,8 @@ const expTradMarketBtnEl = document.getElementById('expTradMarketBtn');
 if (expTradMarketBtnEl) expTradMarketBtnEl.addEventListener('click', () => setExpTradMarketUI(!expTradMarket));
 const expOverseasBtnEl = document.getElementById('expOverseasBtn');
 if (expOverseasBtnEl) expOverseasBtnEl.addEventListener('click', () => setExpOverseasUI(!expOverseas, true));
+const expSyncBalBtnEl = document.getElementById('expSyncBalBtn');
+if (expSyncBalBtnEl) expSyncBalBtnEl.addEventListener('click', () => setExpSyncBalUI(!expSyncAccountBalance));
 const expForeignAmtInpEl = document.getElementById('expForeignAmtInput');
 if (expForeignAmtInpEl) expForeignAmtInpEl.addEventListener('input', recalcKrwFromForeign);
 const expFxRateInpEl = document.getElementById('expFxRateInput');
@@ -1503,6 +1545,9 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
 
   recomputeCardInstallmentDebt();
       if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
+      if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+      if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+      if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
   saveState();
   resetExpEditMode();
   renderAll();
@@ -1579,6 +1624,9 @@ if (expApplyCancelBtnEl) {
     }
     recomputeCardInstallmentDebt();
       if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
+      if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+      if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+      if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
     saveState();
     resetExpEditMode();
     renderAll();
@@ -1610,6 +1658,9 @@ if (expUndoCancelBtnEl) {
     }
     recomputeCardInstallmentDebt();
       if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
+      if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+      if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+      if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
     saveState();
     resetExpEditMode();
     renderAll();

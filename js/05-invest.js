@@ -129,6 +129,7 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
 }
 
 function renderInvestAnalysis() {
+  if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
   const { currentYear: y, currentMonth: m } = state;
   const prev = getPrevYM(y, m, 1);
   const totalAsset = getSectionTotal('asset', y, m);
@@ -431,11 +432,14 @@ function renderAssetDetailModal() {
   }
 
   if (group.type === 'deposit' || group.type === 'cash') {
+    const isCashGroup = group.type === 'cash';
     const disposedList = Array.isArray(group.disposedItems) ? group.disposedItems : [];
     const allShowItems = [...items, ...disposedList];
-    const totalBal = items.reduce((s, it) => s + (Number(it.balance) || 0), 0);
-    const avgRate = totalBal > 0 ? items.reduce((s, it) => s + it.balance * it.rate, 0) / totalBal : 0;
-    const estNetInterest = items.reduce((s, it) => s + (Number(it.netInterest) || Math.round(it.balance * (it.rate / 100) * 0.846)), 0);
+    const totalBal = items.reduce((s, it) => s + Math.max(0, Number(it.balance) || 0), 0);
+    const avgRate = totalBal > 0 ? items.reduce((s, it) => s + Math.max(0, it.balance) * (Number(it.rate) || 0), 0) / totalBal : 0;
+    const estNetInterest = items.reduce((s, it) => s + (Number(it.netInterest) || Math.round(Math.max(0, it.balance) * ((Number(it.rate) || 0) / 100) * 0.846)), 0);
+    const totalLinkedIn = isCashGroup ? items.reduce((s, it) => s + (Number(it.linkedIn) || 0), 0) : 0;
+    const totalLinkedOut = isCashGroup ? items.reduce((s, it) => s + (Number(it.linkedOut) || 0), 0) : 0;
     const grouped = groupByInstAndAcct(allShowItems, null);
     const taxLabels = { normal: '과세', low: '저율', exempt: '비과세' };
     let groupedHtml = '';
@@ -444,7 +448,7 @@ function renderAssetDetailModal() {
       <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:9px; margin-bottom:8px;">
         <table class="detail-table" style="table-layout:fixed; min-width:520px;">
           ${colGroupHtml}
-          <thead><tr><th>상품명</th><th>가입기간 / 유형</th><th>적용이율</th><th>잔액</th><th>만기 세후이자</th></tr></thead>
+          <thead><tr><th>${isCashGroup ? '계좌 / 상품명' : '상품명'}</th><th>${isCashGroup ? '기준일 · 연동 현황' : '가입기간 / 유형'}</th><th>적용이율</th><th>${isCashGroup ? '현재 잔액' : '잔액'}</th><th>${isCashGroup ? '잔고 관리' : '만기 세후이자'}</th></tr></thead>
         </table>
       </div>
     `;
@@ -453,9 +457,25 @@ function renderAssetDetailModal() {
       let acctsHtml = '';
       acctMap.forEach((acctItems, acctName) => {
         const acctBal = acctItems.filter(it => !it.isDisposed).reduce((s, it) => s + (Number(it.balance) || 0), 0);
+        const primaryItem = acctItems[0];
+        const flowsList = (isCashGroup && primaryItem && Array.isArray(primaryItem.recentFlows)) ? primaryItem.recentFlows : [];
+        const flowsHtml = flowsList.length
+          ? `<div class="cash-flows-box" data-cash-flows="${instName}|${acctName}" style="display:none;">
+              <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">최근 연동 입출금 내역 (최대 10건 · 기준일 이후)</div>
+              ${flowsList.map(fl => `
+                <div class="cash-flow-row">
+                  <span><strong style="color:var(--text-muted); margin-right:6px;">${fl.date}</strong>${fl.label}</span>
+                  <strong style="color:${fl.delta >= 0 ? 'var(--col-income)' : 'var(--col-expense)'}; white-space:nowrap;">${fl.delta >= 0 ? '+' : '-'}${fmtNum(Math.abs(fl.delta))}원</strong>
+                </div>
+              `).join('')}
+            </div>`
+          : '';
         acctsHtml += `
           <div class="group-acct-block">
-            <div class="group-acct-head"><span>계좌: ${acctName}</span><span>소계 ${fmtNum(acctBal)}원</span></div>
+            <div class="group-acct-head">
+              <span>계좌: ${acctName}${isCashGroup && flowsList.length ? ` <button type="button" class="btn-mini" data-toggle-cash-flows="${instName}|${acctName}" style="margin-left:5px; padding:1px 6px; font-size:10px;">연동내역 ${flowsList.length}건 ▾</button>` : ''}</span>
+              <span style="color:${acctBal < 0 ? 'var(--col-expense)' : 'inherit'};">소계 ${fmtNum(acctBal)}원</span>
+            </div>
             <div class="detail-table-wrap"><table class="detail-table" style="table-layout:fixed; min-width:520px;">${colGroupHtml}<tbody>
               ${acctItems.map(it => {
                 const isDisp = !!it.isDisposed;
@@ -464,30 +484,143 @@ function renderAssetDetailModal() {
                 const roundInfo = isInst ? ` (${(it.paidRounds || []).length}/${it.totalRounds || 12}회)` : '';
                 const typeTag = group.type === 'deposit'
                   ? `<span class="cat-mgr-count" style="margin-left:4px;">${it.depositType === 'installment' ? '적금' : '예금'} · ${taxLabels[it.taxType || 'normal'] || '과세'}${roundInfo}</span>`
-                  : '';
+                  : (it.hasSnapshot ? `<span class="cat-mgr-count" style="margin-left:4px; color:var(--col-teal); border-color:var(--col-teal);">기준점</span>` : '');
                 const instHint = isInst ? ' <span style="font-size:10px; color:var(--col-teal); font-weight:700;">회차체크▸</span>' : '';
-                const netInt = Number(it.netInterest) || Math.round((isDisp ? (it.origPrincipal || 0) : it.balance) * (it.rate / 100) * 0.846);
-                return `<tr class="${isDisp ? 'disposed-row' : ''}${isInst ? ' stock-row-clickable' : ''}"${isInst ? ` data-open-inst-tx="${it.sourceAssetTxId}" title="클릭하여 적금 회차별 납입 체크"` : ''}><td class="td-main">${it.product}${typeTag}${dBadge}${instHint}</td><td>${it.period}</td><td style="color:var(--col-income); font-weight:800;">연 ${Number(it.rate).toFixed(2)}%</td><td class="td-main">${fmtNum(it.balance)}원</td><td style="color:var(--col-asset); font-weight:700;">${fmtNum(netInt)}원</td></tr>`;
+                const netInt = Number(it.netInterest) || Math.round((isDisp ? (it.origPrincipal || 0) : Math.max(0, it.balance)) * ((Number(it.rate) || 0) / 100) * 0.846);
+                const lastColHtml = isCashGroup
+                  ? `<td><button type="button" class="btn-mini accent" data-open-cash-snap="${instName}|${acctName}|${Math.max(0, Number(it.balance) || 0)}|${Number(it.rate) || 0}" style="padding:2px 8px; font-size:11px;">잔고 갱신</button></td>`
+                  : `<td style="color:var(--col-asset); font-weight:700;">${fmtNum(netInt)}원</td>`;
+                const periodSub = (isCashGroup && (it.linkedIn > 0 || it.linkedOut > 0))
+                  ? `<div style="font-size:10px; color:var(--text-muted); margin-top:2px;">입금 +${fmtCompact(it.linkedIn)} · 출금 -${fmtCompact(it.linkedOut)}</div>`
+                  : '';
+                return `<tr class="${isDisp ? 'disposed-row' : ''}${isInst ? ' stock-row-clickable' : ''}"${isInst ? ` data-open-inst-tx="${it.sourceAssetTxId}" title="클릭하여 적금 회차별 납입 체크"` : ''}><td class="td-main">${it.product}${typeTag}${dBadge}${instHint}</td><td>${it.period}${periodSub}</td><td style="color:var(--col-income); font-weight:800;">연 ${Number(it.rate || 0).toFixed(2)}%</td><td class="td-main" style="color:${it.balance < 0 ? 'var(--col-expense)' : 'inherit'};">${fmtNum(it.balance)}원</td>${lastColHtml}</tr>`;
               }).join('')}
             </tbody></table></div>
+            ${flowsHtml}
           </div>
         `;
       });
       groupedHtml += `<div class="group-inst-card"><div class="group-inst-head"><span>■ ${instName}</span><span>총 잔액 ${fmtNum(instBal)}원</span></div>${acctsHtml}</div>`;
     });
+
+    let cashSyncHeaderHtml = '';
+    if (isCashGroup && typeof getRegisteredLiquidAccounts === 'function') {
+      const regAccts = getRegisteredLiquidAccounts(false);
+      const existingKeys = new Set(allShowItems.map(it => `${it.institution || it.bank}|${it.account}`));
+      const unreg = regAccts.filter(a => !existingKeys.has(`${a.bank}|${a.account}`));
+      cashSyncHeaderHtml = `
+        <div class="cash-sync-banner">
+          <span>🔄 양방향 통장 연동 활성 · 기준일 이후 <strong>수입(+) · 계좌이체/현금(-) · 증권이체(±) · 카드대금(-)</strong> 자동 반영</span>
+          <button type="button" class="btn-mini accent" id="openNewCashSnapBtn">+ 잔고 기준점 등록/갱신</button>
+        </div>
+        <div id="inlineCashSnapSlot"></div>
+        ${unreg.length ? `
+          <div class="cash-unreg-strip">
+            <span>잔고 미설정 통장 (클릭해 시작 잔액 입력):</span>
+            ${unreg.map(a => `<button type="button" class="cash-unreg-chip" data-open-cash-snap="${a.bank}|${a.account}|0|0">+ ${a.bank} ${a.account}</button>`).join('')}
+          </div>
+        ` : ''}
+      `;
+    }
+
     body.innerHTML = `
       <div class="detail-summary-strip">
         <div class="detail-stat"><div class="detail-stat-label">총 잔액</div><div class="detail-stat-val">${fmtNum(totalBal)}원</div></div>
-        <div class="detail-stat"><div class="detail-stat-label">가중평균 이율</div><div class="detail-stat-val" style="color:var(--col-income);">연 ${avgRate.toFixed(2)}%</div></div>
-        <div class="detail-stat"><div class="detail-stat-label">예상 세후이자 합계</div><div class="detail-stat-val" style="color:var(--col-asset);">${fmtNum(estNetInterest)}원</div></div>
+        ${isCashGroup
+          ? `<div class="detail-stat"><div class="detail-stat-label">기준일 이후 연동 입금</div><div class="detail-stat-val" style="color:var(--col-income);">+${fmtNum(totalLinkedIn)}원</div></div>
+             <div class="detail-stat"><div class="detail-stat-label">기준일 이후 연동 출금</div><div class="detail-stat-val" style="color:var(--col-expense);">-${fmtNum(totalLinkedOut)}원</div></div>`
+          : `<div class="detail-stat"><div class="detail-stat-label">가중평균 이율</div><div class="detail-stat-val" style="color:var(--col-income);">연 ${avgRate.toFixed(2)}%</div></div>
+             <div class="detail-stat"><div class="detail-stat-label">예상 세후이자 합계</div><div class="detail-stat-val" style="color:var(--col-asset);">${fmtNum(estNetInterest)}원</div></div>`}
       </div>
+      ${cashSyncHeaderHtml}
       <div id="inlineInstRoundsSlot"></div>
-      ${singleHeaderHtml}
-      ${groupedHtml}
+      ${allShowItems.length ? `${singleHeaderHtml}${groupedHtml}` : `<div style="padding:18px 8px; text-align:center; color:var(--text-muted); font-size:12.5px;">등록된 ${isCashGroup ? '통장 잔고' : '예적금'} 내역이 없습니다. 위 버튼으로 현재 잔액을 등록해 보세요.</div>`}
     `;
     if (group.type === 'deposit') {
       body.querySelectorAll('[data-open-inst-tx]').forEach(row => {
         row.addEventListener('click', () => openInlineInstallmentRoundsEditor(body, row.dataset.openInstTx));
+      });
+    }
+    if (isCashGroup) {
+      const openCashSnapEditor = (presetBank = '', presetAcct = '', presetBal = 0, presetRate = 0) => {
+        const slot = body.querySelector('#inlineCashSnapSlot');
+        if (!slot || typeof getRegisteredLiquidAccounts !== 'function') return;
+        const regAccts = getRegisteredLiquidAccounts(false);
+        const defB = presetBank || (regAccts[0] ? regAccts[0].bank : '현금');
+        const defA = presetAcct || (regAccts[0] ? regAccts[0].account : '현금');
+        const opts = regAccts.map(a => {
+          const val = `${a.bank}|${a.account}`;
+          const sel = (a.bank === defB && a.account === defA) ? 'selected' : '';
+          return `<option value="${val.replace(/"/g, '&quot;')}" ${sel}>${a.bank} · ${a.account}</option>`;
+        }).join('');
+        slot.innerHTML = `
+          <div class="cash-snap-editor">
+            <div class="card-bill-pay-drawer-head">
+              <span>🏦 통장 잔고 기준점 설정 / 갱신</span>
+              <button type="button" class="btn-mini" id="closeCashSnapBtn">닫기 ✕</button>
+            </div>
+            <div class="tax-extra-editor-grid cols-4">
+              <div class="tax-extra-field" style="grid-column: span 2;">
+                <label>대상 계좌</label>
+                <select id="cashSnapAcctSel">${opts}</select>
+              </div>
+              <div class="tax-extra-field">
+                <label>기준일</label>
+                <input type="date" id="cashSnapDateInp" value="${getTodayISO()}" style="text-align:left;" />
+              </div>
+              <div class="tax-extra-field">
+                <label>현재 실제 잔액 (원)</label>
+                <input type="text" inputmode="numeric" id="cashSnapBalInp" value="${presetBal > 0 ? fmtNum(presetBal) : ''}" placeholder="예: 5,000,000" />
+              </div>
+            </div>
+            <div class="tax-extra-actions">
+              <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">저장 시점 기준의 정확한 잔고로 재설정되며, 이후 입력되는 거래부터 자동 ± 연동됩니다.</span>
+              <button type="button" class="btn-mini accent" id="saveCashSnapBtn" style="padding:5px 12px;">잔고 기준점 저장</button>
+            </div>
+          </div>
+        `;
+        const bInp = slot.querySelector('#cashSnapBalInp');
+        if (bInp) {
+          bInp.addEventListener('input', () => {
+            const fmt = formatCommaInputStr(bInp.value, false);
+            if (bInp.value !== fmt) bInp.value = fmt;
+          });
+          bInp.focus();
+        }
+        const cBtn = slot.querySelector('#closeCashSnapBtn');
+        if (cBtn) cBtn.addEventListener('click', () => { slot.innerHTML = ''; });
+        const sBtn = slot.querySelector('#saveCashSnapBtn');
+        if (sBtn) {
+          sBtn.addEventListener('click', () => {
+            const acctVal = (slot.querySelector('#cashSnapAcctSel') && slot.querySelector('#cashSnapAcctSel').value) || '';
+            const [bName, aName] = acctVal.split('|');
+            const dt = (slot.querySelector('#cashSnapDateInp') && slot.querySelector('#cashSnapDateInp').value) || getTodayISO();
+            const bal = parseNum(slot.querySelector('#cashSnapBalInp') && slot.querySelector('#cashSnapBalInp').value);
+            if (!bName || !aName) { showToast('대상 계좌를 선택하세요.'); return; }
+            if (typeof saveCashBalanceSnapshot === 'function') {
+              saveCashBalanceSnapshot({ bank: bName, account: aName, date: dt, balance: bal, rate: Number(presetRate) || 0 });
+            }
+            renderAll();
+            renderAssetDetailModal();
+            showToast(`${bName} ${aName} 잔고 기준점이 ${fmtNum(bal)}원(${dt})으로 설정되었습니다.`);
+          });
+        }
+      };
+
+      const newSnapBtn = body.querySelector('#openNewCashSnapBtn');
+      if (newSnapBtn) newSnapBtn.addEventListener('click', () => openCashSnapEditor());
+      body.querySelectorAll('[data-open-cash-snap]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const [b, a, bal, rt] = (btn.dataset.openCashSnap || '').split('|');
+          openCashSnapEditor(b, a, Number(bal) || 0, Number(rt) || 0);
+        });
+      });
+      body.querySelectorAll('[data-toggle-cash-flows]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const k = btn.dataset.toggleCashFlows;
+          const box = body.querySelector(`[data-cash-flows="${k.replace(/"/g, '\"')}"]`);
+          if (box) box.style.display = box.style.display === 'none' ? '' : 'none';
+        });
       });
     }
     return;

@@ -322,6 +322,40 @@ function recomputeSecuritiesFromLedger() {
     }
   });
 
+  // 4-B. Sync linked bank/CMA external flows (income +, 계좌이체 expense -, card bill payment -) into CMA/securities cash
+  const applyExternalFlowToSecCash = (inst, acct, delta) => {
+    if (!inst || !acct || !delta) return;
+    const acctKey = `${inst}|${acct}`;
+    const accInfo = (state.investAccounts || []).find(a => a.institution === inst && a.account === acct);
+    if (!accInfo) return;
+    const grp = accInfo.groupCatId === 'ast_pen' ? penGroup : secGroup;
+    if (!grp.accountMeta[acctKey]) return;
+    grp.accountMeta[acctKey].cash += delta;
+  };
+  (state.incomeTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || tx.date > cutoffIso) return;
+    applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
+  });
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드') return;
+    if (tx.syncAccountBalance === false) return;
+    const inst = (tx.payInst || '').trim();
+    const acct = (tx.payProd || '').trim();
+    if (tx.date <= cutoffIso) {
+      applyExternalFlowToSecCash(inst, acct, -(Number(tx.netAmount) || 0));
+    }
+    if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+      const cInfo = getExpenseCancellationInfo(tx);
+      if (cInfo.isCancelled && cInfo.cancelDate && cInfo.cancelDate <= cutoffIso && cInfo.cancelAmount > 0) {
+        applyExternalFlowToSecCash(inst, acct, cInfo.cancelAmount);
+      }
+    }
+  });
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || !tx.isCardBillPayment || !tx.date || tx.date > cutoffIso) return;
+    applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+  });
+
   // 5. Commit active holdings (qty > 0) back into secGroup.items and penGroup.items
   secGroup.items = [];
   penGroup.items = [];
@@ -1351,6 +1385,387 @@ async function fetchLatestDividendPerShare(ticker) {
   }
 }
 
+/* ================= BANK ACCOUNT 2-WAY BALANCE SYNC & CARD BILL PAYMENT ENGINE (v36.70) ================= */
+function isRegisteredSecuritiesAcct(bank, account) {
+  const b = String(bank || '').trim();
+  const a = String(account || '').trim();
+  if (!b || !a) return false;
+  return (state.investAccounts || []).some(ia => ia.institution === b && ia.account === a);
+}
+
+function getRegisteredLiquidAccounts(includeSecCma = false) {
+  const list = [];
+  const seen = new Set();
+  const pushAcct = (bank, account, isSec = false) => {
+    const b = String(bank || '').trim();
+    const a = String(account || '').trim();
+    if (!b || !a) return;
+    const k = `${b}|${a}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    list.push({ bank: b, account: a, isSecurities: !!isSec });
+  };
+
+  const exclRe = /외화|예적금|정기예금|적금|청약|대출|ISA|연금|IRP|펀드|보증금|사인간/i;
+  const liqProdRe = /입출금|CMA|파킹|생활비|월급통장|보통예금|자유입출금/i;
+  const liqAccRe = /입출금|CMA|파킹|생활비|우대통장|거래통장|보통예금|월급/i;
+
+  (state.accountHierarchy || []).forEach(inst => {
+    if (inst.isCardCompany || exclRe.test(String(inst.name || ''))) return;
+    (inst.products || []).forEach(prod => {
+      const tagsStr = typeof normalizeHashtags === 'function' ? normalizeHashtags(prod.hashtags).join(' ') : '';
+      const pName = String(prod.name || '');
+      if (exclRe.test(tagsStr) || exclRe.test(pName)) return;
+      const prodIsLiq = liqProdRe.test(tagsStr) || liqProdRe.test(pName);
+      (prod.accounts || []).forEach(acc => {
+        const aName = String(acc.name || '').trim();
+        if (!aName || exclRe.test(aName)) return;
+        const isSec = !!acc.isSecurities || isRegisteredSecuritiesAcct(inst.name, aName);
+        if (isSec && !includeSecCma) return;
+        if (prodIsLiq || liqAccRe.test(aName)) {
+          pushAcct(inst.name, aName, isSec);
+        }
+      });
+    });
+  });
+
+  // Always include 현금
+  pushAcct('현금', '현금', false);
+
+  // Include any cash accounts already present in assetTransactions
+  (state.assetTransactions || []).forEach(tx => {
+    const n = String(tx && tx.category || '').trim();
+    if (!/유동성|입출금|CMA|파킹|현금/.test(n)) return;
+    const b = (tx.bank || '직접입력').trim();
+    const a = (tx.account || '기본 계좌').trim();
+    const isSec = isRegisteredSecuritiesAcct(b, a);
+    if (isSec && !includeSecCma) return;
+    pushAcct(b, a, isSec);
+  });
+
+  return list;
+}
+
+function findCardBillPaymentTx(cardInst, billYM) {
+  return (state.assetTransactions || []).find(tx =>
+    tx && tx.isCardBillPayment && tx.cardInst === cardInst && tx.billYM === billYM
+  ) || null;
+}
+
+function getDefaultCardBillAccount(cardInst) {
+  const billTxs = (state.assetTransactions || [])
+    .filter(tx => tx && tx.isCardBillPayment && tx.bank && tx.account)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0) - (a.createdAt || 0));
+  const sameCard = billTxs.find(tx => tx.cardInst === cardInst);
+  if (sameCard) return { bank: sameCard.bank, account: sameCard.account };
+  if (billTxs.length) return { bank: billTxs[0].bank, account: billTxs[0].account };
+  const accts = getRegisteredLiquidAccounts(true);
+  const bankFirst = accts.find(a => a.bank !== '현금' && !a.isSecurities) || accts[0];
+  return bankFirst ? { bank: bankFirst.bank, account: bankFirst.account } : { bank: '현금', account: '현금' };
+}
+
+function saveCardBillPayment({ cardInst, billYM, date, bank, account, amount, memo = '' }) {
+  const amt = Math.round(Math.max(0, Number(amount) || 0));
+  if (!cardInst || !billYM || !bank || !account || !(amt > 0)) return null;
+  if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const existing = findCardBillPaymentTx(cardInst, billYM);
+  const finalMemo = String(memo || '').trim() || `${cardInst} ${billYM} 청구대금 출금`;
+
+  if (existing) {
+    existing.date = date || existing.date || getTodayISO();
+    existing.bank = bank;
+    existing.account = account;
+    existing.itemName = account;
+    existing.amount = amt;
+    existing.memo = finalMemo;
+    existing.updatedAt = Date.now();
+  } else {
+    state.assetTransactions.push({
+      id: `atx_cbp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      action: 'dispose',
+      date: date || getTodayISO(),
+      owner: primaryUser,
+      category: '유동성 (입출금/CMA)',
+      bank,
+      account,
+      itemName: account,
+      amount: amt,
+      rate: 0,
+      isCardBillPayment: true,
+      cardInst,
+      billYM,
+      memo: finalMemo,
+      createdAt: Date.now()
+    });
+  }
+  recomputeAllDerivedLedgers();
+  saveState();
+  return findCardBillPaymentTx(cardInst, billYM);
+}
+
+function deleteCardBillPayment(cardInst, billYM) {
+  const beforeLen = (state.assetTransactions || []).length;
+  state.assetTransactions = (state.assetTransactions || []).filter(tx =>
+    !(tx && tx.isCardBillPayment && tx.cardInst === cardInst && tx.billYM === billYM)
+  );
+  if (state.assetTransactions.length !== beforeLen) {
+    recomputeAllDerivedLedgers();
+    saveState();
+    return true;
+  }
+  return false;
+}
+
+function saveCashBalanceSnapshot({ bank, account, date, balance, rate = 0, memo = '' }) {
+  const bal = Math.round(Math.max(0, Number(balance) || 0));
+  if (!bank || !account) return null;
+  if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const txObj = {
+    id: `atx_snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    action: 'acquire',
+    date: date || getTodayISO(),
+    owner: primaryUser,
+    category: '유동성 (입출금/CMA)',
+    bank: String(bank).trim(),
+    account: String(account).trim(),
+    itemName: String(account).trim(),
+    amount: bal,
+    rate: Number(rate) || 0,
+    isBalanceSnapshot: true,
+    memo: String(memo || '').trim() || '통장 잔고 기준점 갱신',
+    createdAt: Date.now()
+  };
+  state.assetTransactions.push(txObj);
+  recomputeAllDerivedLedgers();
+  saveState();
+  return txObj;
+}
+
+function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const isCashCat = (catName) => {
+    const n = String(catName || '').trim();
+    return !!n && !/부동산|증권|연금|예금|적금|예적금|청약/.test(n) && /유동성|입출금|CMA|파킹|현금/.test(n);
+  };
+
+  // 1) Group non-securities cash assetTransactions by (bank|account)
+  const acctTxsMap = new Map();
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || (tx.date && tx.date > cutoffIso)) return;
+    if (!isCashCat(tx.category)) return;
+    if (!passUser(tx.owner)) return;
+    const bank = (tx.bank || '직접입력').trim();
+    const acct = (tx.account || '기본 계좌').trim();
+    if (isRegisteredSecuritiesAcct(bank, acct)) return;
+    const k = `${bank}|${acct}`;
+    if (!acctTxsMap.has(k)) acctTxsMap.set(k, []);
+    acctTxsMap.get(k).push(tx);
+  });
+
+  const rowsMap = new Map();
+  let hasAny = false;
+
+  acctTxsMap.forEach((txList, acctKey) => {
+    const sorted = txList.slice().sort((a, b) =>
+      (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
+    );
+    const [bank, acct] = acctKey.split('|');
+
+    // Find latest snapshot (if any) or earliest acquire as anchor
+    let latestSnap = null;
+    let earliestAcq = null;
+    let latestRate = 0;
+    let latestProd = acct;
+    let latestSourceId = '';
+    sorted.forEach(tx => {
+      if (tx.isBalanceSnapshot) latestSnap = tx;
+      if (!earliestAcq && (tx.action || 'acquire') === 'acquire') earliestAcq = tx;
+      if (Number(tx.rate) > 0) latestRate = Number(tx.rate);
+      if (tx.itemName && !tx.isCardBillPayment) latestProd = tx.itemName.trim();
+      if (tx.id) latestSourceId = tx.id;
+    });
+
+    const anchorTx = latestSnap || earliestAcq || sorted[0];
+    const anchorDate = (anchorTx && anchorTx.date) || '';
+    const anchorCreatedAt = Number(anchorTx && anchorTx.createdAt) || 0;
+    const hasSnapshot = !!latestSnap;
+    const isAfterAnchor = (dt, cAt) => {
+      if (!dt || dt > cutoffIso) return false;
+      if (!anchorDate) return true;
+      if (dt > anchorDate) return true;
+      if (dt === anchorDate) return (Number(cAt) || 0) > anchorCreatedAt;
+      return false;
+    };
+
+    const events = [];
+    let baseBalance = 0;
+    if (hasSnapshot) {
+      baseBalance = Number(latestSnap.amount) || 0;
+      sorted.forEach(tx => {
+        if (tx.id === latestSnap.id) return;
+        if (!isAfterAnchor(tx.date, tx.createdAt)) return;
+        const dir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
+        const amt = Number(tx.amount) || 0;
+        events.push({
+          date: tx.date,
+          createdAt: Number(tx.createdAt) || 0,
+          delta: dir * amt,
+          kind: tx.isCardBillPayment ? 'card_bill' : (dir > 0 ? 'asset_in' : 'asset_out'),
+          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금'))
+        });
+      });
+    } else {
+      sorted.forEach(tx => {
+        const dir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
+        const amt = Number(tx.amount) || 0;
+        events.push({
+          date: tx.date || '',
+          createdAt: Number(tx.createdAt) || 0,
+          delta: dir * amt,
+          kind: tx.isCardBillPayment ? 'card_bill' : (dir > 0 ? 'asset_in' : 'asset_out'),
+          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금'))
+        });
+      });
+    }
+
+    // External linked flows (ONLY strictly after anchor date/timestamp)
+    // A) Income transactions (+)
+    (state.incomeTransactions || []).forEach(tx => {
+      if (!tx || !passUser(tx.user)) return;
+      if ((tx.bank || '').trim() !== bank || (tx.account || '').trim() !== acct) return;
+      if (!isAfterAnchor(tx.date, tx.createdAt)) return;
+      const amt = Number(tx.amount) || 0;
+      if (amt <= 0) return;
+      events.push({
+        date: tx.date,
+        createdAt: Number(tx.createdAt) || 0,
+        delta: amt,
+        kind: 'income',
+        label: `수입 · ${tx.cat2 || tx.cat1 || '입금'}${tx.memo ? ` (${tx.memo})` : ''}`
+      });
+    });
+
+    // B) Non-card (계좌이체 / 현금) expense transactions (-) + cancellations (+)
+    (state.expenseTransactions || []).forEach(tx => {
+      if (!tx || !passUser(tx.user)) return;
+      if (tx.payType === '신용카드' || tx.payType === '체크카드') return;
+      if (tx.syncAccountBalance === false) return;
+      if ((tx.payInst || '').trim() !== bank || (tx.payProd || '').trim() !== acct) return;
+      const net = Number(tx.netAmount) || 0;
+      if (net > 0 && isAfterAnchor(tx.date, tx.createdAt)) {
+        events.push({
+          date: tx.date,
+          createdAt: Number(tx.createdAt) || 0,
+          delta: -net,
+          kind: 'expense',
+          label: `${tx.payType} · ${tx.cat3 || tx.cat2 || tx.cat1}${tx.memo ? ` (${tx.memo})` : ''}`
+        });
+      }
+      if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+        const cInfo = getExpenseCancellationInfo(tx);
+        if (cInfo.isCancelled && cInfo.cancelAmount > 0 && isAfterAnchor(cInfo.cancelDate, (Number(tx.createdAt) || 0) + 1)) {
+          events.push({
+            date: cInfo.cancelDate,
+            createdAt: (Number(tx.createdAt) || 0) + 1,
+            delta: cInfo.cancelAmount,
+            kind: 'expense_cancel',
+            label: `결제취소 환급 · ${tx.cat3 || tx.cat1}${tx.memo ? ` (${tx.memo})` : ''}`
+          });
+        }
+      }
+    });
+
+    // C) Securities deposit/withdraw counter-bank transfers (±)
+    (state.secTransactions || []).forEach(tx => {
+      if (!tx || (tx.txType !== 'deposit' && tx.txType !== 'withdraw')) return;
+      if (!passUser(tx.user)) return;
+      if ((tx.counterBank || '').trim() !== bank || (tx.counterAccount || '').trim() !== acct) return;
+      if (!isAfterAnchor(tx.date, tx.createdAt)) return;
+      const amt = Number(tx.amount) || 0;
+      if (amt <= 0) return;
+      const isOut = tx.txType === 'deposit';
+      const isPenPay = !isOut && typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx);
+      events.push({
+        date: tx.date,
+        createdAt: Number(tx.createdAt) || 0,
+        delta: isOut ? -amt : amt,
+        kind: isOut ? 'sec_out' : 'sec_in',
+        label: isOut
+          ? `증권이체 출금 → ${tx.institution} ${tx.account}`
+          : `${isPenPay ? '연금수령 입금' : '증권이체 입금'} ← ${tx.institution} ${tx.account}`
+      });
+    });
+
+    events.sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : a.createdAt - b.createdAt));
+
+    let curBal = baseBalance;
+    let linkedIn = 0;
+    let linkedOut = 0;
+    let linkedCount = 0;
+    events.forEach(ev => {
+      curBal += ev.delta;
+      if (ev.kind !== 'asset_in' && ev.kind !== 'asset_out') {
+        linkedCount++;
+        if (ev.delta > 0) linkedIn += ev.delta;
+        else linkedOut += Math.abs(ev.delta);
+      }
+    });
+
+    hasAny = true;
+    const roundedBal = Math.round(curBal);
+    const hasOnlyManualDisposeZero = !hasSnapshot && linkedCount === 0 && roundedBal <= 0;
+    rowsMap.set(acctKey, {
+      sourceAssetTxId: latestSourceId,
+      institution: bank,
+      bank,
+      account: acct,
+      product: latestProd || acct,
+      startDate: anchorDate,
+      anchorDate,
+      hasSnapshot,
+      snapshotBalance: hasSnapshot ? baseBalance : 0,
+      endDate: '',
+      depositType: 'deposit',
+      taxType: 'normal',
+      period: anchorDate ? `기준 ${anchorDate.slice(2).replace(/-/g, '.')}${linkedCount > 0 ? ` · 연동 ${linkedCount}건` : ''}` : '입출금',
+      rate: latestRate,
+      balance: roundedBal,
+      origPrincipal: Math.max(0, roundedBal),
+      linkedIn: Math.round(linkedIn),
+      linkedOut: Math.round(linkedOut),
+      linkedCount,
+      recentFlows: events.slice().reverse().slice(0, 10),
+      isDisposed: hasOnlyManualDisposeZero,
+      disposeLabel: hasOnlyManualDisposeZero ? '처분완료' : ''
+    });
+  });
+
+  let total = 0;
+  rowsMap.forEach(r => {
+    if (!r.isDisposed && r.balance > 0) total += r.balance;
+  });
+
+  return { rowsMap, total: Math.round(total), hasAny };
+}
+
+function getLiveCashBalanceForAccount(bank, account) {
+  const b = String(bank || '').trim();
+  const a = String(account || '').trim();
+  if (!b || !a) return null;
+  if (isRegisteredSecuritiesAcct(b, a)) {
+    const accInfo = (state.investAccounts || []).find(ia => ia.institution === b && ia.account === a);
+    const grp = (state.assetDetails || []).find(g => g.catId === (accInfo ? accInfo.groupCatId : 'ast_sec'));
+    const meta = grp && grp.accountMeta ? grp.accountMeta[`${b}|${a}`] : null;
+    return meta ? { balance: Math.round(Number(meta.cash) || 0), isSecurities: true } : null;
+  }
+  const res = computeLinkedCashAccountsAsOf(getActiveCutoffDateISO(), null);
+  const row = res.rowsMap.get(`${b}|${a}`);
+  return row ? { balance: row.balance, isSecurities: false, anchorDate: row.anchorDate } : null;
+}
+
 function recomputeNonSecAssetDetails() {
   const depGrp = (state.assetDetails || []).find(g => g.type === 'deposit' || g.catId === 'ast_dep');
   const cashGrp = (state.assetDetails || []).find(g => g.type === 'cash' || g.catId === 'ast_cash');
@@ -1498,8 +1913,9 @@ function recomputeNonSecAssetDetails() {
     depGrp.disposedItems = [...depMap.values()].filter(it => it.isDisposed);
   }
   if (cashGrp) {
-    cashGrp.items = [...cashMap.values()].filter(it => !it.isDisposed && it.balance > 0);
-    cashGrp.disposedItems = [...cashMap.values()].filter(it => it.isDisposed);
+    const linkedCash = computeLinkedCashAccountsAsOf(cutoffIso, null);
+    cashGrp.items = [...linkedCash.rowsMap.values()].filter(it => !it.isDisposed);
+    cashGrp.disposedItems = [...linkedCash.rowsMap.values()].filter(it => it.isDisposed);
   }
   if (etcGrp) {
     etcGrp.items = [...etcMap.values()].filter(it => !it.isDisposed && it.curPrice > 0);
@@ -2112,6 +2528,38 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
       else secStockSum += val;
     }
   });
+  // Include linked external flows (income +, 계좌이체 expense -, card bill payment -) for CMA/securities cash
+  const addSecCashAsOf = (inst, acct, delta) => {
+    if (!inst || !acct || !delta) return;
+    const k = `${inst}|${acct}`;
+    const accInfo = (state.investAccounts || []).find(a => a.institution === inst && a.account === acct);
+    if (!accInfo) return;
+    if (accInfo.groupCatId === 'ast_pen') {
+      if (penCash[k] !== undefined) penCash[k] += delta;
+    } else {
+      if (secCash[k] !== undefined) secCash[k] += delta;
+    }
+  };
+  (state.incomeTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || tx.date > cutoffIso) return;
+    addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
+  });
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드') return;
+    if (tx.syncAccountBalance === false) return;
+    const inst = (tx.payInst || '').trim(), acct = (tx.payProd || '').trim();
+    if (tx.date <= cutoffIso) addSecCashAsOf(inst, acct, -(Number(tx.netAmount) || 0));
+    if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+      const cInfo = getExpenseCancellationInfo(tx);
+      if (cInfo.isCancelled && cInfo.cancelDate && cInfo.cancelDate <= cutoffIso && cInfo.cancelAmount > 0) {
+        addSecCashAsOf(inst, acct, cInfo.cancelAmount);
+      }
+    }
+  });
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || !tx.isCardBillPayment || !tx.date || tx.date > cutoffIso) return;
+    addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+  });
   const secCashSum = Object.values(secCash).reduce((s, v) => s + (Number(v) || 0), 0);
   const penCashSum = Object.values(penCash).reduce((s, v) => s + (Number(v) || 0), 0);
 
@@ -2215,9 +2663,10 @@ function computeNonSecAssetTotalsAsOf(cutoffIso) {
     mp.forEach(r => { if (!r.isDisposed && r.balance > 0) s += r.balance; });
     return Math.round(s);
   };
+  const linkedCashAsOf = computeLinkedCashAccountsAsOf(cutoffIso, null);
   return {
     ast_dep: { val: sumMap(depMap), has: hasDep },
-    ast_cash: { val: sumMap(cashMap), has: hasCash },
+    ast_cash: { val: linkedCashAsOf.total, has: linkedCashAsOf.hasAny },
     ast_etc: { val: sumMap(etcMap), has: hasEtc }
   };
 }

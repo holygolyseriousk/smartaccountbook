@@ -165,6 +165,14 @@ function getFilteredCatValue(secKey, cat, y, m) {
     if (cat.id === 'ast_sec' || cat.id === 'ast_pen') {
       return isUserSelected(primaryUser) ? getCatValue(cat, y, m) : 0;
     }
+    if ((cat.id === 'ast_cash' || cat.name === '유동성 (입출금/CMA)') && typeof computeLinkedCashAccountsAsOf === 'function') {
+      const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+      const cutoff = (y === state.currentYear && m === state.currentMonth && typeof getActiveCutoffDateISO === 'function')
+        ? getActiveCutoffDateISO()
+        : `${y}-${pad2(m)}-${pad2(maxD)}`;
+      const res = computeLinkedCashAccountsAsOf(cutoff, isUserSelected);
+      return res.hasAny ? res.total : 0;
+    }
     const txBal = (state.assetTransactions || []).reduce((sum, tx) => {
       if (tx.category !== cat.name) return sum;
       if (((tx.date || '').slice(0, 7)) > key) return sum;
@@ -217,6 +225,7 @@ function getFilteredVirtualIncomeForMonth(y, m) {
 let dragCardInfo = null;
 
 function renderDashboard() {
+  if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
   renderUserFilterBarInto('dashUserFilterBar');
   const { currentYear: y, currentMonth: m } = state;
   const prev = getPrevYM(y, m, 1);

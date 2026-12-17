@@ -1501,10 +1501,18 @@ function renderExpenseSubAnalysis() {
       </span>
     ` : '';
 
+    const curBillYM = ymKey(y, m);
+    const existingBillPay = (isCardInst && typeof findCardBillPaymentTx === 'function')
+      ? findCardBillPaymentTx(inst.name, curBillYM)
+      : null;
+    const cardBillBtnHtml = (isCardInst && (instCur > 0 || existingBillPay))
+      ? `<button type="button" class="card-bill-pay-btn ${existingBillPay ? 'paid' : ''}" data-card-bill-pay="${inst.name}" data-card-bill-amt="${Math.round(instCur)}" onclick="event.stopPropagation()" title="${existingBillPay ? `${existingBillPay.date} · ${existingBillPay.bank} ${existingBillPay.account} (-${fmtNum(existingBillPay.amount)}원) · 클릭하여 수정/취소` : `${m}월 청구금액을 통장 잔고에서 출금 처리`}">${existingBillPay ? `✓ 출금완료 (${existingBillPay.bank})` : '대금출금'}</button>`
+      : '';
+
     const blockHtml = `
       <div class="inst-block collapsed" data-inst-id="${inst.id}" data-inst-idx="${instIdx}" ${reorderMode ? 'draggable="true"' : ''}>
         <div class="inst-header exp-ytd-grid">
-          <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge" style="${isCardInst ? '' : 'background:var(--col-teal);'}">${isCardInst ? '청구금액' : '즉시결제'}</span>${instOrdBtns}</div>
+          <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge" style="${isCardInst ? '' : 'background:var(--col-teal);'}">${isCardInst ? '청구금액' : '즉시결제'}</span>${cardBillBtnHtml}${instOrdBtns}</div>
           <div class="num-cell prev">${fmtNum(instPrev)}원</div>
           <div class="num-cell cur">${fmtNum(instCur)}원</div>
           <div class="num-cell next">${fmtNum(instNext)}원</div>
@@ -1767,6 +1775,8 @@ function renderExpenseSubAnalysis() {
       </div>
     </div>
 
+    <div id="cardBillPayDrawerSlot"></div>
+
     <div class="exp-col-header exp-ytd-grid">
       <div>금융사 / 결제수단 / 상품 (월별 청구금액)</div>
       <div class="num-col prev">전월 청구 (${prev.m}월)</div>
@@ -1827,4 +1837,98 @@ function renderExpenseSubAnalysis() {
   const expBtn = document.getElementById('expandAllInstBtn'), colBtn = document.getElementById('collapseAllInstBtn');
   if (expBtn) expBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block, #expenseAnalysisContainer .product-block').forEach(b => b.classList.remove('collapsed')));
   if (colBtn) colBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block, #expenseAnalysisContainer .product-block').forEach(b => b.classList.add('collapsed')));
+
+  // v36.70: 신용카드 원클릭 대금출금 드로어 바인딩
+  document.querySelectorAll('#expenseAnalysisContainer [data-card-bill-pay]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const cardInst = btn.dataset.cardBillPay;
+      const defaultAmt = Number(btn.dataset.cardBillAmt) || 0;
+      const billYM = ymKey(y, m);
+      const slot = document.getElementById('cardBillPayDrawerSlot');
+      if (!slot || typeof getRegisteredLiquidAccounts !== 'function') return;
+
+      const existing = typeof findCardBillPaymentTx === 'function' ? findCardBillPaymentTx(cardInst, billYM) : null;
+      const defAcct = existing
+        ? { bank: existing.bank, account: existing.account }
+        : (typeof getDefaultCardBillAccount === 'function' ? getDefaultCardBillAccount(cardInst) : { bank: '현금', account: '현금' });
+      const accts = getRegisteredLiquidAccounts(true);
+      const todayIso = getTodayISO();
+      const defDate = existing
+        ? existing.date
+        : (todayIso.startsWith(billYM) ? todayIso : `${billYM}-25`);
+      const initAmt = existing ? existing.amount : defaultAmt;
+
+      const acctOptsHtml = accts.map(a => {
+        const val = `${a.bank}|${a.account}`;
+        const sel = (a.bank === defAcct.bank && a.account === defAcct.account) ? 'selected' : '';
+        const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
+        const balHint = live ? ` (잔고 ${fmtNum(live.balance)}원)` : ' (잔고 미설정)';
+        return `<option value="${val.replace(/"/g, '&quot;')}" ${sel}>${a.bank} · ${a.account}${a.isSecurities ? ' [CMA]' : ''}${balHint}</option>`;
+      }).join('');
+
+      slot.innerHTML = `
+        <div class="card-bill-pay-drawer">
+          <div class="card-bill-pay-drawer-head">
+            <span>💳 ${cardInst} ${y}년 ${m}월 청구대금 통장 출금 ${existing ? '<span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income); margin-left:4px;">출금완료 수정</span>' : ''}</span>
+            <button type="button" class="btn-mini" id="closeCardBillDrawerBtn">닫기 ✕</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>출금일</label>
+              <input type="date" id="cbpDateInput" value="${defDate}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 2;">
+              <label>출금 통장 / CMA 계좌</label>
+              <select id="cbpAcctSelect">${acctOptsHtml}</select>
+            </div>
+            <div class="tax-extra-field">
+              <label>실출금 금액 (원)</label>
+              <input type="text" inputmode="numeric" id="cbpAmtInput" value="${fmtNum(initAmt)}" />
+            </div>
+          </div>
+          <div class="tax-extra-actions">
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">선택한 통장의 잔고 기준일 이후 출금 시 잔액에서 자동 차감됩니다. (지출 중복 집계 안 됨)</span>
+            <div style="display:flex; gap:6px;">
+              ${existing ? `<button type="button" class="btn-danger" id="delCardBillPayBtn" style="padding:4px 10px; font-size:11.5px;">출금 취소</button>` : ''}
+              <button type="button" class="btn-mini accent" id="saveCardBillPayBtn" style="padding:5px 12px;">${existing ? '출금 수정' : '출금 반영'}</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const amtEl = document.getElementById('cbpAmtInput');
+      if (amtEl) {
+        amtEl.addEventListener('input', () => {
+          const fmt = formatCommaInputStr(amtEl.value, false);
+          if (amtEl.value !== fmt) amtEl.value = fmt;
+        });
+      }
+      const closeBtn = document.getElementById('closeCardBillDrawerBtn');
+      if (closeBtn) closeBtn.addEventListener('click', () => { slot.innerHTML = ''; });
+      const saveBtn = document.getElementById('saveCardBillPayBtn');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+          const dt = (document.getElementById('cbpDateInput') && document.getElementById('cbpDateInput').value) || defDate;
+          const acctVal = (document.getElementById('cbpAcctSelect') && document.getElementById('cbpAcctSelect').value) || '';
+          const [bName, aName] = acctVal.split('|');
+          const amt = parseNum(document.getElementById('cbpAmtInput') && document.getElementById('cbpAmtInput').value);
+          if (!bName || !aName || !(amt > 0)) { showToast('출금 계좌와 금액을 확인하세요.'); return; }
+          saveCardBillPayment({ cardInst, billYM, date: dt, bank: bName, account: aName, amount: amt });
+          renderAll();
+          showToast(`${cardInst} ${m}월 대금 ${fmtNum(amt)}원이 ${bName} ${aName} 잔고에서 출금 반영되었습니다.`);
+        });
+      }
+      const delBtn = document.getElementById('delCardBillPayBtn');
+      if (delBtn) {
+        delBtn.addEventListener('click', () => {
+          if (deleteCardBillPayment(cardInst, billYM)) {
+            renderAll();
+            showToast(`${cardInst} ${m}월 대금 출금이 취소되고 통장 잔고가 복원되었습니다.`);
+          }
+        });
+      }
+      slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
 }
