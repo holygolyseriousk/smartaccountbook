@@ -650,18 +650,7 @@ function updateExpBenefitAndPreview() {
   const [dy, dm] = curDateIso.split('-').map(Number);
 
   const prodObj = getPayProdsByTypeAndInst(pt, inst).find(p => p.name === prod);
-  let overridePerfAmt = null;
-  if (prodObj && prodObj.perfBasis === 'cur_bill') {
-    const baseCurPerf = getPerfValue(prodObj, dy || state.currentYear, dm || state.currentMonth);
-    let oldEditAmt = 0;
-    if (editingExpTxId) {
-      const oldTx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
-      if (oldTx && oldTx.includePerf !== false && oldTx.payType === pt && oldTx.payInst === inst && oldTx.payProd === prod && (oldTx.date || '').slice(0, 7) === curDateIso.slice(0, 7)) {
-        oldEditAmt = Number(oldTx.netAmount) || 0;
-      }
-    }
-    overridePerfAmt = Math.max(0, baseCurPerf - oldEditAmt + (expIncludePerf ? netAmt : 0));
-  }
+  const overridePerfAmt = null;
   const tierStatus = resolveCardTierStatus(prodObj, dy || state.currentYear, dm || state.currentMonth, overridePerfAmt);
   const matchedSvc = findMatchingCardService(pt, inst, prod, c1, c2, c3, curDateIso, overridePerfAmt, expOverseas);
   const bType = matchedSvc ? matchedSvc.benefitType : (prodObj && prodObj.benefitType === 'point' ? 'point' : 'discount');
@@ -834,7 +823,9 @@ function applyExpenseTransactionDelta(tx, sign) {
 
         if (tx.includePerf !== false) {
           pObj.perfHistory = pObj.perfHistory || {};
-          Object.entries(eff.perfByYM || {}).forEach(([mk, amt]) => {
+          const useBillPerf = typeof isPrevBillPerfBasis === 'function' && isPrevBillPerfBasis(pObj);
+          const perfSrc = useBillPerf ? (eff.billPerfByYM || {}) : (eff.perfByYM || {});
+          Object.entries(perfSrc).forEach(([mk, amt]) => {
             const delta = amt * sign;
             if (!delta) return;
             const curP = getPerfValue(pObj, Number(mk.slice(0, 4)), Number(mk.slice(5, 7)));
@@ -871,7 +862,7 @@ function recomputeCurBillCardBenefits(payType, payInst, payProd, targetYM) {
   const mObj = (instObj.methods || []).find(m => m.name === payType);
   if (!mObj) return;
   const pObj = (mObj.products || []).find(p => p.name === payProd);
-  if (!pObj || pObj.perfBasis !== 'cur_bill') return;
+  if (!pObj || !(typeof isPrevBillPerfBasis === 'function' ? isPrevBillPerfBasis(pObj) : (pObj.perfBasis === 'cur_bill' || pObj.perfBasis === 'prev_bill'))) return;
 
   const [ty, tm] = targetYM.split('-').map(Number);
   const tierStatus = resolveCardTierStatus(pObj, ty, tm);

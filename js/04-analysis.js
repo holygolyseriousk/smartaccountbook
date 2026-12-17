@@ -13,7 +13,7 @@ function computeFilteredPaymentStats(y, m, prev, next) {
   const getEntry = (instName, payType, prodName) => {
     const k = `${instName}|${payType}|${prodName}`;
     if (!prodStats.has(k)) {
-      prodStats.set(k, { prev: 0, cur: 0, next: 0, unpaidFuture: 0, curUsage: 0, prevPerf: 0, curPerf: 0, benByKey: new Map(), unmatchedBen: 0, unmatchedCnt: 0 });
+      prodStats.set(k, { prev: 0, cur: 0, next: 0, unpaidFuture: 0, curUsage: 0, prevPerf: 0, curPerf: 0, prevBillPerf: 0, curBillPerf: 0, benByKey: new Map(), unmatchedBen: 0, unmatchedCnt: 0 });
     }
     return prodStats.get(k);
   };
@@ -36,6 +36,8 @@ function computeFilteredPaymentStats(y, m, prev, next) {
     if (eff.catByYM && eff.catByYM[curKey]) entry.curUsage += eff.catByYM[curKey];
     if (eff.perfByYM[prevKey]) entry.prevPerf += eff.perfByYM[prevKey];
     if (eff.perfByYM[curKey])  entry.curPerf  += eff.perfByYM[curKey];
+    if (eff.billPerfByYM && eff.billPerfByYM[prevKey]) entry.prevBillPerf += eff.billPerfByYM[prevKey];
+    if (eff.billPerfByYM && eff.billPerfByYM[curKey])  entry.curBillPerf  += eff.billPerfByYM[curKey];
 
     const curBenDelta = Number(eff.benByYM[curKey]) || 0;
     if (curBenDelta !== 0) {
@@ -802,8 +804,15 @@ function renderExpenseSubAnalysis() {
         const pPrev = useSplitBilling ? (fStat ? fStat.prev : 0) : getHistoryValue(prod, prev.y, prev.m);
         const pCur  = useSplitBilling ? (fStat ? fStat.cur  : 0) : getHistoryValue(prod, y, m);
         const pNext = useSplitBilling ? (fStat ? fStat.next : 0) : getHistoryValue(prod, next.y, next.m);
-        const prevPerfAmt = useSplitBilling ? Math.max(0, fStat ? fStat.prevPerf : 0) : getPerfValue(prod, prev.y, prev.m);
-        const curPerfAmt  = useSplitBilling ? Math.max(0, fStat ? fStat.curPerf  : 0) : getPerfValue(prod, y, m);
+        const isBillBasis = typeof isPrevBillPerfBasis === 'function'
+          ? isPrevBillPerfBasis(prod)
+          : (prod.perfBasis === 'cur_bill' || prod.perfBasis === 'prev_bill');
+        const prevPerfAmt = useSplitBilling
+          ? Math.max(0, fStat ? (isBillBasis ? fStat.prevBillPerf : fStat.prevPerf) : 0)
+          : getPerfValue(prod, prev.y, prev.m);
+        const curPerfAmt  = useSplitBilling
+          ? Math.max(0, fStat ? (isBillBasis ? fStat.curBillPerf : fStat.curPerf) : 0)
+          : getPerfValue(prod, y, m);
 
         if (ufActive && pPrev === 0 && pCur === 0 && pNext === 0 && prevPerfAmt === 0 && curPerfAmt === 0) {
           return '';
@@ -814,10 +823,9 @@ function renderExpenseSubAnalysis() {
         mPrev += pPrev; mCur += pCur; mNext += pNext;
         if (useSplitBilling && fStat && fStat.unpaidFuture > 0) mUnpaidFuture += fStat.unpaidFuture;
 
-        const isCurBill = prod.perfBasis === 'cur_bill';
         const prevEval = evalPerfTiers(prevPerfAmt, prod.perfTiers);
         const curEval  = evalPerfTiers(curPerfAmt, prod.perfTiers);
-        const tierStatus = resolveCardTierStatus(prod, y, m, isCurBill ? curPerfAmt : prevPerfAmt);
+        const tierStatus = resolveCardTierStatus(prod, y, m, prevPerfAmt);
 
         let rawTotalBenefit = 0;
         const serviceCatsHtml = (prod.benefitCategories || []).map((cat, catIdx) => {
@@ -877,7 +885,7 @@ function renderExpenseSubAnalysis() {
         const prodTierPillHtml = tierStatus.isNoPerf
           ? `<span class="prod-tier-pill noperf">무실적${cardTotalLimit > 0 ? ` · 통합 ${fmtCompact(cardTotalLimit)}` : ''}</span>`
           : (tierStatus.missed
-            ? `<span class="prod-tier-pill missed">${isCurBill ? '금월 회수금액 미달' : '전월실적 미달'} · 혜택 0원</span>`
+            ? `<span class="prod-tier-pill missed">${isBillBasis ? '전월 회수실적 미달' : '전월실적 미달'} · 혜택 0원</span>`
             : `<span class="prod-tier-pill active-tier">${tierStatus.label}${cardTotalLimit > 0 ? ` · 통합 ${fmtCompact(cardTotalLimit)}` : ''}</span>`);
 
         const benMetricValHtml = tierStatus.missed
@@ -895,8 +903,8 @@ function renderExpenseSubAnalysis() {
               <div class="num-cell next">${fmtNum(pNext)}원</div>
             </div>
             <div class="product-inline-metrics">
-              <div class="inline-metric-cell"><span class="im-label">전월실적${(!isCurBill && !tierStatus.isNoPerf) ? ' <strong style="color:var(--col-asset);">[기준]</strong>' : ''}</span><span class="im-val-group"><span class="im-num">${fmtNum(prevPerfAmt)}원</span><span class="im-tag ${prevEval.tagCls}">${prevEval.shortTag}</span></span></div>
-              <div class="inline-metric-cell"><span class="im-label">${isCurBill ? '금월회수' : '금월실적'}${(isCurBill && !tierStatus.isNoPerf) ? ' <strong style="color:var(--col-teal);">[기준]</strong>' : ''}</span><span class="im-val-group"><span class="im-num">${fmtNum(curPerfAmt)}원</span><span class="im-tag ${curEval.tagCls}">${curEval.shortTag}</span></span></div>
+              <div class="inline-metric-cell"><span class="im-label">${isBillBasis ? '전월회수' : '전월실적'}${!tierStatus.isNoPerf ? ` <strong style="color:${isBillBasis ? 'var(--col-teal)' : 'var(--col-asset)'};">[기준]</strong>` : ''}</span><span class="im-val-group"><span class="im-num">${fmtNum(prevPerfAmt)}원</span><span class="im-tag ${prevEval.tagCls}">${prevEval.shortTag}</span></span></div>
+              <div class="inline-metric-cell"><span class="im-label">${isBillBasis ? '금월회수' : '금월실적'}</span><span class="im-val-group"><span class="im-num">${fmtNum(curPerfAmt)}원</span><span class="im-tag ${curEval.tagCls}">${curEval.shortTag}</span></span></div>
               <div class="inline-metric-cell"><span class="im-label">혜택</span><span class="im-val-group">${benMetricValHtml}</span></div>
             </div>
             ${(Array.isArray(prod.perfExcludedCats) && prod.perfExcludedCats.length) ? `<div class="prod-perf-excl-note" title="실적제외 전체: ${prod.perfExcludedCats.join(', ')}"><span class="prod-perf-excl-tag">실적제외</span><span>${prod.perfExcludedCats.slice(0, 6).join(' · ')}${prod.perfExcludedCats.length > 6 ? ` 외 ${prod.perfExcludedCats.length - 6}건` : ''}</span></div>` : ''}

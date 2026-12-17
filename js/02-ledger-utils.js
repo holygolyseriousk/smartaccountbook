@@ -501,6 +501,11 @@ function getExpenseCancellationInfo(tx) {
   };
 }
 
+function isPrevBillPerfBasis(prodOrBasis) {
+  const b = typeof prodOrBasis === 'string' ? prodOrBasis : (prodOrBasis && prodOrBasis.perfBasis);
+  return b === 'cur_bill' || b === 'prev_bill';
+}
+
 function getExpenseBillingMonthOffset(tx) {
   // 모든 신용카드는 1일~말일 사용액이 익월(+1개월) 청구, 체크카드·현금은 당월(0개월) 즉시 결제
   return (tx && tx.payType === '신용카드') ? 1 : 0;
@@ -510,8 +515,9 @@ function getExpenseMonthlyEffects(tx) {
   const catByYM = {};
   const billByYM = {};
   const perfByYM = {};
+  const billPerfByYM = {};
   const benByYM = {};
-  if (!tx || !tx.date) return { catByYM, billByYM, perfByYM, benByYM };
+  if (!tx || !tx.date) return { catByYM, billByYM, perfByYM, billPerfByYM, benByYM };
 
   const [ty, tm] = tx.date.split('-').map(Number);
   const txYM = ymKey(ty, tm);
@@ -616,7 +622,14 @@ function getExpenseMonthlyEffects(tx) {
     }
   }
 
-  return { catByYM, billByYM, perfByYM, benByYM };
+  // 5) 전월 회수실적용 월별 청구(회수) 금액 (실적포함 거래의 billByYM 그대로 사용)
+  if (tx.includePerf !== false) {
+    Object.entries(billByYM).forEach(([mk, amt]) => {
+      if (amt) addMap(billPerfByYM, mk, amt);
+    });
+  }
+
+  return { catByYM, billByYM, perfByYM, billPerfByYM, benByYM };
 }
 
 function getCardInstallmentRemainingAsOf(tx, targetY, targetM) {
@@ -684,6 +697,7 @@ function recomputePaymentCardHistoryFromLedger() {
   const curKey = ymKey(state.currentYear, state.currentMonth);
   const billByProd = new Map();
   const perfByProd = new Map();
+  const billPerfByProd = new Map();
   const unpaidByMethod = new Map();
 
   expTxs.forEach(tx => {
@@ -708,6 +722,13 @@ function recomputePaymentCardHistoryFromLedger() {
       if (!amt) return;
       pfMap[mk] = (pfMap[mk] || 0) + amt;
     });
+
+    if (!billPerfByProd.has(pKey)) billPerfByProd.set(pKey, {});
+    const bpfMap = billPerfByProd.get(pKey);
+    Object.entries(eff.billPerfByYM || {}).forEach(([mk, amt]) => {
+      if (!amt) return;
+      bpfMap[mk] = (bpfMap[mk] || 0) + amt;
+    });
   });
 
   (state.paymentHierarchy || []).forEach(inst => {
@@ -719,7 +740,9 @@ function recomputePaymentCardHistoryFromLedger() {
       (m.products || []).forEach(p => {
         const pKey = `${inst.name}|${m.name}|${p.name}`;
         p.history = billByProd.has(pKey) ? billByProd.get(pKey) : {};
-        p.perfHistory = perfByProd.has(pKey) ? perfByProd.get(pKey) : {};
+        p.perfHistory = isPrevBillPerfBasis(p)
+          ? (billPerfByProd.has(pKey) ? billPerfByProd.get(pKey) : {})
+          : (perfByProd.has(pKey) ? perfByProd.get(pKey) : {});
       });
     });
   });
@@ -2210,13 +2233,13 @@ function resolveCardTierStatus(prod, targetYear, targetMonth, overridePerfAmt = 
   if (!prod) {
     return { isNoPerf: true, missed: false, passedStep: 0, totalSteps: 0, perfBasis: 'prev_perf', basisLabel: '전월실적', evalPerfAmt: 0, prevPerfAmt: 0, minTierAmount: 0, activeTier: null, cardTotalLimit: 0, label: '실적무관' };
   }
-  const perfBasis = prod.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf';
-  const isCurBill = perfBasis === 'cur_bill';
-  const basisLabel = isCurBill ? '금월 회수금액' : '전월실적';
+  const isBillBasis = isPrevBillPerfBasis(prod);
+  const perfBasis = isBillBasis ? 'cur_bill' : 'prev_perf';
+  const basisLabel = isBillBasis ? '전월 회수실적' : '전월실적';
   const prevYM = getPrevYM(targetYear, targetMonth, 1);
   const evalPerfAmt = overridePerfAmt !== null
     ? Number(overridePerfAmt)
-    : (isCurBill ? getPerfValue(prod, targetYear, targetMonth) : getPerfValue(prod, prevYM.y, prevYM.m));
+    : getPerfValue(prod, prevYM.y, prevYM.m);
   const tiers = Array.isArray(prod.perfTiers) ? prod.perfTiers : [];
   const ev = evalPerfTiers(evalPerfAmt, tiers);
 
@@ -2268,7 +2291,7 @@ function resolveCardTierStatus(prod, targetYear, targetMonth, overridePerfAmt = 
     minTierAmount: ev.minTierAmount,
     activeTier,
     cardTotalLimit: Number(activeTier.totalLimit) || 0,
-    label: `${isCurBill ? '금월회수 ' : ''}${ev.passedStep}단계 (${tierAmtLabel})`
+    label: `${isBillBasis ? '전월회수 ' : ''}${ev.passedStep}단계 (${tierAmtLabel})`
   };
 }
 
@@ -3520,6 +3543,30 @@ function installTodayDateObservers() {
       highlightTodayDatesInContainer(el);
     });
     obs.observe(el, { childList: true });
+  });
+
+  // v36.62: 설정 모달 내 구 라벨('금월 회수금액' / '금월회수')을 '전월 회수실적'으로 자동 통일
+  const syncPerfBasisSettingsText = (root) => {
+    if (!root) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.nodeValue && /금월\s*회수/.test(node.nodeValue)) {
+        node.nodeValue = node.nodeValue
+          .replace(/금월\s*회수금액/g, '전월 회수실적')
+          .replace(/금월\s*회수실적/g, '전월 회수실적')
+          .replace(/금월회수/g, '전월회수');
+      }
+    }
+  };
+  ['acctSettingsModal', 'acctCardPerfLabel'].forEach(sid => {
+    const sEl = document.getElementById(sid);
+    if (!sEl) return;
+    syncPerfBasisSettingsText(sEl);
+    if (sEl.dataset.pbasisObsBound) return;
+    sEl.dataset.pbasisObsBound = '1';
+    const obs2 = new MutationObserver(() => syncPerfBasisSettingsText(sEl));
+    obs2.observe(sEl, { childList: true, subtree: true, characterData: true });
   });
 }
 
