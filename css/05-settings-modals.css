@@ -1570,6 +1570,9 @@
     border-radius: 12px;
     padding: 10px 12px 8px;
   }
+  .dash-annual-chart-box svg {
+    max-height: 220px;
+  }
   .dash-annual-legend {
     display: flex;
     align-items: center;
@@ -1596,19 +1599,101 @@
     vertical-align: middle;
   }
   .dash-annual-inspector {
-    margin-top: 9px;
-    padding: 8px 12px;
-    background: var(--surface);
+    margin-top: 10px;
+    padding: 11px 14px;
+    background: var(--surface-2);
     border: 1px solid var(--border-strong);
     border-left: 4px solid var(--col-asset);
-    border-radius: 10px;
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    scroll-margin-bottom: 92px;
+  }
+  .dash-ann-insp-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .dash-ann-insp-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  @media (max-width: 760px) {
+    .dash-ann-insp-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .dash-ann-detail-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+  }
+  .dash-ann-detail-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     font-size: 12px;
-    font-variant-numeric: tabular-nums;
+    font-weight: 800;
+    margin-bottom: 6px;
+  }
+  .dash-ann-cat-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 7px;
+  }
+  .dash-ann-cat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-sub);
+  }
+  .dash-ann-tx-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .dash-ann-tx-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    padding: 4px 6px;
+    border-radius: 7px;
+    background: var(--surface-2);
+  }
+  .dash-ann-tx-left {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+  }
+  .dash-ann-tx-meta {
+    color: var(--text-muted);
+    font-size: 10.5px;
+    margin-right: 4px;
+  }
+  .dash-ann-tx-amt {
+    font-weight: 800;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .dash-breakdown-grid {
     display: grid;
@@ -1679,7 +1764,10 @@
       max-width: 1760px;
       margin-left: auto;
       margin-right: auto;
-      padding: 18px 0 96px;
+      padding: 18px 0 132px !important;
+    }
+    .dash-annual-chart-box svg {
+      max-height: 255px;
     }
     .bottom-nav {
       height: 66px;
@@ -1781,7 +1869,22 @@
     }
     .dash-annual-inspector {
       font-size: 13.5px;
-      padding: 10px 15px;
+      padding: 14px 18px;
+      scroll-margin-bottom: 110px;
+    }
+    .dash-ann-detail-title {
+      font-size: 13.5px;
+    }
+    .dash-ann-cat-chip {
+      font-size: 12px;
+      padding: 3px 9px;
+    }
+    .dash-ann-tx-row {
+      font-size: 13px;
+      padding: 6px 9px;
+    }
+    .dash-ann-tx-meta {
+      font-size: 11.5px;
     }
     .dash-top5-head {
       font-size: 13.5px;
@@ -1986,3 +2089,42 @@
       padding: 6px 12px;
     }
   }
+
+
+/* ================= v36.60: 배당/이자 세부 칩 · 배지 · 오늘 날짜 강조 ================= */
+.sec-div-kind-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.sec-div-kind-seg .tx-seg-btn {
+  padding: 6px 4px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.tx-badge.bond_interest {
+  background: color-mix(in srgb, var(--col-teal) 14%, var(--surface));
+  color: var(--col-teal);
+  border: 1px solid color-mix(in srgb, var(--col-teal) 40%, transparent);
+}
+.tx-badge.rp_interest {
+  background: color-mix(in srgb, var(--col-asset) 14%, var(--surface));
+  color: var(--col-asset);
+  border: 1px solid color-mix(in srgb, var(--col-asset) 40%, transparent);
+}
+.tx-badge.deposit_interest {
+  background: color-mix(in srgb, #d97706 14%, var(--surface));
+  color: #b45309;
+  border: 1px solid color-mix(in srgb, #d97706 40%, transparent);
+}
+[data-theme="dark"] .tx-badge.deposit_interest {
+  color: #fbbf24;
+}
+.log-date-today {
+  color: #dc2626 !important;
+  font-weight: 900 !important;
+}
+[data-theme="dark"] .log-date-today {
+  color: #f87171 !important;
+  font-weight: 900 !important;
+}

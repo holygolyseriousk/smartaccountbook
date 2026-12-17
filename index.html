@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.59" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.59" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.59" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.59" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.59" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.59" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.60" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.60" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.60" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.60" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.60" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.60" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.59</span>
+      <span class="version-text">v36.60</span>
     </div>
   </header>
 
@@ -583,7 +583,7 @@
                 <button type="button" class="tx-seg-btn" data-tx="sell">매도</button>
                 <button type="button" class="tx-seg-btn" data-tx="deposit">입금</button>
                 <button type="button" class="tx-seg-btn" data-tx="withdraw">출금</button>
-                <button type="button" class="tx-seg-btn" data-tx="dividend">배당입금</button>
+                <button type="button" class="tx-seg-btn" data-tx="dividend">배당/이자</button>
               </div>
               <input type="hidden" id="secTxType" value="buy" />
             </div>
@@ -662,8 +662,20 @@
               <input type="text" inputmode="decimal" data-comma-input="dec" id="secTaxInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
             </div>
 
-            <!-- 배당입금 전용: 배당기준일 | 기준일 보유수량 | 주당 배당금(조회) -->
-            <div class="field sec-div-only" style="display:none;">
+            <!-- 배당/이자 전용: 세부 구분 (주식배당 / 채권이자 / RP·CMA이자 / 예탁금이용료) -->
+            <div class="field sec-div-only" style="grid-column: 1 / -1; display:none;">
+              <label>세부 구분 <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(이자 항목은 누적배당·배당률에서 자동 제외)</span></label>
+              <div class="tx-type-seg sec-div-kind-seg" id="secDivKindSeg">
+                <button type="button" class="tx-seg-btn active" data-div-kind="dividend" data-tx="dividend">주식배당</button>
+                <button type="button" class="tx-seg-btn" data-div-kind="bond_interest" data-tx="deposit">채권이자</button>
+                <button type="button" class="tx-seg-btn" data-div-kind="rp_interest" data-tx="buy">RP/CMA이자</button>
+                <button type="button" class="tx-seg-btn" data-div-kind="deposit_interest" data-tx="withdraw">예탁금이용료</button>
+              </div>
+              <input type="hidden" id="secDivIncomeKind" value="dividend" />
+            </div>
+
+            <!-- 주식배당 전용: 배당기준일 | 기준일 보유수량 | 주당 배당금(조회) -->
+            <div class="field sec-div-only sec-div-stock-only" style="display:none;">
               <label>배당기준일 (잔고 기준)</label>
               <div class="date-field-row">
                 <button type="button" id="secDivRecordDateBtn" class="date-wheel-btn">
@@ -673,12 +685,12 @@
               <input type="hidden" id="secDivRecordDate" />
             </div>
 
-            <div class="field sec-div-only" style="display:none;">
+            <div class="field sec-div-only sec-div-stock-only" style="display:none;">
               <label>기준일 보유수량 (주 · 수정가능)</label>
               <input type="text" inputmode="decimal" data-comma-input="dec" id="secDivQtyInput" placeholder="기준일 잔고 자동입력" style="text-align:right; font-variant-numeric:tabular-nums;" />
             </div>
 
-            <div class="field sec-div-only" style="display:none;">
+            <div class="field sec-div-only sec-div-stock-only" style="display:none;">
               <label id="secDivUnitLabel">주당 배당금 (원)</label>
               <div class="ticker-input-row">
                 <input type="text" inputmode="decimal" data-comma-input="dec" id="secDivUnitInput" placeholder="예: 500" style="text-align:right; font-variant-numeric:tabular-nums;" />
@@ -745,7 +757,11 @@
               <option value="sell">매도</option>
               <option value="deposit">입금</option>
               <option value="withdraw">출금</option>
-              <option value="dividend">배당입금</option>
+              <option value="dividend">배당/이자 전체</option>
+              <option value="div_stock">└ 주식배당</option>
+              <option value="div_bond">└ 채권이자</option>
+              <option value="div_rp">└ RP/CMA이자</option>
+              <option value="div_deposit">└ 예탁금이용료</option>
             </select>
             <select id="secFilterInst" title="금융사별 필터"></select>
             <select id="secFilterProd" title="상품별 필터"></select>
@@ -2093,17 +2109,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.59"></script>
-  <script src="js/02-ledger-utils.js?v=36.59"></script>
-  <script src="js/03-dashboard.js?v=36.59"></script>
-  <script src="js/04-analysis.js?v=36.59"></script>
-  <script src="js/05-invest.js?v=36.59"></script>
-  <script src="js/06-input-expense.js?v=36.59"></script>
-  <script src="js/07-input-income-payroll.js?v=36.59"></script>
-  <script src="js/08-input-asset-debt.js?v=36.59"></script>
-  <script src="js/09-input-securities.js?v=36.59"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.59"></script>
-  <script src="js/11-settings-user-data.js?v=36.59"></script>
-  <script src="js/12-app-init.js?v=36.59"></script>
+  <script src="js/01-state.js?v=36.60"></script>
+  <script src="js/02-ledger-utils.js?v=36.60"></script>
+  <script src="js/03-dashboard.js?v=36.60"></script>
+  <script src="js/04-analysis.js?v=36.60"></script>
+  <script src="js/05-invest.js?v=36.60"></script>
+  <script src="js/06-input-expense.js?v=36.60"></script>
+  <script src="js/07-input-income-payroll.js?v=36.60"></script>
+  <script src="js/08-input-asset-debt.js?v=36.60"></script>
+  <script src="js/09-input-securities.js?v=36.60"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.60"></script>
+  <script src="js/11-settings-user-data.js?v=36.60"></script>
+  <script src="js/12-app-init.js?v=36.60"></script>
 </body>
 </html>

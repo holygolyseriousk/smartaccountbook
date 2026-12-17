@@ -346,6 +346,47 @@ function recomputeSecuritiesFromLedger() {
   });
 }
 
+
+/* ================= SECURITIES DIVIDEND / INTEREST KIND HELPERS (v36.60) ================= */
+const SEC_INCOME_KIND_META = {
+  dividend:         { label: '주식배당',   badge: '배당',      badgeClass: 'dividend',         dashCat2: '배당금',      isDividend: true },
+  bond_interest:    { label: '채권이자',   badge: '채권이자',   badgeClass: 'bond_interest',    dashCat2: '채권이자',    isDividend: false },
+  rp_interest:      { label: 'RP/CMA이자', badge: 'RP/CMA이자', badgeClass: 'rp_interest',      dashCat2: 'CMA/RP 이자', isDividend: false },
+  deposit_interest: { label: '예탁금이용료', badge: '예탁금이자', badgeClass: 'deposit_interest', dashCat2: 'CMA/RP 이자', isDividend: false }
+};
+
+function getSecIncomeKind(tx) {
+  if (!tx || tx.txType !== 'dividend') return 'dividend';
+  const raw = String(tx.incomeKind || '').trim();
+  if (raw && SEC_INCOME_KIND_META[raw]) return raw;
+  const textPool = `${tx.memo || ''} ${tx.itemName || ''}`;
+  if (/예탁금\s*이용료|예탁금\s*이자/.test(textPool)) return 'deposit_interest';
+  if (/채권\s*이자/.test(textPool)) return 'bond_interest';
+  if (/(RP|CMA)\s*이자|일반RP|특판RP|RP_/.test(textPool)) return 'rp_interest';
+  return 'dividend';
+}
+
+function getSecIncomeKindMeta(tx) {
+  return SEC_INCOME_KIND_META[getSecIncomeKind(tx)] || SEC_INCOME_KIND_META.dividend;
+}
+
+function isPureStockDividendTx(tx) {
+  return !!(tx && tx.txType === 'dividend' && getSecIncomeKindMeta(tx).isDividend);
+}
+
+function getSecTxBadgeLabel(tx) {
+  if (!tx) return '';
+  if (tx.txType === 'dividend') return getSecIncomeKindMeta(tx).badge;
+  if (typeof TX_LABELS !== 'undefined' && TX_LABELS[tx.txType]) return TX_LABELS[tx.txType];
+  return tx.txType || '';
+}
+
+function getSecTxBadgeClass(tx) {
+  if (!tx) return '';
+  if (tx.txType === 'dividend') return getSecIncomeKindMeta(tx).badgeClass;
+  return tx.txType || '';
+}
+
 /* ================= SECURITIES DIVIDEND -> 금융소득 SYNC ENGINE (v36.7) =================
    Aggregates dividend transactions from secTransactions by YYYY-MM (and user)
    and reflects them in '금융소득' (inc_2) without mutating manual/cash incomeTransactions.
@@ -414,7 +455,7 @@ function recomputeSecuritiesDividendIncome() {
   const curKey = ymKey(state.currentYear, state.currentMonth);
   const curDiv = Number(divByYM[curKey]) || 0;
   if (curDiv > 0) {
-    finIncCat.reason = `증권·연금 계좌 배당입금(+${fmtNum(curDiv)}원)이 금융소득에 자동 합산되었습니다.`;
+    finIncCat.reason = `증권·연금 계좌 배당·이자입금(+${fmtNum(curDiv)}원)이 금융소득에 자동 합산되었습니다.`;
   }
 }
 
@@ -3357,7 +3398,63 @@ function bindRecentLogAccordions() {
       }
     });
   });
+  installTodayDateObservers();
 }
+/* ================= RECENT LOGS TODAY DATE HIGHLIGHTER (v36.60) ================= */
+function isTodayDateDisplayText(rawText, todayIso) {
+  const txt = String(rawText || '').trim();
+  if (!txt || !todayIso) return false;
+  const todayDot = todayIso.replace(/-/g, '.');
+  const todayShort = `${todayIso.slice(2, 4)}.${todayIso.slice(5, 7)}.${todayIso.slice(8, 10)}`;
+  const matchToken = (tok) => (
+    txt === tok ||
+    txt.startsWith(tok + ' ') ||
+    txt.startsWith(tok + '~') ||
+    txt.startsWith(tok + '(') ||
+    txt.startsWith(tok + '·') ||
+    txt.endsWith(' ' + tok) ||
+    txt.includes(` ${tok} `) ||
+    txt.includes(` ${tok}(`) ||
+    txt.includes(` ${tok}~`)
+  );
+  return matchToken(todayIso) || matchToken(todayDot) || matchToken(todayShort);
+}
+
+function highlightTodayDatesInContainer(container) {
+  if (!container || typeof getTodayISO !== 'function') return;
+  const todayIso = getTodayISO();
+  container.querySelectorAll('.log-top-line span, [data-log-date]').forEach(sp => {
+    if (sp.children && sp.children.length > 0) return;
+    if (sp.classList.contains('tx-badge') || sp.classList.contains('future-pill') || sp.classList.contains('cat-mgr-count')) return;
+    const isToday = isTodayDateDisplayText(sp.textContent, todayIso);
+    sp.classList.toggle('log-date-today', isToday);
+  });
+}
+
+function installTodayDateObservers() {
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+  const ids = ['expRecentLogs', 'incRecentLogs', 'payrollRecentLogs', 'secRecentLogs', 'debtRecentLogs', 'assetRecentLogs'];
+  ids.forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    highlightTodayDatesInContainer(el);
+    if (el.dataset.todayObsBound) return;
+    el.dataset.todayObsBound = '1';
+    const obs = new MutationObserver(() => {
+      highlightTodayDatesInContainer(el);
+    });
+    obs.observe(el, { childList: true });
+  });
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', installTodayDateObservers);
+  } else {
+    setTimeout(installTodayDateObservers, 0);
+  }
+}
+
 
 
 /* ================= YEAR-END TAX 2-TRACK CLASSIFICATION ENGINE (v36.47) ================= */

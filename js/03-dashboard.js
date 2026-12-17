@@ -773,10 +773,14 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
   (state.secTransactions || []).forEach(tx => {
     if (!(tx.date || '').startsWith(ym) || !isUserSelected(tx.user || primaryUser)) return;
     if (tx.txType === 'dividend') {
+      const kMeta = typeof getSecIncomeKindMeta === 'function' ? getSecIncomeKindMeta(tx) : { label: '주식배당', badge: '배당', dashCat2: '배당금', isDividend: true };
+      const dTitle = kMeta.isDividend
+        ? `${tx.itemName || tx.account || '증권'} 배당`
+        : (tx.itemName ? `${tx.itemName} ${kMeta.badge}` : ((tx.memo || '').trim() || kMeta.label));
       incItems.push({
         date: (tx.date || '').slice(5),
         cat: '금융소득',
-        title: `${tx.itemName || tx.account || '증권'} 배당`,
+        title: dTitle,
         amount: Number(tx.amount) || 0
       });
     } else if (tx.txType === 'sell' && (Number(tx._realizedGain) || 0) > 0) {
@@ -1331,7 +1335,11 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
     if (cat.id === 'inc_2' || cat.name === '금융소득') {
       (state.secTransactions || []).forEach(tx => {
         if (tx.txType !== 'dividend' || !isUserSelected(tx.user || primaryUser)) return;
-        pushInc(tx.date, '배당금', `${tx.itemName || tx.account || '증권'} 배당`, Number(tx.amount) || 0);
+        const kMeta = typeof getSecIncomeKindMeta === 'function' ? getSecIncomeKindMeta(tx) : { label: '주식배당', badge: '배당', dashCat2: '배당금', isDividend: true };
+        const dTitle = kMeta.isDividend
+          ? `${tx.itemName || tx.account || '증권'} 배당`
+          : (tx.itemName ? `${tx.itemName} ${kMeta.badge}` : ((tx.memo || '').trim() || kMeta.label));
+        pushInc(tx.date, kMeta.dashCat2, dTitle, Number(tx.amount) || 0);
       });
       (state.autoDepositInterestTxs || []).forEach(tx => {
         if (!isUserSelected(tx.user || primaryUser)) return;

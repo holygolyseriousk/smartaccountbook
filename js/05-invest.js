@@ -278,6 +278,7 @@ function computeAccountCumulativeStats(instName, acctName, allowedItemNames = nu
       realizedCost += Number(tx._costBasis) || 0;
       sellCount += 1;
     } else if (tx.txType === 'dividend') {
+      if (typeof isPureStockDividendTx === 'function' && !isPureStockDividendTx(tx)) return;
       const amt = Number(tx.amount) || 0;
       if (amt > 0) {
         divTotal += amt;
@@ -1165,6 +1166,7 @@ function computeStockFifoAnalysis(itemObj, groupObj) {
   let totalBuyAmount = 0;
   let totalRealizedGain = 0;
   let totalDividend = 0;
+  let totalInterest = 0;
   let weightedCapitalYears = 0; // sum(lotCost * (holdDays / 365))
   let totalWeightedDaysNum = 0;
   let totalWeightedCostDen = 0;
@@ -1228,6 +1230,11 @@ function computeStockFifoAnalysis(itemObj, groupObj) {
     } else if (tx.txType === 'dividend') {
       const amt = Number(tx.amount) || 0;
       if (amt > 0) {
+        const isPureDiv = typeof isPureStockDividendTx === 'function' ? isPureStockDividendTx(tx) : true;
+        if (!isPureDiv) {
+          totalInterest += amt;
+          return;
+        }
         totalDividend += amt;
         const yr = d.slice(0, 4);
         if (yr) {
@@ -1275,7 +1282,7 @@ function computeStockFifoAnalysis(itemObj, groupObj) {
   const unrealizedGain = curEval - curCost;
   const unrealizedRate = curCost > 0 ? (unrealizedGain / curCost) * 100 : 0;
 
-  const totalCumulativeGain = Math.round(unrealizedGain + totalRealizedGain + totalDividend);
+  const totalCumulativeGain = Math.round(unrealizedGain + totalRealizedGain + totalDividend + totalInterest);
   const denomCost = totalBuyAmount > 0 ? totalBuyAmount : curCost;
   const totalCumulativeRate = denomCost > 0 ? (totalCumulativeGain / denomCost) * 100 : 0;
 
@@ -1306,6 +1313,7 @@ function computeStockFifoAnalysis(itemObj, groupObj) {
     unrealizedRate,
     totalRealizedGain: Math.round(totalRealizedGain),
     totalDividend: Math.round(totalDividend),
+    totalInterest: Math.round(totalInterest),
     totalCumulativeGain,
     totalCumulativeRate,
     fifoAnnualizedRate,
@@ -1371,19 +1379,22 @@ function renderStockAnalysisModal() {
             detailTxt += ` <span class="${pnlToneClass(g)}">(${profitSign(g)}${fmtNum(Math.abs(g))}원 · ${profitSign(r)}${Math.abs(r).toFixed(1)}%)</span>`;
           }
         } else {
+          const kMeta = typeof getSecIncomeKindMeta === 'function' ? getSecIncomeKindMeta(tx) : { label: '주식배당', isDividend: true };
           const parts = [];
-          if (tx.recordDate) parts.push(`기준 ${tx.recordDate}`);
-          if (tx.divQty > 0 && tx.divUnit > 0) {
+          if (kMeta.isDividend && tx.recordDate) parts.push(`기준 ${tx.recordDate}`);
+          if (kMeta.isDividend && tx.divQty > 0 && tx.divUnit > 0) {
             parts.push(`${fmtNum(tx.divQty)}주 × ${tx.isForeign ? `$${tx.divUnit}` : `${fmtNum(tx.divUnit)}원`}`);
           }
           if (tx.isForeign && Number(tx.fxRate) > 0) {
             parts.push(`환율 ${fmtNum(tx.fxRate)}원`);
           }
-          detailTxt = parts.length ? parts.join(' · ') : (tx.memo || '배당 입금');
+          detailTxt = parts.length ? parts.join(' · ') : (tx.memo || kMeta.label);
         }
+        const bCls = typeof getSecTxBadgeClass === 'function' ? getSecTxBadgeClass(tx) : tx.txType;
+        const bLbl = typeof getSecTxBadgeLabel === 'function' ? getSecTxBadgeLabel(tx) : (TX_LABELS[tx.txType] || tx.txType);
         return `
           <tr>
-            <td><span class="tx-badge ${tx.txType}">${TX_LABELS[tx.txType] || tx.txType}</span></td>
+            <td><span class="tx-badge ${bCls}">${bLbl}</span></td>
             <td style="text-align:left; color:var(--text-muted); font-weight:700;">${tx.date || '-'}</td>
             <td style="text-align:left;">${detailTxt}</td>
             <td class="td-main">${fmtNum(tx.amount)}원</td>
@@ -1487,9 +1498,9 @@ function renderStockAnalysisModal() {
         <div class="stock-kpi-sub">${elapsedTxt}</div>
       </div>
       <div class="stock-kpi-card">
-        <div class="stock-kpi-lbl">누적 총수익 (평가+실현+배당)</div>
+        <div class="stock-kpi-lbl">${data.totalInterest > 0 && data.totalDividend === 0 ? '누적 총수익 (평가+실현+이자)' : (data.totalInterest > 0 ? '누적 총수익 (평가+실현+배당+이자)' : '누적 총수익 (평가+실현+배당)')}</div>
         <div class="stock-kpi-val ${cumTone}">${cumSign}${fmtNum(Math.abs(data.totalCumulativeGain))}원</div>
-        <div class="stock-kpi-sub">평가 ${evalSign}${fmtCompact(Math.abs(data.unrealizedGain))} · 실현 ${profitSign(data.totalRealizedGain)}${fmtCompact(Math.abs(data.totalRealizedGain))} · 배당 +${fmtCompact(data.totalDividend)}</div>
+        <div class="stock-kpi-sub">평가 ${evalSign}${fmtCompact(Math.abs(data.unrealizedGain))} · 실현 ${profitSign(data.totalRealizedGain)}${fmtCompact(Math.abs(data.totalRealizedGain))}${data.totalDividend > 0 || data.totalInterest === 0 ? ` · 배당 +${fmtCompact(data.totalDividend)}` : ''}${data.totalInterest > 0 ? ` · 이자 +${fmtCompact(data.totalInterest)}` : ''}</div>
       </div>
       <div class="stock-kpi-card">
         <div class="stock-kpi-lbl">누적 수익률 (총투입 대비)</div>
@@ -1512,7 +1523,7 @@ function renderStockAnalysisModal() {
 
     <div class="stock-sec-block">
       <div class="stock-sec-title">
-        <span>■ 최근 5회 거래 내역 (매수 · 매도 · 배당)</span>
+        <span>■ 최근 5회 거래 내역 (매수 · 매도 · 배당/이자)</span>
         <span style="font-size:11px; color:var(--text-muted);">최신순 최대 5건</span>
       </div>
       <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
