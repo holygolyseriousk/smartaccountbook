@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.68" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.68" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.68" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.68" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.68" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.68" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.70" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.70" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.70" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.70" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.70" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.70" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.68</span>
+      <span class="version-text">v36.70</span>
     </div>
   </header>
 
@@ -224,6 +224,7 @@
                 <button type="button" id="expTaxBtn" class="color-toggle-btn on opt-pill-btn compact-opt" title="연말정산 소득공제 포함 여부">연말</button>
                 <button type="button" id="expTradMarketBtn" class="color-toggle-btn off opt-pill-btn compact-opt opt-market" title="전통시장 40% 추가공제 적용">전통</button>
                 <button type="button" id="expOverseasBtn" class="color-toggle-btn off opt-pill-btn compact-opt opt-overseas" title="해외결제 (외화·환율 입력, 연말정산 자동제외, 카드 해외 실적제외·혜택 연동)">해외</button>
+                <button type="button" id="expSyncBalBtn" class="color-toggle-btn on opt-pill-btn compact-opt opt-syncbal" style="display:none;" title="계좌이체·현금 지출 시 연결된 통장 잔고에서 자동 차감">잔고</button>
               </div>
               <div class="field" style="flex:1; min-width:160px;">
                 <input type="text" id="expMemoInput" placeholder="메모 입력 후 Enter 시 저장" />
@@ -2122,17 +2123,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.68"></script>
-  <script src="js/02-ledger-utils.js?v=36.68"></script>
-  <script src="js/03-dashboard.js?v=36.68"></script>
-  <script src="js/04-analysis.js?v=36.68"></script>
-  <script src="js/05-invest.js?v=36.68"></script>
-  <script src="js/06-input-expense.js?v=36.68"></script>
-  <script src="js/07-input-income-payroll.js?v=36.68"></script>
-  <script src="js/08-input-asset-debt.js?v=36.68"></script>
-  <script src="js/09-input-securities.js?v=36.68"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.68"></script>
-  <script src="js/11-settings-user-data.js?v=36.68"></script>
-  <script src="js/12-app-init.js?v=36.68"></script>
+  <script src="js/01-state.js?v=36.70"></script>
+  <script src="js/02-ledger-utils.js?v=36.70"></script>
+  <script src="js/03-dashboard.js?v=36.70"></script>
+  <script src="js/04-analysis.js?v=36.70"></script>
+  <script src="js/05-invest.js?v=36.70"></script>
+  <script src="js/06-input-expense.js?v=36.70"></script>
+  <script src="js/07-input-income-payroll.js?v=36.70"></script>
+  <script src="js/08-input-asset-debt.js?v=36.70"></script>
+  <script src="js/09-input-securities.js?v=36.70"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.70"></script>
+  <script src="js/11-settings-user-data.js?v=36.70"></script>
+  <script src="js/12-app-init.js?v=36.70"></script>
 </body>
 </html>
