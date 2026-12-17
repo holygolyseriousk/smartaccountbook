@@ -231,7 +231,7 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed.assetDetails && parsed.investAccounts && Array.isArray(parsed.secTransactions)) { if (!Array.isArray(parsed.expenseTransactions)) parsed.expenseTransactions = []; if (!Array.isArray(parsed.incomeTransactions)) parsed.incomeTransactions = []; if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = []; if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = []; if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = []; if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0; if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = []; if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers(); if (!Array.isArray(parsed.payrollRecords)) parsed.payrollRecords = []; if (typeof parsed.annualSalaryOverride !== 'number') parsed.annualSalaryOverride = 0; if (!parsed.nationalPensionBase || typeof parsed.nationalPensionBase !== 'object') parsed.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' }; if (typeof parsed.currentDay !== 'number' || parsed.currentDay < 1) parsed.currentDay = new Date().getDate(); ensureTaxCategoryRules(parsed); ensureCashAndTransferPaymentMethods(parsed); return parsed; }
+      if (parsed.assetDetails && parsed.investAccounts && Array.isArray(parsed.secTransactions)) { if (!Array.isArray(parsed.expenseTransactions)) parsed.expenseTransactions = []; if (!Array.isArray(parsed.incomeTransactions)) parsed.incomeTransactions = []; if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = []; if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = []; if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = []; if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0; if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = []; if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers(); if (!Array.isArray(parsed.payrollRecords)) parsed.payrollRecords = []; if (typeof parsed.annualSalaryOverride !== 'number') parsed.annualSalaryOverride = 0; if (!parsed.nationalPensionBase || typeof parsed.nationalPensionBase !== 'object') parsed.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' }; if (typeof parsed.currentDay !== 'number' || parsed.currentDay < 1) parsed.currentDay = new Date().getDate(); ensureTaxCategoryRules(parsed); return parsed; }
     }
   } catch (e) {}
   return getDefaultState();
@@ -423,7 +423,7 @@ function syncAccountRegistryToApp(targetState = state) {
           baseCash: acc.baseCash !== undefined ? Number(acc.baseCash) : (prev ? Number(prev.baseCash || 0) : 0),
           taxLimit: Number(acc.taxLimit) || 0,
           baseYtdDeposit: acc.baseYtdDeposit !== undefined ? Number(acc.baseYtdDeposit) : (prev ? Number(prev.baseYtdDeposit || 0) : 0),
-          taxType: acc.taxType || (Number(acc.taxLimit) > 0 ? `세액공제 한도 ${fmtCompact(Number(acc.taxLimit))}` : '')
+          taxType: acc.taxType || (Number(acc.taxLimit) > 0 ? `세액공제 한도 ${typeof fmtCompact === 'function' ? fmtCompact(Number(acc.taxLimit)) : `${Math.round(Number(acc.taxLimit) / 10000)}만`}` : '')
         });
       });
     });
@@ -437,7 +437,9 @@ function syncAccountRegistryToApp(targetState = state) {
   const cardInsts = (targetState.accountHierarchy || []).filter(i => i.isCardCompany);
   if (cardInsts.length) {
     const prevPayInsts = targetState.paymentHierarchy || [];
-    const curKey = ymKey(targetState.currentYear || 2026, targetState.currentMonth || 12);
+    const _sy = targetState.currentYear || new Date().getFullYear();
+    const _sm = targetState.currentMonth || (new Date().getMonth() + 1);
+    const curKey = `${_sy}-${String(_sm).padStart(2, '0')}`;
 
     // Lookup maps to preserve existing payment history / creditUsed / area benefit amounts
     const prevInstByName = new Map();
@@ -568,7 +570,9 @@ function ensureCashAndTransferPaymentMethods(targetState = state) {
   if (!targetState) return;
   if (!Array.isArray(targetState.paymentHierarchy)) targetState.paymentHierarchy = [];
 
-  const curKey = ymKey(targetState.currentYear || new Date().getFullYear(), targetState.currentMonth || (new Date().getMonth() + 1));
+  const _ey = targetState.currentYear || new Date().getFullYear();
+  const _em = targetState.currentMonth || (new Date().getMonth() + 1);
+  const curKey = `${_ey}-${String(_em).padStart(2, '0')}`;
   const prevPayInsts = targetState.paymentHierarchy;
   const isCardMethodName = (nm) => nm === '신용카드' || nm === '체크카드';
 
@@ -602,7 +606,7 @@ function ensureCashAndTransferPaymentMethods(targetState = state) {
 
   // 1) Keep existing card institutions in their exact user-configured order
   const cardPayInsts = prevPayInsts.filter(pi =>
-    !!pi.isCardCompany || ((pi.methods || []).length > 0 && (pi.methods || []).every(m => isCardMethodName(m.name)))
+    !!pi.isCardCompany || (pi.methods || []).some(m => isCardMethodName(m.name))
   );
   const cardInstNames = new Set(cardPayInsts.map(c => c.name));
 
