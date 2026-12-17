@@ -323,6 +323,282 @@ function renderIncomeSubAnalysis() {
     `;
   }).join('');
 
+  document.getElementById('expenseAnalysisContainer').innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi-card" style="--kpi-accent: var(--col-income);">
+        <div class="kpi-label">당월 실수령 현금수입 (${y}.${pad2(m)}${ufSuffix})</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:var(--col-income);">${fmtNum(cashCur)}원</div>
+          <div class="kpi-sub">${virtCur > 0 ? `장부상 가상 +${fmtNum(virtCur)}원` : '세후 실수령 기준'}</div>
+        </div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-asset);">
+        <div class="kpi-label">전월 대비 수입증감 (${prev.m}월 → ${m}월)</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val ${incDelta.cls}">${incDelta.amountText}원</div>
+          <div class="kpi-sub ${incDelta.cls}">${incDelta.pctText}</div>
+        </div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-purple);">
+        <div class="kpi-label">${y}년 누적(YTD) 수입 (1~${m}월)</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:var(--col-purple);">${fmtCompact(ytdTotal)}원</div>
+          <div class="kpi-sub">월평균 ${fmtCompact(avgMonthlyInc)}원 · 현금 ${fmtCompact(ytdCash)}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="exp-toolbar">
+      <div class="exp-toolbar-note">■ 수입 대분류 → 중분류별 <strong>전월 · 당월 · 올해 누적(YTD)</strong> 수입 분석</div>
+      <div class="exp-toolbar-btns">
+        <button type="button" class="btn-mini accent" id="jumpPayrollInputBtn">+ 급여명세서 입력</button>
+        <button type="button" class="btn-mini" id="expandAllIncBtn">전체 펼치기</button>
+        <button type="button" class="btn-mini" id="collapseAllIncBtn">전체 접기</button>
+      </div>
+    </div>
+
+    <div class="inc-col-header">
+      <div>수입 대분류 / 중분류</div>
+      <div class="num-col prev">전월 (${prev.m}월)</div>
+      <div class="num-col cur-col">당월 (${m}월)</div>
+      <div class="num-col">누적 (1~${m}월)</div>
+    </div>
+
+    ${catBlocksHtml}
+
+    <div class="grand-total-bar">
+      <div style="font-size:13px; font-weight:800;">전체 수입 합계</div>
+      <div class="num-cell prev">${fmtNum(grandPrev)}원</div>
+      <div class="num-cell cur" style="color:var(--col-income);">${fmtNum(grandCur)}원</div>
+      <div class="num-cell next">${fmtNum(grandYtd)}원</div>
+    </div>
+  `;
+
+  document.querySelectorAll('#expenseAnalysisContainer .inc-inst-header').forEach(hdr => {
+    hdr.addEventListener('click', () => hdr.parentElement.classList.toggle('collapsed'));
+  });
+  const jumpBtn = document.getElementById('jumpPayrollInputBtn');
+  if (jumpBtn) {
+    jumpBtn.addEventListener('click', () => {
+      const inputNav = document.querySelector('.nav-btn[data-tab="input"]');
+      if (inputNav) inputNav.click();
+      const incTypeBtn = document.querySelector('.input-type-btn[data-input-type="income"]');
+      if (incTypeBtn) incTypeBtn.click();
+      setIncomeInputSubMode('payroll');
+    });
+  }
+  const expAll = document.getElementById('expandAllIncBtn'), colAll = document.getElementById('collapseAllIncBtn');
+  if (expAll) expAll.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.remove('collapsed')));
+  if (colAll) colAll.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .inst-block').forEach(b => b.classList.add('collapsed')));
+}
+
+const taxCardCollapsedSet = new Set();
+
+function renderTaxProgressSubAnalysis() {
+  const { currentYear: y, currentMonth: m } = state;
+  const curKey = ymKey(y, m);
+  const yearPrefix = `${y}-`;
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const ufActive = isUserFilterActive();
+  const ufSuffix = ufActive ? ` · ${getSelectedUsersLabel()}` : '';
+
+  // 1) Payroll records in currentYear up to selected month
+  const yearPayrolls = (state.payrollRecords || []).filter(p =>
+    (p.payYM || '').startsWith(yearPrefix) && (p.payYM || '') <= curKey && isUserSelected(p.user || primaryUser)
+  );
+  const curMonthPayrolls = yearPayrolls.filter(p => p.payYM === curKey);
+
+  let ytdTaxablePay = 0, ytdNonTaxablePay = 0, ytdGrossPay = 0;
+  const ytdDed = { incomeTax: 0, localIncomeTax: 0, nationalPension: 0, healthInsurance: 0, longTermCare: 0, employmentInsurance: 0, other: 0 };
+  const curDed = { incomeTax: 0, localIncomeTax: 0, nationalPension: 0, healthInsurance: 0, longTermCare: 0, employmentInsurance: 0, other: 0 };
+  const filledMonths = new Set();
+
+  yearPayrolls.forEach(p => {
+    filledMonths.add(Number((p.payYM || '').slice(5, 7)));
+    ytdTaxablePay += Number(p.taxablePay) || 0;
+    ytdNonTaxablePay += Number(p.nonTaxablePay) || 0;
+    ytdGrossPay += Number(p.grossPay) || 0;
+    const d = p.deductions || {};
+    const oth = (p.otherDeductions || []).reduce((s, o) => s + (Number(o.amount) || 0), 0);
+    ytdDed.incomeTax += Number(d.incomeTax) || 0;
+    ytdDed.localIncomeTax += Number(d.localIncomeTax) || 0;
+    ytdDed.nationalPension += Number(d.nationalPension) || 0;
+    ytdDed.healthInsurance += Number(d.healthInsurance) || 0;
+    ytdDed.longTermCare += Number(d.longTermCare) || 0;
+    ytdDed.employmentInsurance += Number(d.employmentInsurance) || 0;
+    ytdDed.other += oth;
+  });
+
+  curMonthPayrolls.forEach(p => {
+    const d = p.deductions || {};
+    const oth = (p.otherDeductions || []).reduce((s, o) => s + (Number(o.amount) || 0), 0);
+    curDed.incomeTax += Number(d.incomeTax) || 0;
+    curDed.localIncomeTax += Number(d.localIncomeTax) || 0;
+    curDed.nationalPension += Number(d.nationalPension) || 0;
+    curDed.healthInsurance += Number(d.healthInsurance) || 0;
+    curDed.longTermCare += Number(d.longTermCare) || 0;
+    curDed.employmentInsurance += Number(d.employmentInsurance) || 0;
+    curDed.other += oth;
+  });
+
+  const ytdPrepaidTax = ytdDed.incomeTax + ytdDed.localIncomeTax;
+  const ytdSocialIns = ytdDed.nationalPension + ytdDed.healthInsurance + ytdDed.longTermCare + ytdDed.employmentInsurance;
+
+  // Estimate annual taxable salary for 25% card threshold & pension credit rate
+  const monthCnt = filledMonths.size;
+  const autoAnnualSalary = monthCnt > 0
+    ? Math.round((ytdTaxablePay / monthCnt) * 12)
+    : (() => {
+        const wageCat = (state.categories.income || []).find(c => c.name === '근로소득');
+        if (!wageCat) return 60000000;
+        const curW = getFilteredCatValue('income', wageCat, y, m);
+        return curW > 0 ? Math.round(curW * 12 * 1.15) : 60000000;
+      })();
+  const refAnnualSalary = Number(state.annualSalaryOverride) > 0 ? Number(state.annualSalaryOverride) : autoAnnualSalary;
+
+  // 2) 2-Track Year-End Tax Classification (Track A: Card/Cash Income Deduction, Track B: Special Tax Credits)
+  let creditSpend = 0, debitSpend = 0, cashSpend = 0;
+  let cultureSpend = 0, transitSpend = 0, marketSpend = 0, taxExcludedSpend = 0;
+  let insuranceSpend = 0, medicalSpend = 0, educationSpend = 0, donationSpend = 0, rentSpend = 0;
+
+  const applyTaxDelta = (cls, delta) => {
+    if (!delta) return;
+    if (cls.cardBucket === 'credit') creditSpend += delta;
+    else if (cls.cardBucket === 'debit') debitSpend += delta;
+    else if (cls.cardBucket === 'cash') cashSpend += delta;
+    else if (cls.cardBucket === 'culture') cultureSpend += delta;
+    else if (cls.cardBucket === 'transit') transitSpend += delta;
+    else if (cls.cardBucket === 'market') marketSpend += delta;
+    else taxExcludedSpend += delta;
+
+    (cls.specialCredits || []).forEach(sk => {
+      if (sk === 'insurance') insuranceSpend += delta;
+      else if (sk === 'medical') medicalSpend += delta;
+      else if (sk === 'education') educationSpend += delta;
+      else if (sk === 'donation') donationSpend += delta;
+      else if (sk === 'rent') rentSpend += delta;
+    });
+  };
+
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!isUserSelected(tx.user || primaryUser)) return;
+    const tYM = (tx.date || '').slice(0, 7);
+    const inPayWindow = tYM.startsWith(yearPrefix) && tYM <= curKey;
+    const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
+    const inCancelWindow = cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelYM.startsWith(yearPrefix) && cInfo.cancelYM <= curKey;
+    if (!inPayWindow && !inCancelWindow) return;
+
+    const amt = Number(tx.netAmount) || 0;
+    const cls = typeof classifyExpenseForYearEndTax === 'function'
+      ? classifyExpenseForYearEndTax(tx, refAnnualSalary)
+      : { cardBucket: tx.includeTax === false ? 'excluded' : (tx.payType === '신용카드' ? 'credit' : 'debit'), specialCredits: [] };
+
+    if (inPayWindow && amt > 0) applyTaxDelta(cls, amt);
+    if (inCancelWindow && cInfo.cancelAmount > 0) applyTaxDelta(cls, -cInfo.cancelAmount);
+  });
+
+  creditSpend = Math.max(0, creditSpend);
+  debitSpend = Math.max(0, debitSpend);
+  cashSpend = Math.max(0, cashSpend);
+  cultureSpend = Math.max(0, cultureSpend);
+  transitSpend = Math.max(0, transitSpend);
+  marketSpend = Math.max(0, marketSpend);
+  taxExcludedSpend = Math.max(0, taxExcludedSpend);
+  insuranceSpend = Math.max(0, insuranceSpend);
+  medicalSpend = Math.max(0, medicalSpend);
+  educationSpend = Math.max(0, educationSpend);
+  donationSpend = Math.max(0, donationSpend);
+  rentSpend = Math.max(0, rentSpend);
+
+  const checkCashSpend = debitSpend + cashSpend;
+  const totalTaxSpend = creditSpend + checkCashSpend + cultureSpend + transitSpend + marketSpend;
+  const threshold25 = Math.round(refAnnualSalary * 0.25);
+  const thresholdPct = threshold25 > 0 ? Math.min(100, (totalTaxSpend / threshold25) * 100) : 0;
+
+  // Legal 25% threshold consumption order (lowest rate first: credit 15% -> debit/cash 30% -> culture 30% -> transit 40% -> market 40%)
+  let remT = threshold25;
+  const consumeThresh = (v) => { const used = Math.min(v, remT); remT = Math.max(0, remT - used); return Math.max(0, v - used); };
+  const creditExcess  = consumeThresh(creditSpend);
+  const checkExcess   = consumeThresh(checkCashSpend);
+  const cultureExcess = consumeThresh(cultureSpend);
+  const transitExcess = consumeThresh(transitSpend);
+  const marketExcess  = consumeThresh(marketSpend);
+
+  const rawCardDed = Math.round(creditExcess * 0.15 + checkExcess * 0.30);
+  const cardDedLimit = refAnnualSalary <= 70000000 ? 3000000 : 2500000;
+  const estCardDed = Math.min(rawCardDed, cardDedLimit);
+  const cardDedPct = cardDedLimit > 0 ? Math.min(100, (estCardDed / cardDedLimit) * 100) : 0;
+
+  const rawAddDed = Math.round(cultureExcess * 0.30 + transitExcess * 0.40 + marketExcess * 0.40);
+  const addDedLimit = refAnnualSalary <= 70000000 ? 3000000 : 2000000;
+  const estAddDed = Math.min(rawAddDed, addDedLimit);
+  const addDedPct = addDedLimit > 0 ? Math.min(100, (estAddDed / addDedLimit) * 100) : 0;
+
+  // Track B: Special Tax Credits (보험료 · 의료비 · 교육비 · 기부금 · 월세)
+  const insLimit = 1000000;
+  const insPct = Math.min(100, (insuranceSpend / insLimit) * 100);
+  const estInsCredit = Math.round(Math.min(insuranceSpend, insLimit) * 0.12);
+
+  const medThresh3 = Math.round(refAnnualSalary * 0.03);
+  const medPct = medThresh3 > 0 ? Math.min(100, (medicalSpend / medThresh3) * 100) : 0;
+  const medExcess = Math.max(0, medicalSpend - medThresh3);
+  const estMedCredit = Math.round(medExcess * 0.15);
+  const estEduCredit = Math.round(educationSpend * 0.15);
+  const estDonCredit = donationSpend > 10000000
+    ? Math.round(10000000 * 0.15 + (donationSpend - 10000000) * 0.30)
+    : Math.round(donationSpend * 0.15);
+  const rentRate = refAnnualSalary <= 55000000 ? 0.17 : (refAnnualSalary <= 80000000 ? 0.15 : 0);
+  const estRentCredit = Math.round(Math.min(rentSpend, 10000000) * rentRate);
+  const totalSpecialCredit = estInsCredit + estMedCredit + estEduCredit + estDonCredit + estRentCredit;
+
+  // 2-B) Housing & Other Income Deductions (주택자금 소득공제 · 그 밖의 소득공제)
+  const extraDed = typeof computeHousingAndOtherDeductions === 'function'
+    ? computeHousingAndOtherDeductions(y, m, refAnnualSalary, ufActive ? isUserSelected : null)
+    : {
+        housing: { autoHousingSaving: 0, autoJeonseRepay: 0, autoMortgageInterest: 0, isManualSaving: false, isManualJeonse: false, isManualMortgage: false, housingSavingPaid: 0, housingSavingBaseCap: 3000000, isHousingSavingEligible: true, housingSavingDed: 0, jeonseRepayPaid: 0, jeonseDed: 0, savingAndJeonseCap: 4000000, combinedSavingJeonseDed: 0, mortgageInterestPaid: 0, mortgageLimit: 20000000, mortgageDed: 0, totalDed: 0 },
+        other: { yellowPaid: 0, yellowLimit: 4000000, yellowDed: 0, longTermFundPaid: 0, longTermFundCap: 6000000, longTermFundDed: 0, venturePaid: 0, ventureCap: 30000000, ventureDed: 0, otherPaid: 0, otherDed: 0, totalDed: 0 }
+      };
+  const hDed = extraDed.housing;
+  const oDed = extraDed.other;
+  const hSavingPct = hDed.housingSavingBaseCap > 0 ? Math.min(100, (hDed.housingSavingPaid / hDed.housingSavingBaseCap) * 100) : 0;
+  const hCombPct = hDed.savingAndJeonseCap > 0 ? Math.min(100, (hDed.combinedSavingJeonseDed / hDed.savingAndJeonseCap) * 100) : 0;
+  const hMortPct = hDed.mortgageLimit > 0 ? Math.min(100, (hDed.mortgageInterestPaid / hDed.mortgageLimit) * 100) : 0;
+
+  // 3) Pension Tax Credit (from ast_pen)
+  const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
+  const penTax = calcPensionTaxSummary(penGroup);
+  const creditRate = refAnnualSalary <= 55000000 ? 0.165 : 0.132;
+  const creditRateLabel = refAnnualSalary <= 55000000 ? '16.5% (총급여 5,500만 이하)' : '13.2% (총급여 5,500만 초과)';
+  const penSavPct = Math.min(100, (penTax.savYtd / 6000000) * 100);
+  const penTotPct = Math.min(100, (penTax.totalYtd / 9000000) * 100);
+  const estPenCredit = Math.round(Math.min(penTax.totalYtd, 9000000) * creditRate);
+
+  // 3-B) Financial Income Comprehensive Taxation (금융소득종합과세 2,000만원 기준)
+  const finTax = typeof computeFinancialIncomeTaxSummary === 'function'
+    ? computeFinancialIncomeTaxSummary(y, m, ufActive ? isUserSelected : null)
+    : { limit: 20000000, taxableTotal: 0, taxableGrossEst: 0, taxableSecDiv: 0, taxableSecInt: 0, taxableBankInt: 0, exemptTotal: 0, isaTotal: 0, pensionAcctTotal: 0, taxFreeDepTotal: 0, totalAll: 0, pct: 0, grossPct: 0, remaining: 20000000, grossRemaining: 20000000, isExceeded: false, isGrossExceeded: false };
+  const finTaxBarPct = Math.min(100, finTax.grossPct);
+  const finTaxTone = finTax.isGrossExceeded ? 'var(--col-expense)' : (finTax.grossPct >= 75 ? '#d97706' : 'var(--col-income)');
+  const finTaxStatusPill = finTax.isGrossExceeded
+    ? `기준 초과 (+${fmtCompact(finTax.taxableGrossEst - finTax.limit)}원)`
+    : (finTax.grossPct >= 75 ? `주의 (${finTax.grossPct.toFixed(1)}%)` : `여유 (${finTax.grossPct.toFixed(1)}%)`);
+
+  // 3-C) Private Pension Separate Taxation Tracker (사적연금 연 1,500만원 저율 분리과세 기준)
+  const penIncTax = typeof computePensionIncomeTaxSummary === 'function'
+    ? computePensionIncomeTaxSummary(y, m, ufActive ? isUserSelected : null)
+    : { limit: 15000000, privateTaxable: 0, privateNonTaxable: 0, severancePrincipal: 0, exemptPrivateTotal: 0, publicPension: 0, totalAll: 0, pct: 0, remaining: 15000000, isExceeded: false };
+  const penIncBarPct = Math.min(100, penIncTax.pct);
+  const penIncTone = penIncTax.isExceeded ? 'var(--col-expense)' : (penIncTax.pct >= 75 ? '#d97706' : 'var(--col-income)');
+  const penIncStatusPill = penIncTax.isExceeded
+    ? `1,500만 초과 (+${fmtCompact(penIncTax.privateTaxable - penIncTax.limit)}원)`
+    : (penIncTax.pct >= 75 ? `주의 (${penIncTax.pct.toFixed(1)}%)` : (penIncTax.totalAll > 0 ? `저율구간 (${penIncTax.pct.toFixed(1)}%)` : '수령 전 (0.0%)'));
+
+  const monthCellsHtml = Array.from({ length: 12 }, (_, i) => {
+    const mo = i + 1;
+    const isFilled = filledMonths.has(mo);
+    return `<div class="tax-month-cell ${isFilled ? 'filled' : ''}">${mo}월${isFilled ? ' ✓' : ''}</div>`;
+  }).join('');
+
   const isCardCollapsed = (cid) => taxCardCollapsedSet.has(cid) ? 'collapsed' : '';
 
   document.getElementById('expenseAnalysisContainer').innerHTML = `
