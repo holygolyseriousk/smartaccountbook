@@ -492,7 +492,9 @@ function renderAssetDetailModal() {
                   : `<td style="color:var(--col-asset); font-weight:700;">${fmtNum(netInt)}원</td>`;
                 const periodSub = (isCashGroup && (it.linkedIn > 0 || it.linkedOut > 0))
                   ? `<div style="font-size:10px; color:var(--text-muted); margin-top:2px;">입금 +${fmtCompact(it.linkedIn)} · 출금 -${fmtCompact(it.linkedOut)}</div>`
-                  : '';
+                  : ((!isCashGroup && it.payoutBank && it.payoutAccount)
+                      ? `<div style="font-size:10px; color:var(--col-teal); font-weight:700; margin-top:2px;">→ ${it.payoutBank} ${it.payoutAccount} 입금연동</div>`
+                      : '');
                 return `<tr class="${isDisp ? 'disposed-row' : ''}${isInst ? ' stock-row-clickable' : ''}"${isInst ? ` data-open-inst-tx="${it.sourceAssetTxId}" title="클릭하여 적금 회차별 납입 체크"` : ''}><td class="td-main">${it.product}${typeTag}${dBadge}${instHint}</td><td>${it.period}${periodSub}</td><td style="color:var(--col-income); font-weight:800;">연 ${Number(it.rate || 0).toFixed(2)}%</td><td class="td-main" style="color:${it.balance < 0 ? 'var(--col-expense)' : 'inherit'};">${fmtNum(it.balance)}원</td>${lastColHtml}</tr>`;
               }).join('')}
             </tbody></table></div>
