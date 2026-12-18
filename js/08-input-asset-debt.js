@@ -1743,6 +1743,13 @@ function renderAssetRecentLogs() {
     } else if (isDepTx && isDispose && tx.isEarlyCancel) {
       depBadgesHtml = `<span class="cat-mgr-count" style="color:var(--col-expense); border-color:var(--col-expense);">중도해지</span>`;
     }
+    if (tx.isVoucherRedeem) {
+      depBadgesHtml += `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">환매 실입금 ${fmtNum(tx.redeemReceived || 0)}원</span>`;
+    } else if (tx.isPrepaidSnapshot) {
+      depBadgesHtml += `<span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">선불 기준점</span>`;
+    } else if (tx.isCardBillPayment && Number(tx.earnedPoints) > 0) {
+      depBadgesHtml += `<span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">+${fmtNum(tx.earnedPoints)}P</span>`;
+    }
     const ratePart = Number(tx.rate) > 0 ? ` · 연 ${Number(tx.rate).toFixed(2)}%` : '';
     return `
       <div class="log-row-item ${editingAssetTxId === tx.id ? 'editing-row' : ''}" data-edit-assettx="${tx.id}">
@@ -1802,7 +1809,7 @@ function renderAssetRecentLogs() {
       };
       if (tx && typeof openDeleteConfirmModal === 'function') {
         const act = tx.action || 'acquire';
-        const actLbl = tx.isCardBillPayment ? '카드대금 출금' : (tx.isBalanceSnapshot ? '잔고 기준점' : (ASSET_ACTION_LABELS[act] || act));
+        const actLbl = tx.isVoucherRedeem ? '상품권 환매/매도' : (tx.isPrepaidSnapshot ? '상품권/포인트 기준점' : (tx.isCardBillPayment ? `카드대금 출금${Number(tx.earnedPoints) > 0 ? ` (+${fmtNum(tx.earnedPoints)}P)` : ''}` : (tx.isBalanceSnapshot ? '잔고 기준점' : (ASSET_ACTION_LABELS[act] || act))));
         openDeleteConfirmModal({
           tag: '자산 삭제',
           title: '자산 내역을 삭제할까요?',

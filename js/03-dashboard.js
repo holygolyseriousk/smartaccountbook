@@ -99,6 +99,7 @@ function getFilteredCatValue(secKey, cat, y, m) {
 
   if (secKey === 'expense') {
     return (state.expenseTransactions || []).reduce((sum, tx) => {
+      if (tx.isVoucherCharge) return sum;
       if (tx.cat1 !== cat.name) return sum;
       if (!isUserSelected(tx.user || primaryUser)) return sum;
       let delta = 0;
@@ -172,6 +173,22 @@ function getFilteredCatValue(secKey, cat, y, m) {
         : `${y}-${pad2(m)}-${pad2(maxD)}`;
       const res = computeLinkedCashAccountsAsOf(cutoff, isUserSelected);
       return res.hasAny ? res.total : 0;
+    }
+    if ((cat.id === 'ast_etc' || cat.name === '대체/기타자산') && typeof computePrepaidAssetAccountsAsOf === 'function') {
+      const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+      const cutoff = (y === state.currentYear && m === state.currentMonth && typeof getActiveCutoffDateISO === 'function')
+        ? getActiveCutoffDateISO()
+        : `${y}-${pad2(m)}-${pad2(maxD)}`;
+      const invBal = (state.assetTransactions || []).reduce((sum, tx) => {
+        if (tx.category !== cat.name) return sum;
+        if (typeof isPrepaidAssetTx === 'function' && isPrepaidAssetTx(tx)) return sum;
+        if (((tx.date || '').slice(0, 7)) > key) return sum;
+        if (!isUserSelected(tx.owner || primaryUser)) return sum;
+        const dir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
+        return sum + dir * (Number(tx.amount) || 0);
+      }, 0);
+      const ppRes = computePrepaidAssetAccountsAsOf(cutoff, isUserSelected);
+      return Math.max(0, invBal) + ppRes.total;
     }
     const txBal = (state.assetTransactions || []).reduce((sum, tx) => {
       if (tx.category !== cat.name) return sum;
@@ -839,6 +856,7 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
 
   const expItems = [];
   (state.expenseTransactions || []).forEach(tx => {
+    if (tx.isVoucherCharge) return;
     if (!isUserSelected(tx.user || primaryUser)) return;
     let effAmt = 0;
     let suffix = '';
@@ -1201,7 +1219,11 @@ function openDetailModal(secKey, catId) {
   document.getElementById('detailAnalysisText').textContent = analysis.summary;
   document.getElementById('detailAnalysisBullets').innerHTML = analysis.bullets.map(b => `<li>${b}</li>`).join('');
 
-  renderCreditLineDetailSection(secKey, cat, catId);
+  if (secKey === 'asset' && cat && (cat.id === 'ast_etc' || cat.name === '대체/기타자산')) {
+    renderEtcAssetDetailSection(cat, catId);
+  } else {
+    renderCreditLineDetailSection(secKey, cat, catId);
+  }
 
   document.getElementById('detailModal').classList.add('open');
 }
@@ -1836,6 +1858,7 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
     const prevItems = [];
 
     (state.expenseTransactions || []).forEach(tx => {
+      if (tx.isVoucherCharge) return;
       if (tx.cat1 !== cat.name) return;
       if (!isUserSelected(tx.user || primaryUser)) return;
       let effCur = 0, effPrev = 0;
@@ -2295,3 +2318,108 @@ document.getElementById('debtEndDateBtn').addEventListener('click', () => {
     setDebtEndDateValue(iso);
   });
 });
+
+function renderEtcAssetDetailSection(cat, catId) {
+  const extraEl = document.getElementById('detailExtraSection');
+  if (!extraEl || typeof computePrepaidAssetAccountsAsOf !== 'function') return;
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO();
+  const ufFn = isUserFilterActive() ? isUserSelected : null;
+  const pp = computePrepaidAssetAccountsAsOf(cutoffIso, ufFn);
+  const ts = pp.totalStats || {};
+  const stats = (pp.statsByGroup || []).slice();
+
+  const cardsHtml = stats.map(gs => {
+    if (gs.isPoint) {
+      return `
+        <div class="etc-discount-card point-card">
+          <div class="etc-discount-card-title">
+            <span>${gs.group}</span>
+            <span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">포인트</span>
+          </div>
+          <div class="etc-discount-card-main" style="color:var(--col-purple);">적립 +${fmtNum(gs.earnedPoints)}P</div>
+          <div class="etc-discount-card-sub">잔액 ${fmtNum(gs.balance)}P · 사용 -${fmtNum(gs.usedAmt)}P</div>
+        </div>
+      `;
+    }
+    const netCol = gs.netGain > 0 ? 'var(--col-income)' : (gs.netGain < 0 ? 'var(--col-expense)' : 'var(--text-muted)');
+    const netSign = gs.netGain > 0 ? '+' : (gs.netGain < 0 ? '-' : '');
+    return `
+      <div class="etc-discount-card">
+        <div class="etc-discount-card-title">
+          <span>${gs.group}</span>
+          <span class="cat-mgr-count">잔액 ${fmtCompact(gs.balance)}</span>
+        </div>
+        <div class="etc-discount-card-main" style="color:${netCol};">순차익 ${netSign}${fmtNum(Math.abs(gs.netGain))}원</div>
+        <div class="etc-discount-card-sub">할인 +${fmtCompact(gs.discountGain)} · 환매 ${gs.redeemGain >= 0 ? '+' : '-'}${fmtCompact(Math.abs(gs.redeemGain))} · 사용 ${fmtCompact(gs.usedAmt)}</div>
+      </div>
+    `;
+  }).join('');
+
+  const rowsHtml = stats.map(gs => {
+    if (gs.isPoint) {
+      return `
+        <tr>
+          <td class="td-main">${gs.group} <span class="cat-mgr-count" style="color:var(--col-purple);">적립</span></td>
+          <td>${fmtNum(gs.balance)}P</td>
+          <td style="color:var(--text-muted);">-</td>
+          <td style="color:var(--text-muted);">-</td>
+          <td class="td-main" style="color:var(--col-purple);">+${fmtNum(gs.earnedPoints)}P</td>
+        </tr>
+      `;
+    }
+    const netCol = gs.netGain > 0 ? 'var(--col-income)' : (gs.netGain < 0 ? 'var(--col-expense)' : 'var(--text-muted)');
+    const rCol = gs.redeemGain > 0 ? 'var(--col-income)' : (gs.redeemGain < 0 ? 'var(--col-expense)' : 'var(--text-muted)');
+    return `
+      <tr>
+        <td class="td-main">${gs.group}</td>
+        <td>${fmtNum(gs.balance)}원</td>
+        <td style="color:var(--col-teal); font-weight:700;">+${fmtNum(gs.discountGain)}원</td>
+        <td style="color:${rCol}; font-weight:700;">${gs.redeemGain >= 0 ? '+' : '-'}${fmtNum(Math.abs(gs.redeemGain))}원</td>
+        <td class="td-main" style="color:${netCol};">${gs.netGain >= 0 ? '+' : '-'}${fmtNum(Math.abs(gs.netGain))}원</td>
+      </tr>
+    `;
+  }).join('');
+
+  extraEl.innerHTML = `
+    <div class="cl-dash-section">
+      <div class="cl-dash-head">
+        <span>■ 상품권 · 선불 · 포인트 누적 할인/차익 현황 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(소득 미포함 · 별도 누적)</span></span>
+        <button type="button" class="btn-mini accent" id="jumpEtcInvestModalBtn">잔고·환매 관리 열기 ▸</button>
+      </div>
+      <div class="etc-discount-grid">${cardsHtml || '<div style="font-size:12px; color:var(--text-muted);">등록된 상품권·포인트 항목이 없습니다.</div>'}</div>
+      ${stats.length ? `
+        <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+          <table class="detail-table" style="min-width:440px;">
+            <thead>
+              <tr>
+                <th>중분류</th>
+                <th>현재 잔액</th>
+                <th>구매 할인차익</th>
+                <th>환매 차액 (매도-액면)</th>
+                <th>누적 순차익 / 적립</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+              <tr style="background:var(--surface-2); font-weight:800;">
+                <td class="td-main">합계 (상품권 순차익 · 포인트)</td>
+                <td class="td-main">${fmtNum(ts.balance || 0)}원</td>
+                <td style="color:var(--col-teal); font-weight:800;">+${fmtNum(ts.discountGain || 0)}원</td>
+                <td style="color:${(ts.redeemGain || 0) >= 0 ? 'var(--col-income)' : 'var(--col-expense)'}; font-weight:800;">${(ts.redeemGain || 0) >= 0 ? '+' : '-'}${fmtNum(Math.abs(ts.redeemGain || 0))}원</td>
+                <td class="td-main" style="color:${(ts.netVoucherGain || 0) >= 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${(ts.netVoucherGain || 0) >= 0 ? '+' : '-'}${fmtNum(Math.abs(ts.netVoucherGain || 0))}원${(ts.earnedPoints || 0) > 0 ? ` / +${fmtCompact(ts.earnedPoints)}P` : ''}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      ` : ''}
+    </div>
+  `;
+
+  const jBtn = document.getElementById('jumpEtcInvestModalBtn');
+  if (jBtn) {
+    jBtn.addEventListener('click', () => {
+      document.getElementById('detailModal').classList.remove('open');
+      if (typeof openAssetDetailModal === 'function') openAssetDetailModal(catId || 'ast_etc');
+    });
+  }
+}

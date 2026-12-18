@@ -20,6 +20,7 @@ function computeFilteredPaymentStats(y, m, prev, next) {
   };
 
   (state.expenseTransactions || []).forEach(tx => {
+    if (tx.isVoucherCharge) return;
     if (!isUserSelected(tx.user || primaryUser)) return;
     if (!tx.date || !tx.payInst || !tx.payType || !tx.payProd) return;
     const entry = getEntry(tx.payInst, tx.payType, tx.payProd);
@@ -1506,13 +1507,13 @@ function renderExpenseSubAnalysis() {
       ? findCardBillPaymentTx(inst.name, curBillYM)
       : null;
     const cardBillBtnHtml = (isCardInst && (instCur > 0 || existingBillPay))
-      ? `<button type="button" class="card-bill-pay-btn ${existingBillPay ? 'paid' : ''}" data-card-bill-pay="${inst.name}" data-card-bill-amt="${Math.round(instCur)}" onclick="event.stopPropagation()" title="${existingBillPay ? `${existingBillPay.date} · ${existingBillPay.bank} ${existingBillPay.account} (-${fmtNum(existingBillPay.amount)}원) · 클릭하여 수정/취소` : `${m}월 청구금액을 통장 잔고에서 출금 처리`}">${existingBillPay ? `✓ 출금완료 (${existingBillPay.bank})` : '대금출금'}</button>`
+      ? `<button type="button" class="card-bill-pay-btn ${existingBillPay ? 'paid' : ''}" data-card-bill-pay="${inst.name}" data-card-bill-amt="${Math.round(instCur)}" onclick="event.stopPropagation()" title="${existingBillPay ? `${existingBillPay.date} · ${existingBillPay.bank} ${existingBillPay.account} (-${fmtNum(existingBillPay.amount)}원) · 클릭하여 수정/취소` : `${m}월 청구금액을 통장 잔고에서 출금 처리`}">${existingBillPay ? `✓ 출금완료 (${existingBillPay.bank}${Number(existingBillPay.earnedPoints) > 0 ? ` · +${fmtNum(existingBillPay.earnedPoints)}P` : ''})` : '대금출금'}</button>`
       : '';
 
     const blockHtml = `
       <div class="inst-block collapsed" data-inst-id="${inst.id}" data-inst-idx="${instIdx}" ${reorderMode ? 'draggable="true"' : ''}>
         <div class="inst-header exp-ytd-grid">
-          <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge" style="${isCardInst ? '' : 'background:var(--col-teal);'}">${isCardInst ? '청구금액' : '즉시결제'}</span>${cardBillBtnHtml}${instOrdBtns}</div>
+          <div class="inst-title-cell"><span class="toggle-caret">▼</span><span>${inst.name}</span><span class="inst-badge" style="${isCardInst ? '' : ((inst.methods || []).some(mm => mm.name === '포인트') ? 'background:var(--col-purple);' : 'background:var(--col-teal);')}">${isCardInst ? '청구금액' : ((inst.methods || []).some(mm => mm.name === '포인트') ? '포인트' : ((inst.methods || []).some(mm => mm.name === '상품권/선불') ? '상품권/선불' : '즉시결제'))}</span>${cardBillBtnHtml}${instOrdBtns}</div>
           <div class="num-cell prev">${fmtNum(instPrev)}원</div>
           <div class="num-cell cur">${fmtNum(instCur)}원</div>
           <div class="num-cell next">${fmtNum(instNext)}원</div>
@@ -1612,7 +1613,7 @@ function renderExpenseSubAnalysis() {
 
   const finalInstBlocksHtml = [
     buildExpGroupAcc('카드사용액', 'var(--col-expense)', `${cardBlockCount}개사`, cardPrevSum, cardCurSum, cardNextSum, cardYtdSum, cardBlocksArr.join(''), '카드 결제 내역이 없습니다.'),
-    buildExpGroupAcc('현금사용액', 'var(--col-teal)', `${cashBlockCount}개`, cashPrevSum, cashCurSum, cashNextSum, cashYtdSum, cashBlocksArr.join(''), '현금·계좌이체 결제 내역이 없습니다.'),
+    buildExpGroupAcc('현금·상품권·포인트', 'var(--col-teal)', `${cashBlockCount}개`, cashPrevSum, cashCurSum, cashNextSum, cashYtdSum, cashBlocksArr.join(''), '현금·계좌이체·상품권·포인트 결제 내역이 없습니다.'),
     buildExpGroupAcc('금융비용 (대출 이자)', 'var(--col-debt)', `${fcLoanCnt}건`, fcPrevTot, fcCurTot, fcNextTot, fcYtdTot, finCostBlockHtml, '해당 월 발생한 대출 이자가 없습니다.')
   ].join('');
 
@@ -1657,7 +1658,7 @@ function renderExpenseSubAnalysis() {
     uObj.curAmt += curDelta;
     uObj.ytdAmt += ytdDelta;
     if (isCurTx) {
-      uObj.curCount += 1;
+      if (!tx.isVoucherCharge) uObj.curCount += 1;
       uObj.curBenefit += Number(tx.benefit) || 0;
     }
     if (curDelta !== 0) {
@@ -1870,6 +1871,15 @@ function renderExpenseSubAnalysis() {
         ? existing.date
         : (todayIso.startsWith(billYM) ? todayIso : `${billYM}-25`);
       const initAmt = existing ? existing.amount : defaultAmt;
+      const autoPtsInfo = typeof computeCardBillEarnedPoints === 'function'
+        ? computeCardBillEarnedPoints(cardInst, billYM)
+        : { totalPoints: 0, byProd: {}, usageYM: '' };
+      const initPts = (existing && existing.hasEarnedPointsField)
+        ? (Number(existing.earnedPoints) || 0)
+        : (existing && Number(existing.earnedPoints) > 0 ? Number(existing.earnedPoints) : autoPtsInfo.totalPoints);
+      const ptsProdHint = Object.keys(autoPtsInfo.byProd || {}).length
+        ? Object.entries(autoPtsInfo.byProd).map(([pn, pv]) => `${pn} ${fmtNum(pv)}P`).join(' · ')
+        : '적립형 카드 혜택 없음 (직접 입력 가능)';
 
       const acctOptsHtml = accts.map(a => {
         const val = `${a.bank}|${a.account}`;
@@ -1898,9 +1908,16 @@ function renderExpenseSubAnalysis() {
               <label>실출금 금액 (원)</label>
               <input type="text" inputmode="numeric" id="cbpAmtInput" value="${fmtNum(initAmt)}" />
             </div>
+            <div class="tax-extra-field" style="grid-column: span 2;">
+              <label style="color:var(--col-purple);">포인트 적립 (P · 대체/기타자산 › 포인트 › ${cardInst})</label>
+              <input type="text" inputmode="numeric" id="cbpPointsInput" value="${initPts > 0 ? fmtNum(initPts) : ''}" placeholder="0 (자동 ${fmtNum(autoPtsInfo.totalPoints)}P)" />
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 2; display:flex; align-items:flex-end; padding-bottom:6px;">
+              <span style="font-size:11px; color:var(--text-muted); font-weight:600;">자동집계: ${ptsProdHint}</span>
+            </div>
           </div>
           <div class="tax-extra-actions">
-            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">선택한 통장의 잔고 기준일 이후 출금 시 잔액에서 자동 차감됩니다. (지출 중복 집계 안 됨)</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">출금 통장 잔액에서 차감되고, 적립 포인트는 출금일 기준으로 포인트 잔고에 자동 누적됩니다.</span>
             <div style="display:flex; gap:6px;">
               ${existing ? `<button type="button" class="btn-danger" id="delCardBillPayBtn" style="padding:4px 10px; font-size:11.5px;">출금 취소</button>` : ''}
               <button type="button" class="btn-mini accent" id="saveCardBillPayBtn" style="padding:5px 12px;">${existing ? '출금 수정' : '출금 반영'}</button>
@@ -1909,13 +1926,14 @@ function renderExpenseSubAnalysis() {
         </div>
       `;
 
-      const amtEl = document.getElementById('cbpAmtInput');
-      if (amtEl) {
-        amtEl.addEventListener('input', () => {
-          const fmt = formatCommaInputStr(amtEl.value, false);
-          if (amtEl.value !== fmt) amtEl.value = fmt;
+      ['cbpAmtInput', 'cbpPointsInput'].forEach(fid => {
+        const el = document.getElementById(fid);
+        if (!el) return;
+        el.addEventListener('input', () => {
+          const fmt = formatCommaInputStr(el.value, false);
+          if (el.value !== fmt) el.value = fmt;
         });
-      }
+      });
       const closeBtn = document.getElementById('closeCardBillDrawerBtn');
       if (closeBtn) closeBtn.addEventListener('click', () => { slot.innerHTML = ''; });
       const saveBtn = document.getElementById('saveCardBillPayBtn');
@@ -1925,10 +1943,11 @@ function renderExpenseSubAnalysis() {
           const acctVal = (document.getElementById('cbpAcctSelect') && document.getElementById('cbpAcctSelect').value) || '';
           const [bName, aName] = acctVal.split('|');
           const amt = parseNum(document.getElementById('cbpAmtInput') && document.getElementById('cbpAmtInput').value);
+          const pts = Math.max(0, parseNum(document.getElementById('cbpPointsInput') && document.getElementById('cbpPointsInput').value));
           if (!bName || !aName || !(amt > 0)) { showToast('출금 계좌와 금액을 확인하세요.'); return; }
-          saveCardBillPayment({ cardInst, billYM, date: dt, bank: bName, account: aName, amount: amt });
+          saveCardBillPayment({ cardInst, billYM, date: dt, bank: bName, account: aName, amount: amt, earnedPoints: pts });
           renderAll();
-          showToast(`${cardInst} ${m}월 대금 ${fmtNum(amt)}원이 ${bName} ${aName} 잔고에서 출금 반영되었습니다.`);
+          showToast(`${cardInst} ${m}월 대금 ${fmtNum(amt)}원 출금${pts > 0 ? ` · 포인트 +${fmtNum(pts)}P 적립` : ''} 반영 완료`);
         });
       }
       const delBtn = document.getElementById('delCardBillPayBtn');

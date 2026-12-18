@@ -421,7 +421,7 @@ function recomputeSecuritiesFromLedger() {
     applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
   });
   (state.expenseTransactions || []).forEach(tx => {
-    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드') return;
+    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트') return;
     if (tx.syncAccountBalance === false) return;
     const inst = (tx.payInst || '').trim();
     const acct = (tx.payProd || '').trim();
@@ -441,6 +441,11 @@ function recomputeSecuritiesFromLedger() {
   });
   if (typeof collectDepositCashPayoutsAsOf === 'function') {
     collectDepositCashPayoutsAsOf(cutoffIso, null).forEach(p => {
+      applyExternalFlowToSecCash(p.bank, p.account, p.amount);
+    });
+  }
+  if (typeof collectVoucherRedeemCashInflowsAsOf === 'function') {
+    collectVoucherRedeemCashInflowsAsOf(cutoffIso, null).forEach(p => {
       applyExternalFlowToSecCash(p.bank, p.account, p.amount);
     });
   }
@@ -963,10 +968,12 @@ function getExpenseMonthlyEffects(tx) {
     m[k] = (m[k] || 0) + v;
   };
 
-  // 1) Category / Expense ledger delta (실제 사용월 기준)
-  addMap(catByYM, txYM, net);
-  if (cInfo.isCancelled && cInfo.cancelYM) {
-    addMap(catByYM, cInfo.cancelYM, -cInfo.cancelAmount);
+  // 1) Category / Expense ledger delta (실제 사용월 기준 · 상품권 충전은 자산 이동이므로 소비 합계에서 제외)
+  if (!tx.isVoucherCharge) {
+    addMap(catByYM, txYM, net);
+    if (cInfo.isCancelled && cInfo.cancelYM) {
+      addMap(catByYM, cInfo.cancelYM, -cInfo.cancelAmount);
+    }
   }
 
   // 2) Card performance delta (실제 사용월 1일~말일 기준)
@@ -1566,13 +1573,14 @@ function getDefaultCardBillAccount(cardInst) {
   return bankFirst ? { bank: bankFirst.bank, account: bankFirst.account } : { bank: '현금', account: '현금' };
 }
 
-function saveCardBillPayment({ cardInst, billYM, date, bank, account, amount, memo = '' }) {
+function saveCardBillPayment({ cardInst, billYM, date, bank, account, amount, earnedPoints = 0, memo = '' }) {
   const amt = Math.round(Math.max(0, Number(amount) || 0));
+  const pts = Math.round(Math.max(0, Number(earnedPoints) || 0));
   if (!cardInst || !billYM || !bank || !account || !(amt > 0)) return null;
   if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
   const existing = findCardBillPaymentTx(cardInst, billYM);
-  const finalMemo = String(memo || '').trim() || `${cardInst} ${billYM} 청구대금 출금`;
+  const finalMemo = String(memo || '').trim() || `${cardInst} ${billYM} 청구대금 출금${pts > 0 ? ` · 포인트 +${fmtNum(pts)}P` : ''}`;
 
   if (existing) {
     existing.date = date || existing.date || getTodayISO();
@@ -1580,6 +1588,8 @@ function saveCardBillPayment({ cardInst, billYM, date, bank, account, amount, me
     existing.account = account;
     existing.itemName = account;
     existing.amount = amt;
+    existing.earnedPoints = pts;
+    existing.hasEarnedPointsField = true;
     existing.memo = finalMemo;
     existing.updatedAt = Date.now();
   } else {
@@ -1593,6 +1603,8 @@ function saveCardBillPayment({ cardInst, billYM, date, bank, account, amount, me
       account,
       itemName: account,
       amount: amt,
+      earnedPoints: pts,
+      hasEarnedPointsField: true,
       rate: 0,
       isCardBillPayment: true,
       cardInst,
@@ -1753,7 +1765,7 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
     // B) Non-card (계좌이체 / 현금) expense transactions (-) + cancellations (+)
     (state.expenseTransactions || []).forEach(tx => {
       if (!tx || !passUser(tx.user)) return;
-      if (tx.payType === '신용카드' || tx.payType === '체크카드') return;
+      if (tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트') return;
       if (tx.syncAccountBalance === false) return;
       if ((tx.payInst || '').trim() !== bank || (tx.payProd || '').trim() !== acct) return;
       const net = Number(tx.netAmount) || 0;
@@ -1811,6 +1823,21 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
           createdAt: p.createdAt,
           delta: p.amount,
           kind: 'deposit_payout',
+          label: p.label
+        });
+      });
+    }
+
+    // D-2) Voucher / gift-card redemption cash-outs (+)
+    if (typeof collectVoucherRedeemCashInflowsAsOf === 'function') {
+      collectVoucherRedeemCashInflowsAsOf(cutoffIso, filterUserFn).forEach(p => {
+        if (p.bank !== bank || p.account !== acct) return;
+        if (!isAfterAnchor(p.date, p.createdAt)) return;
+        events.push({
+          date: p.date,
+          createdAt: p.createdAt,
+          delta: p.amount,
+          kind: 'voucher_redeem',
           label: p.label
         });
       });
@@ -1899,6 +1926,552 @@ function getLiveCashBalanceForAccount(bank, account) {
   return row ? { balance: row.balance, isSecurities: false, anchorDate: row.anchorDate } : null;
 }
 
+
+/* ================= PREPAID VOUCHER / ZEROPAY / POINT ENGINE (v36.74) ================= */
+function getEtcAssetCategoryObj() {
+  return ((state.categories && state.categories.asset) || []).find(c => c.id === 'ast_etc' || c.name === '대체/기타자산') || null;
+}
+
+function getPrepaidGroupNamesSet() {
+  const names = new Set();
+  const etcCat = getEtcAssetCategoryObj();
+  ((etcCat && etcCat.subcategories) || []).forEach(sub => {
+    const nm = String(sub && sub.name || '').trim();
+    if (nm && !(typeof isInvestmentEtcSubName === 'function' ? isInvestmentEtcSubName(nm) : /금현물|디지털자산|가상자산|코인/i.test(nm))) {
+      names.add(nm);
+    }
+  });
+  return names;
+}
+
+function getPointGroupSubName() {
+  const etcCat = getEtcAssetCategoryObj();
+  const hit = ((etcCat && etcCat.subcategories) || []).find(sub => /포인트/.test(String(sub && sub.name || '')));
+  return (hit && String(hit.name).trim()) || '포인트';
+}
+
+function isPrepaidAssetTx(tx) {
+  if (!tx) return false;
+  if (tx.isPrepaidItem || tx.isVoucherRedeem || tx.isPrepaidSnapshot) return true;
+  if (tx.category === '대체/기타자산' || tx.category === '상품권/선불') {
+    const ppGroups = getPrepaidGroupNamesSet();
+    if (ppGroups.has(String(tx.bank || '').trim())) return true;
+  }
+  return false;
+}
+
+function getPrepaidCatalog() {
+  const entries = [];
+  const seen = new Set();
+  const addEntry = (group, item, isPoint = false) => {
+    const g = String(group || '').trim();
+    const it = String(item || '').trim();
+    if (!g || !it) return;
+    const k = `${g}|${it}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    entries.push({ group: g, item: it, isPoint: !!isPoint || /포인트/.test(g) });
+  };
+
+  const etcCat = getEtcAssetCategoryObj();
+  let pointSub = '포인트';
+  ((etcCat && etcCat.subcategories) || []).forEach(sub => {
+    const g = String(sub && sub.name || '').trim();
+    if (!g || (typeof isInvestmentEtcSubName === 'function' ? isInvestmentEtcSubName(g) : /금현물|디지털자산|가상자산|코인/i.test(g))) return;
+    const isPt = /포인트/.test(g);
+    if (isPt) pointSub = g;
+    const subItems = Array.isArray(sub.items) ? sub.items : [];
+    if (subItems.length) {
+      subItems.forEach(x => addEntry(g, x && x.name ? x.name : x, isPt));
+    } else if (!isPt) {
+      addEntry(g, g, false);
+    }
+  });
+
+  // Auto-populate card issuers under 포인트
+  (state.paymentHierarchy || []).forEach(pi => {
+    if (pi && pi.isCardCompany && pi.name) addEntry(pointSub, pi.name, true);
+  });
+  (state.accountHierarchy || []).forEach(ai => {
+    if (ai && ai.isCardCompany && ai.name) addEntry(pointSub, ai.name, true);
+  });
+
+  // Include any historical prepaid accounts from transactions
+  (state.assetTransactions || []).forEach(tx => {
+    if (isPrepaidAssetTx(tx) && tx.bank && (tx.account || tx.itemName)) {
+      addEntry(tx.bank, tx.account || tx.itemName, /포인트/.test(tx.bank));
+    }
+    if (tx && tx.isCardBillPayment && Number(tx.earnedPoints) > 0 && tx.cardInst) {
+      addEntry(pointSub, tx.cardInst, true);
+    }
+  });
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx) return;
+    if (tx.isVoucherCharge && tx.voucherGroup && tx.voucherItem) {
+      addEntry(tx.voucherGroup, tx.voucherItem, /포인트/.test(tx.voucherGroup));
+    }
+    if (tx.payType === '상품권/선불' && tx.payInst && tx.payProd) {
+      addEntry(tx.payInst, tx.payProd, false);
+    }
+    if (tx.payType === '포인트' && tx.payInst && tx.payProd) {
+      addEntry(tx.payInst, tx.payProd, true);
+    }
+  });
+
+  return entries;
+}
+
+function computeCardBillEarnedPoints(cardInst, billYM) {
+  if (!cardInst || !billYM) return { totalPoints: 0, byProd: {}, usageYM: '' };
+  const [by, bm] = billYM.split('-').map(Number);
+  const prevMo = getPrevYM(by, bm, 1);
+  const prevBillYM = ymKey(prevMo.y, prevMo.m);
+
+  const instObj = (state.paymentHierarchy || []).find(pi => pi.name === cardInst);
+  const prodMetaMap = new Map();
+  if (instObj) {
+    (instObj.methods || []).forEach(m => {
+      (m.products || []).forEach(p => {
+        prodMetaMap.set(`${m.name}|${p.name}`, p);
+      });
+    });
+  }
+
+  let totalPoints = 0;
+  const byProd = {};
+
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || tx.payInst !== cardInst || !tx.date) return;
+    if (tx.payType !== '신용카드' && tx.payType !== '체크카드') return;
+    const usageYM = tx.payType === '신용카드' ? prevBillYM : billYM;
+    const eff = typeof getExpenseMonthlyEffects === 'function' ? getExpenseMonthlyEffects(tx) : { benByYM: {} };
+    const benAmt = Number(eff.benByYM[usageYM]) || 0;
+    if (benAmt === 0) return;
+
+    const prodObj = prodMetaMap.get(`${tx.payType}|${tx.payProd}`) || null;
+    const matched = typeof findMatchingCardService === 'function'
+      ? findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas)
+      : null;
+    const bType = matched ? matched.benefitType : (prodObj && prodObj.benefitType === 'point' ? 'point' : 'discount');
+    if (bType !== 'point') return;
+
+    totalPoints += benAmt;
+    byProd[tx.payProd] = (byProd[tx.payProd] || 0) + benAmt;
+  });
+
+  return {
+    totalPoints: Math.max(0, Math.round(totalPoints)),
+    byProd,
+    usageYM: prevBillYM
+  };
+}
+
+function collectVoucherRedeemCashInflowsAsOf(cutoffIso, filterUserFn = null) {
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const out = [];
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || !tx.isVoucherRedeem || !tx.date || tx.date > cutoffIso) return;
+    if (!passUser(tx.owner)) return;
+    const pBank = String(tx.payoutBank || '').trim();
+    const pAcct = String(tx.payoutAccount || '').trim();
+    const recv = Math.round(Math.max(0, Number(tx.redeemReceived) || 0));
+    if (!pBank || !pAcct || !(recv > 0)) return;
+    const face = Math.round(Math.max(0, Number(tx.amount) || 0));
+    const diff = recv - face;
+    const diffTxt = diff !== 0 ? ` · 차액 ${diff > 0 ? '+' : '-'}${fmtCompact(Math.abs(diff))}` : '';
+    out.push({
+      date: tx.date,
+      createdAt: Number(tx.createdAt) || 0,
+      bank: pBank,
+      account: pAcct,
+      amount: recv,
+      faceValue: face,
+      label: `상품권 환매 입금 (${tx.bank} ${tx.account || tx.itemName}${diffTxt})`
+    });
+  });
+  return out;
+}
+
+function savePrepaidBalanceSnapshot({ group, item, date, balance, memo = '' }) {
+  const g = String(group || '').trim();
+  const it = String(item || '').trim();
+  const bal = Math.round(Math.max(0, Number(balance) || 0));
+  if (!g || !it) return null;
+  if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const txObj = {
+    id: `atx_pps_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    action: 'acquire',
+    date: date || getTodayISO(),
+    owner: primaryUser,
+    category: '대체/기타자산',
+    bank: g,
+    account: it,
+    itemName: it,
+    amount: bal,
+    rate: 0,
+    isPrepaidItem: true,
+    isPrepaidSnapshot: true,
+    isBalanceSnapshot: true,
+    memo: String(memo || '').trim() || `${g} ${it} 잔고 기준점 갱신`,
+    createdAt: Date.now()
+  };
+  state.assetTransactions.push(txObj);
+  recomputeAllDerivedLedgers();
+  saveState();
+  return txObj;
+}
+
+function saveVoucherRedeem({ group, item, date, faceValue, cashReceived, payoutBank, payoutAccount, memo = '' }) {
+  const g = String(group || '').trim();
+  const it = String(item || '').trim();
+  const face = Math.round(Math.max(0, Number(faceValue) || 0));
+  const recv = Math.round(Math.max(0, Number(cashReceived) || 0));
+  if (!g || !it || !(face > 0)) return null;
+  if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const diff = recv - face;
+  const finalMemo = String(memo || '').trim() || `${it} 환매/매도 (액면 ${fmtNum(face)} → 실입금 ${fmtNum(recv)}원 · 차액 ${diff >= 0 ? '+' : '-'}${fmtNum(Math.abs(diff))}원)`;
+  const txObj = {
+    id: `atx_vrd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    action: 'dispose',
+    date: date || getTodayISO(),
+    owner: primaryUser,
+    category: '대체/기타자산',
+    bank: g,
+    account: it,
+    itemName: it,
+    amount: face,
+    redeemReceived: recv,
+    payoutBank: String(payoutBank || '').trim(),
+    payoutAccount: String(payoutAccount || '').trim(),
+    rate: 0,
+    isPrepaidItem: true,
+    isVoucherRedeem: true,
+    memo: finalMemo,
+    createdAt: Date.now()
+  };
+  state.assetTransactions.push(txObj);
+  recomputeAllDerivedLedgers();
+  saveState();
+  return txObj;
+}
+
+function computePrepaidAssetAccountsAsOf(cutoffIso, filterUserFn = null) {
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const pointSub = getPointGroupSubName();
+
+  // Seed catalog items + ensure every group is represented in stats
+  const catalog = getPrepaidCatalog();
+  const acctInfoMap = new Map();
+  const ensureAcct = (g, it, isPt = false) => {
+    const gg = String(g || '').trim();
+    const ii = String(it || '').trim();
+    if (!gg || !ii) return null;
+    const k = `${gg}|${ii}`;
+    if (!acctInfoMap.has(k)) {
+      acctInfoMap.set(k, {
+        group: gg,
+        item: ii,
+        isPoint: !!isPt || /포인트/.test(gg),
+        snapshots: [],
+        allEvents: [],
+        chargeFace: 0,
+        chargePaid: 0,
+        discountGain: 0,
+        chargeCount: 0,
+        redeemFace: 0,
+        redeemReceived: 0,
+        redeemGain: 0,
+        redeemCount: 0,
+        earnedPoints: 0,
+        earnedPointsCount: 0,
+        usedAmt: 0,
+        usedCount: 0
+      });
+    }
+    return acctInfoMap.get(k);
+  };
+  catalog.forEach(c => ensureAcct(c.group, c.item, c.isPoint));
+
+  // 1) assetTransactions: prepaid snapshots, manual acquire/dispose, voucher redeem
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || (tx.date && tx.date > cutoffIso)) return;
+    if (!passUser(tx.owner)) return;
+
+    // A) Credit card bill payment -> point accumulation!
+    if (tx.isCardBillPayment && Number(tx.earnedPoints) > 0 && tx.cardInst) {
+      const rec = ensureAcct(pointSub, tx.cardInst, true);
+      if (rec) {
+        const pts = Math.round(Number(tx.earnedPoints) || 0);
+        rec.earnedPoints += pts;
+        rec.earnedPointsCount += 1;
+        rec.allEvents.push({
+          date: tx.date || '',
+          createdAt: Number(tx.createdAt) || 0,
+          delta: pts,
+          kind: 'point_earn',
+          label: `카드 적립 (${tx.cardInst} ${tx.billYM || ''} 결제)`
+        });
+      }
+      return;
+    }
+
+    if (!isPrepaidAssetTx(tx)) return;
+    const rec = ensureAcct(tx.bank, tx.account || tx.itemName, /포인트/.test(tx.bank || ''));
+    if (!rec) return;
+
+    if (tx.isPrepaidSnapshot || tx.isBalanceSnapshot) {
+      rec.snapshots.push(tx);
+      return;
+    }
+
+    if (tx.isVoucherRedeem) {
+      const face = Math.round(Math.max(0, Number(tx.amount) || 0));
+      const recv = Math.round(Math.max(0, Number(tx.redeemReceived) || 0));
+      const rGain = recv - face;
+      rec.redeemFace += face;
+      rec.redeemReceived += recv;
+      rec.redeemGain += rGain;
+      rec.redeemCount += 1;
+      const toTxt = (tx.payoutBank && tx.payoutAccount) ? ` → ${tx.payoutBank} ${tx.payoutAccount} (+${fmtCompact(recv)})` : ` (실입금 ${fmtCompact(recv)})`;
+      rec.allEvents.push({
+        date: tx.date || '',
+        createdAt: Number(tx.createdAt) || 0,
+        delta: -face,
+        kind: 'redeem',
+        label: `환매/매도${toTxt}`
+      });
+      return;
+    }
+
+    const dir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
+    const amt = Math.round(Math.max(0, Number(tx.amount) || 0));
+    if (amt <= 0) return;
+    rec.allEvents.push({
+      date: tx.date || '',
+      createdAt: Number(tx.createdAt) || 0,
+      delta: dir * amt,
+      kind: dir > 0 ? 'asset_in' : 'asset_out',
+      label: (tx.memo || '').trim() || (dir > 0 ? '수기 충전' : '수기 차감')
+    });
+  });
+
+  // 2) expenseTransactions: voucher charges (+) & voucher/point spends (-)
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || !passUser(tx.user)) return;
+
+    // A) Charging voucher/prepaid/point via card/bank/cash
+    if (tx.isVoucherCharge && tx.voucherGroup && tx.voucherItem) {
+      const rec = ensureAcct(tx.voucherGroup, tx.voucherItem, /포인트/.test(tx.voucherGroup));
+      if (rec) {
+        const paid = Math.round(Math.max(0, Number(tx.netAmount) || 0));
+        const face = Math.round(Math.max(0, Number(tx.voucherFaceValue) > 0 ? Number(tx.voucherFaceValue) : paid));
+        const discGain = face - paid;
+        const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
+        if (tx.date && tx.date <= cutoffIso) {
+          rec.chargeFace += face;
+          rec.chargePaid += paid;
+          rec.discountGain += discGain;
+          rec.chargeCount += 1;
+          const gainTxt = discGain !== 0 ? ` · 할인차익 ${discGain > 0 ? '+' : '-'}${fmtNum(Math.abs(discGain))}원` : '';
+          rec.allEvents.push({
+            date: tx.date,
+            createdAt: Number(tx.createdAt) || 0,
+            delta: face,
+            kind: 'charge',
+            label: `${tx.payInst} 충전 (실결제 ${fmtNum(paid)}원${gainTxt})`
+          });
+        }
+        if (cInfo.isCancelled && cInfo.cancelDate && cInfo.cancelDate <= cutoffIso && cInfo.cancelAmount > 0) {
+          const ratio = paid > 0 ? Math.min(1, cInfo.cancelAmount / paid) : 1;
+          const cancelFace = Math.round(face * ratio);
+          const cancelGain = cancelFace - cInfo.cancelAmount;
+          rec.chargeFace -= cancelFace;
+          rec.chargePaid -= cInfo.cancelAmount;
+          rec.discountGain -= cancelGain;
+          rec.allEvents.push({
+            date: cInfo.cancelDate,
+            createdAt: (Number(tx.createdAt) || 0) + 1,
+            delta: -cancelFace,
+            kind: 'charge_cancel',
+            label: `충전취소 환수 (${tx.payInst})`
+          });
+        }
+      }
+    }
+
+    // B) Spending via 상품권/선불 or 포인트
+    if ((tx.payType === '상품권/선불' || tx.payType === '포인트') && tx.syncAccountBalance !== false) {
+      const rec = ensureAcct(tx.payInst, tx.payProd, tx.payType === '포인트');
+      if (rec) {
+        const net = Math.round(Math.max(0, Number(tx.netAmount) || 0));
+        if (net > 0 && tx.date && tx.date <= cutoffIso) {
+          rec.usedAmt += net;
+          rec.usedCount += 1;
+          rec.allEvents.push({
+            date: tx.date,
+            createdAt: Number(tx.createdAt) || 0,
+            delta: -net,
+            kind: 'spend',
+            label: `사용 · ${tx.cat3 || tx.cat2 || tx.cat1}${tx.memo ? ` (${tx.memo})` : ''}`
+          });
+        }
+        if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+          const cInfo = getExpenseCancellationInfo(tx);
+          if (cInfo.isCancelled && cInfo.cancelDate && cInfo.cancelDate <= cutoffIso && cInfo.cancelAmount > 0) {
+            rec.usedAmt = Math.max(0, rec.usedAmt - cInfo.cancelAmount);
+            rec.allEvents.push({
+              date: cInfo.cancelDate,
+              createdAt: (Number(tx.createdAt) || 0) + 1,
+              delta: cInfo.cancelAmount,
+              kind: 'spend_cancel',
+              label: `결제취소 환급 · ${tx.cat3 || tx.cat1}`
+            });
+          }
+        }
+      }
+    }
+  });
+
+  // Compute balance after latest snapshot + roll up stats by subcategory
+  const rowsMap = new Map();
+  const statsByGroup = new Map();
+  const totalStats = {
+    balance: 0,
+    voucherBalance: 0,
+    pointBalance: 0,
+    chargeFace: 0,
+    chargePaid: 0,
+    discountGain: 0,
+    redeemFace: 0,
+    redeemReceived: 0,
+    redeemGain: 0,
+    netVoucherGain: 0,
+    earnedPoints: 0,
+    usedAmt: 0
+  };
+  let hasAny = false;
+
+  acctInfoMap.forEach((rec, key) => {
+    const snaps = rec.snapshots.slice().sort((a, b) =>
+      (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
+    );
+    const latestSnap = snaps.length ? snaps[snaps.length - 1] : null;
+    const hasSnapshot = !!latestSnap;
+    const anchorDate = latestSnap ? (latestSnap.date || '') : '';
+    const anchorCreatedAt = latestSnap ? (Number(latestSnap.createdAt) || 0) : 0;
+    const baseBalance = latestSnap ? (Number(latestSnap.amount) || 0) : 0;
+
+    const isAfterAnchor = (dt, cAt) => {
+      if (!hasSnapshot) return true;
+      if (!dt || dt > cutoffIso) return false;
+      if (dt > anchorDate) return true;
+      if (dt === anchorDate) return (Number(cAt) || 0) > anchorCreatedAt;
+      return false;
+    };
+
+    const sortedAll = rec.allEvents.slice().sort((a, b) =>
+      (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : a.createdAt - b.createdAt)
+    );
+    let bal = baseBalance;
+    let activeLinkedCnt = 0;
+    sortedAll.forEach(ev => {
+      if (isAfterAnchor(ev.date, ev.createdAt)) {
+        bal += ev.delta;
+        activeLinkedCnt++;
+      }
+    });
+    const roundedBal = Math.round(bal);
+    if (hasSnapshot || sortedAll.length > 0 || roundedBal !== 0) hasAny = true;
+
+    const row = {
+      key,
+      group: rec.group,
+      item: rec.item,
+      isPoint: rec.isPoint,
+      hasSnapshot,
+      anchorDate,
+      snapshotBalance: baseBalance,
+      balance: roundedBal,
+      linkedCount: activeLinkedCnt,
+      chargeFace: Math.round(rec.chargeFace),
+      chargePaid: Math.round(rec.chargePaid),
+      discountGain: Math.round(rec.discountGain),
+      redeemFace: Math.round(rec.redeemFace),
+      redeemReceived: Math.round(rec.redeemReceived),
+      redeemGain: Math.round(rec.redeemGain),
+      netGain: rec.isPoint ? Math.round(rec.earnedPoints + rec.discountGain + rec.redeemGain) : Math.round(rec.discountGain + rec.redeemGain),
+      earnedPoints: Math.round(rec.earnedPoints),
+      usedAmt: Math.round(rec.usedAmt),
+      recentFlows: sortedAll.slice().reverse().slice(0, 12)
+    };
+    rowsMap.set(key, row);
+
+    if (!statsByGroup.has(rec.group)) {
+      statsByGroup.set(rec.group, {
+        group: rec.group,
+        isPoint: rec.isPoint,
+        balance: 0,
+        chargeFace: 0,
+        chargePaid: 0,
+        discountGain: 0,
+        redeemFace: 0,
+        redeemReceived: 0,
+        redeemGain: 0,
+        netGain: 0,
+        earnedPoints: 0,
+        usedAmt: 0,
+        itemCount: 0
+      });
+    }
+    const gStat = statsByGroup.get(rec.group);
+    gStat.balance += Math.max(0, roundedBal);
+    gStat.chargeFace += row.chargeFace;
+    gStat.chargePaid += row.chargePaid;
+    gStat.discountGain += row.discountGain;
+    gStat.redeemFace += row.redeemFace;
+    gStat.redeemReceived += row.redeemReceived;
+    gStat.redeemGain += row.redeemGain;
+    gStat.earnedPoints += row.earnedPoints;
+    gStat.netGain += row.netGain;
+    gStat.usedAmt += row.usedAmt;
+    gStat.itemCount += 1;
+
+    totalStats.balance += Math.max(0, roundedBal);
+    if (rec.isPoint) totalStats.pointBalance += Math.max(0, roundedBal);
+    else totalStats.voucherBalance += Math.max(0, roundedBal);
+    totalStats.chargeFace += row.chargeFace;
+    totalStats.chargePaid += row.chargePaid;
+    totalStats.discountGain += row.discountGain;
+    totalStats.redeemFace += row.redeemFace;
+    totalStats.redeemReceived += row.redeemReceived;
+    totalStats.redeemGain += row.redeemGain;
+    totalStats.earnedPoints += row.earnedPoints;
+    totalStats.usedAmt += row.usedAmt;
+    if (!rec.isPoint) totalStats.netVoucherGain += (row.discountGain + row.redeemGain);
+  });
+
+  return {
+    rowsMap,
+    statsByGroup: [...statsByGroup.values()],
+    totalStats,
+    total: Math.round(totalStats.balance),
+    hasAny
+  };
+}
+
+function getLivePrepaidBalance(group, item) {
+  const g = String(group || '').trim();
+  const it = String(item || '').trim();
+  if (!g || !it) return null;
+  const res = computePrepaidAssetAccountsAsOf(getActiveCutoffDateISO(), null);
+  const row = res.rowsMap.get(`${g}|${it}`);
+  return row ? { balance: row.balance, anchorDate: row.anchorDate, isPoint: row.isPoint, hasSnapshot: row.hasSnapshot } : null;
+}
+
 function recomputeNonSecAssetDetails() {
   const depGrp = (state.assetDetails || []).find(g => g.type === 'deposit' || g.catId === 'ast_dep');
   const cashGrp = (state.assetDetails || []).find(g => g.type === 'cash' || g.catId === 'ast_cash');
@@ -1925,6 +2498,8 @@ function recomputeNonSecAssetDetails() {
     if (tx.date && tx.date > cutoffIso) return;
     const gType = classifyGroup(tx.category);
     if (!gType) return;
+    if (gType === 'etc' && isPrepaidAssetTx(tx)) return;
+    if (gType === 'etc' && isPrepaidAssetTx(tx)) return;
 
     const act = tx.action || 'acquire';
     const dir = act === 'dispose' ? -1 : 1;
@@ -2057,8 +2632,12 @@ function recomputeNonSecAssetDetails() {
     cashGrp.disposedItems = [...linkedCash.rowsMap.values()].filter(it => it.isDisposed);
   }
   if (etcGrp) {
+    const prepaid = computePrepaidAssetAccountsAsOf(cutoffIso, null);
     etcGrp.items = [...etcMap.values()].filter(it => !it.isDisposed && it.curPrice > 0);
     etcGrp.disposedItems = [...etcMap.values()].filter(it => it.isDisposed);
+    etcGrp.prepaidItems = [...prepaid.rowsMap.values()];
+    etcGrp.prepaidStats = prepaid.statsByGroup;
+    etcGrp.prepaidTotalStats = prepaid.totalStats;
   }
 
   // Sync active deposit/cash/etc totals to Dashboard for current YM
@@ -2066,7 +2645,8 @@ function recomputeNonSecAssetDetails() {
   const syncCat = (catId, grp) => {
     if (!grp) return;
     const cat = (state.categories.asset || []).find(c => c.id === catId);
-    if (cat && (grp.items.length || (grp.disposedItems && grp.disposedItems.length))) {
+    const hasPrepaid = grp.type === 'etc' && ((grp.prepaidItems && grp.prepaidItems.length > 0) || (grp.prepaidTotalStats && grp.prepaidTotalStats.balance > 0));
+    if (cat && (grp.items.length || (grp.disposedItems && grp.disposedItems.length) || hasPrepaid)) {
       cat.history = cat.history || {};
       cat.history[curKey] = calcAssetGroupTotal(grp);
     }
@@ -2853,6 +3433,7 @@ function recomputeCashIncomeAndExpenseFromLedger() {
   if (expTxs.length > 0) {
     const expByCatYM = {};
     expTxs.forEach(tx => {
+      if (tx.isVoucherCharge) return;
       const catName = String(tx.cat1 || '').trim();
       const ym = (tx.date || '').slice(0, 7);
       if (!catName || !ym) return;
@@ -3025,7 +3606,7 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
     addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
   });
   (state.expenseTransactions || []).forEach(tx => {
-    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드') return;
+    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트') return;
     if (tx.syncAccountBalance === false) return;
     const inst = (tx.payInst || '').trim(), acct = (tx.payProd || '').trim();
     if (tx.date <= cutoffIso) addSecCashAsOf(inst, acct, -(Number(tx.netAmount) || 0));
@@ -3042,6 +3623,11 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
   });
   if (typeof collectDepositCashPayoutsAsOf === 'function') {
     collectDepositCashPayoutsAsOf(cutoffIso, null).forEach(p => {
+      addSecCashAsOf(p.bank, p.account, p.amount);
+    });
+  }
+  if (typeof collectVoucherRedeemCashInflowsAsOf === 'function') {
+    collectVoucherRedeemCashInflowsAsOf(cutoffIso, null).forEach(p => {
       addSecCashAsOf(p.bank, p.account, p.amount);
     });
   }
@@ -3154,10 +3740,11 @@ function computeNonSecAssetTotalsAsOf(cutoffIso) {
     return Math.round(s);
   };
   const linkedCashAsOf = computeLinkedCashAccountsAsOf(cutoffIso, null);
+  const prepaidAsOf = computePrepaidAssetAccountsAsOf(cutoffIso, null);
   return {
     ast_dep: { val: sumMap(depMap), has: hasDep },
     ast_cash: { val: linkedCashAsOf.total, has: linkedCashAsOf.hasAny },
-    ast_etc: { val: sumMap(etcMap), has: hasEtc }
+    ast_etc: { val: sumMap(etcMap) + prepaidAsOf.total, has: hasEtc || prepaidAsOf.hasAny }
   };
 }
 
@@ -4901,7 +5488,10 @@ function classifyExpenseForYearEndTax(tx, refAnnualSalary = 60000000) {
   let cardLabel = '공제제외';
   let cardColor = '#64748b';
 
-  if (tx.isOverseas) {
+  if (tx.isVoucherCharge) {
+    cardBucket = 'excluded';
+    cardLabel = '상품권 충전(제외)';
+  } else if (tx.isOverseas) {
     cardBucket = 'excluded';
     cardLabel = '해외결제 제외';
   } else if (tx.includeTax === false) {
@@ -4932,6 +5522,14 @@ function classifyExpenseForYearEndTax(tx, refAnnualSalary = 60000000) {
       cardBucket = 'debit';
       cardLabel = '직불/체크(30%)';
       cardColor = '#0d9488';
+    } else if (pt === '포인트') {
+      cardBucket = 'excluded';
+      cardLabel = '포인트 결제(제외)';
+      cardColor = '#64748b';
+    } else if (pt === '상품권/선불') {
+      cardBucket = 'cash';
+      cardLabel = '선불·현금영수증(30%)';
+      cardColor = '#16a34a';
     } else {
       cardBucket = 'cash';
       cardLabel = '현금영수증(30%)';

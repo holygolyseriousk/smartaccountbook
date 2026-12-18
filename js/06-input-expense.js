@@ -180,7 +180,7 @@ function getPayMethodTypes() {
   (state.paymentHierarchy || []).forEach(inst => {
     (inst.methods || []).forEach(m => types.add(m.name));
   });
-  const priority = ['신용카드', '체크카드', '계좌이체', '현금'];
+  const priority = ['신용카드', '체크카드', '계좌이체', '상품권/선불', '포인트', '현금'];
   const list = [...types].sort((a, b) => {
     const ia = priority.indexOf(a);
     const ib = priority.indexOf(b);
@@ -559,6 +559,60 @@ function setExpSyncBalUI(isOn, skipPreview = false) {
   if (!skipPreview) updateExpBenefitAndPreview();
 }
 
+let expVoucherCharge = false;
+
+function refreshExpVoucherTargetDropdowns(preserveGroup = null, preserveItem = null) {
+  const gSel = document.getElementById('expVoucherGroupSel');
+  const iSel = document.getElementById('expVoucherItemSel');
+  if (!gSel || !iSel || typeof getPrepaidCatalog !== 'function') return;
+  const cat = getPrepaidCatalog();
+  const groups = [...new Set(cat.map(c => c.group))];
+  const targetG = (preserveGroup && groups.includes(preserveGroup))
+    ? preserveGroup
+    : (groups.includes(gSel.value) ? gSel.value : (groups[0] || ''));
+  gSel.innerHTML = groups.map(g => `<option value="${g}">${g}</option>`).join('');
+  if (targetG) gSel.value = targetG;
+  syncExpVoucherItemDropdown(preserveItem);
+}
+
+function syncExpVoucherItemDropdown(preserveItem = null) {
+  const gSel = document.getElementById('expVoucherGroupSel');
+  const iSel = document.getElementById('expVoucherItemSel');
+  if (!gSel || !iSel || typeof getPrepaidCatalog !== 'function') return;
+  const g = gSel.value;
+  const items = getPrepaidCatalog().filter(c => c.group === g).map(c => c.item);
+  const targetI = (preserveItem && items.includes(preserveItem))
+    ? preserveItem
+    : (items.includes(iSel.value) ? iSel.value : (items[0] || ''));
+  iSel.innerHTML = items.map(it => `<option value="${it}">${it}</option>`).join('');
+  if (targetI) iSel.value = targetI;
+  updateExpBenefitAndPreview();
+}
+
+function setExpVoucherChargeUI(isOn, autoSyncTax = true, skipPreview = false) {
+  const ptEl = document.getElementById('expPayType');
+  const pt = ptEl ? ptEl.value : '';
+  const canCharge = pt !== '상품권/선불' && pt !== '포인트';
+  expVoucherCharge = canCharge ? !!isOn : false;
+
+  const btn = document.getElementById('expVoucherChargeBtn');
+  if (btn) {
+    btn.style.display = canCharge ? '' : 'none';
+    setColorToggleBtn(btn, expVoucherCharge, '충전', '충전');
+  }
+  const box = document.getElementById('expVoucherChargeBox');
+  if (box) {
+    box.style.display = expVoucherCharge ? '' : 'none';
+    if (expVoucherCharge) refreshExpVoucherTargetDropdowns();
+  }
+  if (expVoucherCharge && autoSyncTax) {
+    expIncludeTax = false;
+    const tBtn = document.getElementById('expTaxBtn');
+    if (tBtn) setColorToggleBtn(tBtn, false, '연말', '연말');
+  }
+  if (!skipPreview) updateExpBenefitAndPreview();
+}
+
 function recalcKrwFromForeign() {
   if (!expOverseas) return;
   const fInp = document.getElementById('expForeignAmtInput');
@@ -650,6 +704,7 @@ function updateExpInstallmentLock() {
   const enableFree = canInstallment && instVal > 1;
   setExpInterestFreeUI(expInterestFree, enableFree);
   setExpSyncBalUI(expSyncAccountBalance, true);
+  setExpVoucherChargeUI(expVoucherCharge, false, true);
 }
 
 function setExpBenefitMode(isAuto) {
@@ -762,6 +817,15 @@ function updateExpBenefitAndPreview() {
   if (!isCardPay) {
     if (!expSyncAccountBalance) {
       nonCardBalTxt = '즉시결제 · 잔고미연동';
+    } else if ((pt === '상품권/선불' || pt === '포인트') && typeof getLivePrepaidBalance === 'function') {
+      const livePP = getLivePrepaidBalance(inst, prod);
+      const u = pt === '포인트' ? 'P' : '원';
+      if (livePP) {
+        const nextBal = livePP.balance - netAmt;
+        nonCardBalTxt = `${pt} 잔고 ${fmtNum(livePP.balance)}${u} → <strong style="color:${nextBal < 0 ? 'var(--col-expense)' : (pt === '포인트' ? 'var(--col-purple)' : 'var(--col-teal)')};">${fmtNum(nextBal)}${u}</strong>`;
+      } else {
+        nonCardBalTxt = `${pt} 잔고 연동 (기준점 미설정)`;
+      }
     } else if (typeof getLiveCashBalanceForAccount === 'function') {
       const liveBal = getLiveCashBalanceForAccount(inst, prod);
       if (liveBal) {
@@ -819,7 +883,7 @@ function updateExpBenefitAndPreview() {
       payProd: document.getElementById('expPayProd').value,
       includeTax: expIncludeTax,
       isTradMarket: expTradMarket,
-    syncAccountBalance: (document.getElementById('expPayType').value !== '신용카드' && document.getElementById('expPayType').value !== '체크카드') ? expSyncAccountBalance : false,
+      isVoucherCharge: expVoucherCharge,
       isOverseas: expOverseas,
       memo: (document.getElementById('expMemoInput') && document.getElementById('expMemoInput').value) || ''
     }, refSal);
@@ -830,8 +894,24 @@ function updateExpBenefitAndPreview() {
   const fxNote = expOverseas
     ? (fAmtPrev > 0 && fxRatePrev > 0 ? ` <span class="overseas-pill">해외 ${fAmtPrev.toLocaleString('ko-KR', { maximumFractionDigits: 2 })} × ${fxRatePrev.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}</span>` : ` <span class="overseas-pill">해외</span>`)
     : '';
+  let voucherChargePreviewHtml = '';
+  if (expVoucherCharge) {
+    const vg = (document.getElementById('expVoucherGroupSel') && document.getElementById('expVoucherGroupSel').value) || '';
+    const vi = (document.getElementById('expVoucherItemSel') && document.getElementById('expVoucherItemSel').value) || '';
+    const rawFace = parseNum(document.getElementById('expVoucherFaceInput') && document.getElementById('expVoucherFaceInput').value);
+    const faceAmt = rawFace > 0 ? rawFace : netAmt;
+    const gainAmt = faceAmt - netAmt;
+    const gPill = document.getElementById('expVoucherGainPill');
+    if (gPill) {
+      gPill.textContent = gainAmt !== 0 ? `할인차익 ${gainAmt > 0 ? '+' : '-'}${fmtNum(Math.abs(gainAmt))}원` : '할인차익 0원';
+      gPill.style.color = gainAmt > 0 ? 'var(--col-income)' : (gainAmt < 0 ? 'var(--col-expense)' : 'var(--col-teal)');
+    }
+    const livePP = (vg && vi && typeof getLivePrepaidBalance === 'function') ? getLivePrepaidBalance(vg, vi) : null;
+    const balTxt = livePP ? ` (${fmtNum(livePP.balance)} → ${fmtNum(livePP.balance + faceAmt)}원)` : '';
+    voucherChargePreviewHtml = ` · <strong style="color:var(--col-purple);">[지출 0원] ${vg} › ${vi} +${fmtNum(faceAmt)}원${balTxt}</strong>`;
+  }
   document.getElementById('expPreviewBox').innerHTML = `
-    <span>실결제금액: <strong style="color:var(--col-expense);">${fmtNum(netAmt)}원</strong>${fxNote}${discAmt > 0 ? ` (할인 -${fmtNum(discAmt)}원)` : ''}${monthlyPart}</span>
+    <span>실결제금액: <strong style="color:var(--col-expense);">${fmtNum(netAmt)}원</strong>${fxNote}${discAmt > 0 ? ` (할인 -${fmtNum(discAmt)}원)` : ''}${monthlyPart}${voucherChargePreviewHtml}</span>
     <span>${bTypeLabel} 혜택: <strong style="color:${mutedBen ? 'var(--text-muted)' : (bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)')};">+${fmtNum(benAmt)}원</strong> ${previewNotes.join(' ')} · ${perfTxt}${taxBadgeHtml}</span>
   `;
 }
@@ -1111,6 +1191,8 @@ function resetExpEditMode() {
   expTradMarket = false;
   if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), false, '전통', '전통');
   setExpSyncBalUI(true, true);
+  if (document.getElementById('expVoucherFaceInput')) document.getElementById('expVoucherFaceInput').value = '';
+  setExpVoucherChargeUI(false, false, true);
   if (document.getElementById('expForeignAmtInput')) document.getElementById('expForeignAmtInput').value = '';
   setExpOverseasUI(false, false);
   document.getElementById('expMemoInput').value = '';
@@ -1170,6 +1252,13 @@ function startEditExpTx(txId) {
   expTradMarket = !!tx.isTradMarket;
   if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), expTradMarket, '전통', '전통');
   setExpSyncBalUI(tx.syncAccountBalance !== false, true);
+  setExpVoucherChargeUI(!!tx.isVoucherCharge, false, true);
+  if (tx.isVoucherCharge) {
+    refreshExpVoucherTargetDropdowns(tx.voucherGroup || '', tx.voucherItem || '');
+    setCommaVal('expVoucherFaceInput', tx.voucherFaceValue > 0 ? tx.voucherFaceValue : '', false);
+  } else if (document.getElementById('expVoucherFaceInput')) {
+    document.getElementById('expVoucherFaceInput').value = '';
+  }
   document.getElementById('expMemoInput').value = tx.memo || '';
 
   updateExpBenefitAndPreview();
@@ -1263,13 +1352,15 @@ function renderExpRecentLogs() {
 
   list.sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
 
+  let chargeCnt = 0;
   const filteredSum = list.reduce((s, t) => {
+    if (t.isVoucherCharge) { chargeCnt++; return s; }
     const net = Number(t.netAmount) || 0;
     const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(t) : { isCancelled: false, cancelAmount: 0 };
     return s + (cInfo.isCancelled ? Math.max(0, net - cInfo.cancelAmount) : net);
   }, 0);
   const summaryEl = document.getElementById('expFilterSummary');
-  if (summaryEl) summaryEl.textContent = `${list.length}건 · 합계 ${fmtNum(filteredSum)}원`;
+  if (summaryEl) summaryEl.textContent = `${list.length}건 · 지출합계 ${fmtNum(filteredSum)}원${chargeCnt > 0 ? ` (충전 ${chargeCnt}건 제외)` : ''}`;
 
   if (!list.length) {
     el.innerHTML = '<div style="color:var(--text-muted); font-size:12.5px; padding:12px 4px; text-align:center;">조건에 맞는 지출 내역이 없습니다.</div>';
@@ -1285,6 +1376,10 @@ function renderExpRecentLogs() {
     const discTag = tx.discountAmt > 0 ? ` · 할인 -${fmtNum(tx.discountAmt)}원` : '';
     const marketTag = tx.isTradMarket ? ' · 전통시장(40%)' : '';
     const overseasBadge = tx.isOverseas ? '<span class="overseas-pill">해외</span>' : '';
+    const vChargeBadge = tx.isVoucherCharge ? `<span class="voucher-charge-pill">충전→${tx.voucherItem || tx.voucherGroup}</span>` : '';
+    const vChargeSub = tx.isVoucherCharge
+      ? ` · 액면 ${fmtNum(tx.voucherFaceValue || tx.netAmount)}원${(tx.voucherFaceValue || tx.netAmount) > tx.netAmount ? ` (차익 +${fmtNum((tx.voucherFaceValue || 0) - tx.netAmount)}원)` : ''}`
+      : '';
     const fxLogTag = (tx.isOverseas && Number(tx.foreignAmt) > 0 && Number(tx.fxRate) > 0)
       ? ` · 외화 ${Number(tx.foreignAmt).toLocaleString('ko-KR', { maximumFractionDigits: 2 })} (환율 ${Number(tx.fxRate).toLocaleString('ko-KR', { maximumFractionDigits: 2 })})`
       : '';
@@ -1305,9 +1400,9 @@ function renderExpRecentLogs() {
             <span class="tx-badge" data-quick-exp-cat="${tx.cat1}" style="background:${getExpenseCatBadgeColor(tx.cat1)}; cursor:pointer;" title="클릭하여 '${tx.cat1}' 카테고리만 필터">${tx.cat1}</span>
             <span class="${tx.date === todayIso ? 'log-date-today' : ''}" style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>
             <strong>${tx.cat2} › ${tx.cat3}</strong>
-            <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>${overseasBadge}${cancelBadge}
+            <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>${overseasBadge}${vChargeBadge}${cancelBadge}
           </div>
-          <div class="log-sub-line">${tx.payInst} · ${tx.payProd}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${tx.memo ? ` | ${tx.memo}` : ''}</div>
+          <div class="log-sub-line">${tx.payInst} · ${tx.payProd}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}${tx.memo ? ` | ${tx.memo}` : ''}</div>
         </div>
         <div class="log-right">
           ${amtHtml}
@@ -1369,6 +1464,13 @@ function renderExpRecentLogs() {
       expTradMarket = !!tx.isTradMarket;
       if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), expTradMarket, '전통', '전통');
       setExpSyncBalUI(tx.syncAccountBalance !== false, true);
+      setExpVoucherChargeUI(!!tx.isVoucherCharge, false, true);
+      if (tx.isVoucherCharge) {
+        refreshExpVoucherTargetDropdowns(tx.voucherGroup || '', tx.voucherItem || '');
+        setCommaVal('expVoucherFaceInput', tx.voucherFaceValue > 0 ? tx.voucherFaceValue : '', false);
+      } else if (document.getElementById('expVoucherFaceInput')) {
+        document.getElementById('expVoucherFaceInput').value = '';
+      }
       document.getElementById('expMemoInput').value = tx.memo || '';
       updateExpBenefitAndPreview();
       renderExpRecentLogs();
@@ -1419,7 +1521,17 @@ function renderExpRecentLogs() {
 document.getElementById('expCat1').addEventListener('change', () => syncExpCat2());
 document.getElementById('expCat2').addEventListener('change', () => syncExpCat3());
 document.getElementById('expCat3').addEventListener('change', () => syncExpPerfAutoFromCard(true));
-document.getElementById('expPayType').addEventListener('change', () => syncExpPayInst());
+document.getElementById('expPayType').addEventListener('change', () => {
+  const newPt = document.getElementById('expPayType').value;
+  if (newPt === '포인트') {
+    expIncludeTax = false;
+    setColorToggleBtn(document.getElementById('expTaxBtn'), false, '연말', '연말');
+  } else if (newPt === '상품권/선불' && !expOverseas) {
+    expIncludeTax = true;
+    setColorToggleBtn(document.getElementById('expTaxBtn'), true, '연말', '연말');
+  }
+  syncExpPayInst();
+});
 document.getElementById('expPayInst').addEventListener('change', () => syncExpPayProd());
 document.getElementById('expPayProd').addEventListener('change', () => { updateExpInstallmentLock(); syncExpPerfAutoFromCard(true); });
 document.getElementById('expAmountInput').addEventListener('input', () => { updateExpInstallmentLock(); updateExpBenefitAndPreview(); });
@@ -1463,6 +1575,14 @@ const expOverseasBtnEl = document.getElementById('expOverseasBtn');
 if (expOverseasBtnEl) expOverseasBtnEl.addEventListener('click', () => setExpOverseasUI(!expOverseas, true));
 const expSyncBalBtnEl = document.getElementById('expSyncBalBtn');
 if (expSyncBalBtnEl) expSyncBalBtnEl.addEventListener('click', () => setExpSyncBalUI(!expSyncAccountBalance));
+const expVoucherChargeBtnEl = document.getElementById('expVoucherChargeBtn');
+if (expVoucherChargeBtnEl) expVoucherChargeBtnEl.addEventListener('click', () => setExpVoucherChargeUI(!expVoucherCharge, true));
+const expVoucherGroupEl = document.getElementById('expVoucherGroupSel');
+if (expVoucherGroupEl) expVoucherGroupEl.addEventListener('change', () => syncExpVoucherItemDropdown());
+const expVoucherItemEl = document.getElementById('expVoucherItemSel');
+if (expVoucherItemEl) expVoucherItemEl.addEventListener('change', updateExpBenefitAndPreview);
+const expVoucherFaceEl = document.getElementById('expVoucherFaceInput');
+if (expVoucherFaceEl) expVoucherFaceEl.addEventListener('input', updateExpBenefitAndPreview);
 const expForeignAmtInpEl = document.getElementById('expForeignAmtInput');
 if (expForeignAmtInpEl) expForeignAmtInpEl.addEventListener('input', recalcKrwFromForeign);
 const expFxRateInpEl = document.getElementById('expFxRateInput');
@@ -1502,6 +1622,11 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
   e.preventDefault();
   const amt = parseNum(document.getElementById('expAmountInput').value);
   if (!(amt > 0)) { showToast('금액을 입력하세요.'); return; }
+  if (expVoucherCharge) {
+    const vg = (document.getElementById('expVoucherGroupSel') && document.getElementById('expVoucherGroupSel').value) || '';
+    const vi = (document.getElementById('expVoucherItemSel') && document.getElementById('expVoucherItemSel').value) || '';
+    if (!vg || !vi) { showToast('충전할 상품권/선불 대상을 선택하세요.'); return; }
+  }
 
   const discAmt = expDiscountActive ? (parseNum(document.getElementById('expDiscountInput').value) || 0) : 0;
   const netAmount = Math.max(0, amt - discAmt);
@@ -1527,6 +1652,11 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
     includePerf: expIncludePerf,
     includeTax: expIncludeTax,
     isTradMarket: expTradMarket,
+    syncAccountBalance: (document.getElementById('expPayType').value !== '신용카드' && document.getElementById('expPayType').value !== '체크카드') ? expSyncAccountBalance : false,
+    isVoucherCharge: expVoucherCharge,
+    voucherGroup: expVoucherCharge ? ((document.getElementById('expVoucherGroupSel') && document.getElementById('expVoucherGroupSel').value) || '') : '',
+    voucherItem: expVoucherCharge ? ((document.getElementById('expVoucherItemSel') && document.getElementById('expVoucherItemSel').value) || '') : '',
+    voucherFaceValue: expVoucherCharge ? (() => { const f = parseNum(document.getElementById('expVoucherFaceInput') && document.getElementById('expVoucherFaceInput').value); return f > 0 ? f : netAmount; })() : 0,
     isOverseas: expOverseas,
     foreignAmt: expOverseas ? (parseNum(document.getElementById('expForeignAmtInput') && document.getElementById('expForeignAmtInput').value) || 0) : 0,
     fxRate: expOverseas ? (parseNum(document.getElementById('expFxRateInput') && document.getElementById('expFxRateInput').value) || 0) : 0,

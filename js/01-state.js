@@ -113,6 +113,10 @@ function getDefaultAssetDetails() {
   ];
 }
 
+function isInvestmentEtcSubName(name) {
+  return /금현물|디지털자산|가상자산|코인|원자재|미술품|수집품/i.test(String(name || '').trim());
+}
+
 function calcAssetGroupTotal(group) {
   if (!group || !group.items) return 0;
   if (group.type === 'realestate') return group.items.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
@@ -120,7 +124,10 @@ function calcAssetGroupTotal(group) {
   const stockSum = Math.round(group.items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
   const cashSum = Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0);
   const npsSum = group.type === 'pension' ? (Number(group.nationalPensionTotal) || 0) : 0;
-  return stockSum + cashSum + npsSum;
+  const prepaidSum = group.type === 'etc'
+    ? (group.prepaidItems || []).reduce((s, it) => s + Math.max(0, Number(it.balance) || 0), 0)
+    : 0;
+  return stockSum + cashSum + npsSum + prepaidSum;
 }
 
 function getDefaultTaxCategoryRules() {
@@ -682,6 +689,39 @@ function ensureCashAndTransferPaymentMethods(targetState = state) {
 
   if (syncedTransferCount === 0) {
     addNonCardEntry('계좌이체', '계좌이체', '입출금통장', 'pay_transfer_default');
+  }
+
+  // 3-B) Auto-sync '상품권/선불' & '포인트' from 대체/기타자산 (ast_etc) subcategories/items + card issuers (v36.74)
+  const etcCat = ((targetState.categories && targetState.categories.asset) || []).find(c => c.id === 'ast_etc' || c.name === '대체/기타자산');
+  const etcSubs = (etcCat && Array.isArray(etcCat.subcategories)) ? etcCat.subcategories : [];
+  let pointSubName = '포인트';
+  let hasPointSub = false;
+  etcSubs.forEach(sub => {
+    const sName = String(sub && sub.name || '').trim();
+    if (!sName || isInvestmentEtcSubName(sName)) return;
+    const isPointSub = /포인트/.test(sName);
+    if (isPointSub) {
+      hasPointSub = true;
+      pointSubName = sName;
+    }
+    const methodLabel = isPointSub ? '포인트' : '상품권/선불';
+    const subItems = Array.isArray(sub.items) ? sub.items : [];
+    if (subItems.length) {
+      subItems.forEach(it => {
+        const iName = String(it && it.name || it || '').trim();
+        if (iName) addNonCardEntry(sName, methodLabel, iName, `pay_pp_${sName}`);
+      });
+    } else if (!isPointSub) {
+      addNonCardEntry(sName, methodLabel, sName, `pay_pp_${sName}`);
+    }
+  });
+  // Always auto-add each card issuer under 포인트 (so card-point earning & redemption work out of the box)
+  if (hasPointSub || cardPayInsts.length > 0) {
+    cardPayInsts.forEach(ci => {
+      if (ci && ci.name) {
+        addNonCardEntry(pointSubName, '포인트', ci.name, 'pay_pp_point');
+      }
+    });
   }
 
   // 4) Preserve any custom non-card payment instruments from prevPayInsts or historical expenseTransactions

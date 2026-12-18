@@ -125,6 +125,25 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
     }
   }
   else if (cashSum > 0) tags.unshift(`예수금 ${fmtCompact(cashSum)}`);
+  if (group.type === 'etc') {
+    const ppTs = group.prepaidTotalStats || {};
+    const ppItems = (group.prepaidItems || []).filter(p => p.balance > 0);
+    const vBal = Number(ppTs.voucherBalance) || 0;
+    const pBal = Number(ppTs.pointBalance) || 0;
+    const nGain = Number(ppTs.netVoucherGain) || 0;
+    if (vBal > 0) tags.unshift(`상품권 ${fmtCompact(vBal)}`);
+    if (pBal > 0) tags.unshift(`포인트 ${fmtCompact(pBal)}`);
+    const profitOut = items.length > 0
+      ? formatPnlBadgeHtml(gain, rate, true)
+      : (nGain !== 0 ? `<span class="${pnlToneClass(nGain)}">차익 ${profitSign(nGain)}${fmtCompact(Math.abs(nGain))}원</span>` : ((Number(ppTs.earnedPoints) || 0) > 0 ? `<span style="color:var(--col-purple);">적립 +${fmtCompact(ppTs.earnedPoints)}P</span>` : '<span style="color:var(--text-muted);">잔액 관리</span>'));
+    return {
+      countText: `${items.length ? `${items.length}종목 · ` : ''}${ppItems.length ? `선불 ${ppItems.length}건` : `${(group.prepaidItems || []).length}개`}`,
+      profitHtml: profitOut,
+      tags: tags.slice(0, 3),
+      taxChip: nGain > 0 ? `누적차익 +${fmtCompact(nGain)}` : '',
+      subNote: ''
+    };
+  }
   return { countText: `${items.length}종목`, profitHtml: formatPnlBadgeHtml(gain, rate, true), tags: tags.slice(0, 3), taxChip, subNote: '' };
 }
 
@@ -331,7 +350,7 @@ function renderAssetDetailModal() {
   document.getElementById('assetModalTitle').textContent = cat.name;
 
   const body = document.getElementById('assetModalBody');
-  const hasAlwaysVisibleUI = group && (group.type === 'pension' || group.type === 'cash');
+  const hasAlwaysVisibleUI = group && (group.type === 'pension' || group.type === 'cash' || group.type === 'etc');
   const hasDisposed = group && Array.isArray(group.disposedItems) && group.disposedItems.length > 0;
   if (!group || (!hasAlwaysVisibleUI && !hasDisposed && (!group.items || !group.items.length) && (!group.accountMeta || !Object.keys(group.accountMeta).length))) {
     body.innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-muted);">등록된 상세 내역이 없습니다.</div>`;
@@ -640,23 +659,318 @@ function renderAssetDetailModal() {
   }
 
   if (group.type === 'etc') {
+    if (typeof window._etcHideZeroPrepaid !== 'boolean') {
+      const ppCheck = (group.prepaidItems || []);
+      window._etcHideZeroPrepaid = ppCheck.some(p => p.balance !== 0 || p.linkedCount > 0);
+    }
+    const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO();
+    const ppData = typeof computePrepaidAssetAccountsAsOf === 'function'
+      ? computePrepaidAssetAccountsAsOf(cutoffIso, null)
+      : { rowsMap: new Map(), statsByGroup: [], totalStats: { balance: 0, voucherBalance: 0, pointBalance: 0, discountGain: 0, redeemGain: 0, netVoucherGain: 0, earnedPoints: 0 } };
+    const ppAll = [...ppData.rowsMap.values()];
+    const ppStats = ppData.statsByGroup || [];
+    const ppTotal = ppData.totalStats || {};
+    const hideZero = !!window._etcHideZeroPrepaid;
+
     const allTags = [...new Set(items.flatMap(it => it.tags || []))];
     const filtered = activeHashtagFilter === 'ALL' ? items : items.filter(it => (it.tags || []).includes(activeHashtagFilter));
-    const sumCost = filtered.reduce((s, it) => s + it.qty * it.avgPrice, 0);
-    const sumEval = filtered.reduce((s, it) => s + it.qty * it.curPrice, 0);
+    const sumCost = filtered.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0);
+    const sumEval = filtered.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0);
     const sumGain = sumEval - sumCost, sumRate = sumCost > 0 ? (sumGain / sumCost) * 100 : 0;
-    body.innerHTML = `
-      <div class="hashtag-filter-bar"><span class="hashtag-filter-label">테마 해시태그</span><button type="button" class="htag-btn ${activeHashtagFilter === 'ALL' ? 'active' : ''}" data-htag="ALL">전체 (${items.length})</button>${allTags.map(t => `<button type="button" class="htag-btn ${activeHashtagFilter === t ? 'active' : ''}" data-htag="${t}">${t}</button>`).join('')}</div>
-      <div class="detail-summary-strip">
-        <div class="detail-stat"><div class="detail-stat-label">평가금액</div><div class="detail-stat-val">${fmtNum(sumEval)}원</div></div>
-        <div class="detail-stat"><div class="detail-stat-label">매입금액</div><div class="detail-stat-val">${fmtNum(sumCost)}원</div></div>
-        <div class="detail-stat"><div class="detail-stat-label">평가수익</div><div class="detail-stat-val ${profitClass(sumGain)}">${profitSign(sumGain)}${fmtNum(Math.abs(sumGain))}원</div></div>
-        <div class="detail-stat"><div class="detail-stat-label">수익률</div><div class="detail-stat-val ${profitClass(sumRate)}">${profitSign(sumRate)}${Math.abs(sumRate).toFixed(2)}%</div></div>
+    const grandTotal = Math.round(sumEval) + Math.round(Number(ppTotal.balance) || 0);
+
+    // Subcategory cumulative discount cards
+    const discCardsHtml = ppStats.map(gs => {
+      if (gs.isPoint) {
+        return `<div class="etc-discount-card point-card">
+          <div class="etc-discount-card-title"><span>${gs.group}</span><span class="cat-mgr-count" style="color:var(--col-purple);">포인트</span></div>
+          <div class="etc-discount-card-main" style="color:var(--col-purple);">잔액 ${fmtNum(gs.balance)}P</div>
+          <div class="etc-discount-card-sub">누적적립 +${fmtNum(gs.earnedPoints)}P · 사용 ${fmtCompact(gs.usedAmt)}</div>
+        </div>`;
+      }
+      const nCol = gs.netGain > 0 ? 'var(--col-income)' : (gs.netGain < 0 ? 'var(--col-expense)' : 'var(--text-muted)');
+      return `<div class="etc-discount-card">
+        <div class="etc-discount-card-title"><span>${gs.group}</span><span class="cat-mgr-count">잔액 ${fmtCompact(gs.balance)}</span></div>
+        <div class="etc-discount-card-main" style="color:${nCol};">순차익 ${gs.netGain >= 0 ? '+' : '-'}${fmtNum(Math.abs(gs.netGain))}원</div>
+        <div class="etc-discount-card-sub">할인 +${fmtCompact(gs.discountGain)} · 환매 ${gs.redeemGain >= 0 ? '+' : '-'}${fmtCompact(Math.abs(gs.redeemGain))}</div>
+      </div>`;
+    }).join('');
+
+    // Group prepaid items by subcategory
+    const byGroup = new Map();
+    ppAll.forEach(p => {
+      if (hideZero && p.balance === 0 && p.linkedCount === 0 && !p.hasSnapshot) return;
+      if (!byGroup.has(p.group)) byGroup.set(p.group, []);
+      byGroup.get(p.group).push(p);
+    });
+
+    let ppHtml = '';
+    byGroup.forEach((rows, gName) => {
+      const gIsPt = rows[0] && rows[0].isPoint;
+      const gBal = rows.reduce((s, r) => s + Math.max(0, r.balance), 0);
+      const rowsHtml = rows.map(r => {
+        const unit = r.isPoint ? 'P' : '원';
+        const flows = Array.isArray(r.recentFlows) ? r.recentFlows : [];
+        const flowsHtml = flows.length
+          ? `<div class="cash-flows-box" data-pp-flows="${r.key.replace(/"/g, '&quot;')}" style="display:none;">
+              <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">최근 연동 내역 (최대 12건)</div>
+              ${flows.map(fl => `<div class="cash-flow-row">
+                <span><strong style="color:var(--text-muted); margin-right:6px;">${fl.date}</strong>${fl.label}</span>
+                <strong style="color:${fl.delta >= 0 ? 'var(--col-income)' : 'var(--col-expense)'}; white-space:nowrap;">${fl.delta >= 0 ? '+' : '-'}${fmtNum(Math.abs(fl.delta))}${unit}</strong>
+              </div>`).join('')}
+            </div>`
+          : '';
+        const metaSub = [
+          r.anchorDate ? `기준 ${r.anchorDate.slice(2).replace(/-/g, '.')}` : '미설정',
+          r.linkedCount > 0 ? `연동 ${r.linkedCount}건` : '',
+          !r.isPoint && r.discountGain !== 0 ? `할인 ${r.discountGain >= 0 ? '+' : '-'}${fmtCompact(Math.abs(r.discountGain))}` : '',
+          !r.isPoint && r.redeemGain !== 0 ? `환매 ${r.redeemGain >= 0 ? '+' : '-'}${fmtCompact(Math.abs(r.redeemGain))}` : '',
+          r.isPoint && r.earnedPoints > 0 ? `적립 +${fmtCompact(r.earnedPoints)}P` : ''
+        ].filter(Boolean).join(' · ');
+
+        return `
+          <div class="group-acct-block" style="margin-bottom:4px;">
+            <div class="group-acct-head" style="flex-wrap:wrap; gap:6px;">
+              <span>
+                <strong>${r.item}</strong>
+                <span style="font-size:10.5px; color:var(--text-muted); margin-left:6px; font-weight:600;">${metaSub}</span>
+                ${flows.length ? `<button type="button" class="btn-mini" data-toggle-pp-flows="${r.key.replace(/"/g, '&quot;')}" style="margin-left:5px; padding:1px 6px; font-size:10px;">내역 ${flows.length}건 ▾</button>` : ''}
+              </span>
+              <span style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                <strong style="color:${r.balance < 0 ? 'var(--col-expense)' : (r.isPoint ? 'var(--col-purple)' : 'var(--col-teal)')}; font-variant-numeric:tabular-nums;">${fmtNum(r.balance)}${unit}</strong>
+                ${!r.isPoint ? `<button type="button" class="btn-mini" style="color:var(--col-teal); border-color:var(--col-teal); padding:2px 7px; font-size:10.5px;" data-open-pp-redeem="${r.key.replace(/"/g, '&quot;')}">환매/매도</button>` : ''}
+                <button type="button" class="btn-mini accent" style="padding:2px 7px; font-size:10.5px;" data-open-pp-snap="${r.key.replace(/"/g, '&quot;')}">잔고 갱신</button>
+              </span>
+            </div>
+            ${flowsHtml}
+          </div>
+        `;
+      }).join('');
+      ppHtml += `<div class="group-inst-card" style="margin-bottom:8px;">
+        <div class="group-inst-head" style="${gIsPt ? 'border-left:3px solid var(--col-purple);' : ''}">
+          <span>■ ${gName}</span>
+          <span style="color:${gIsPt ? 'var(--col-purple)' : 'inherit'};">소계 ${fmtNum(gBal)}${gIsPt ? 'P' : '원'}</span>
+        </div>
+        ${rowsHtml}
+      </div>`;
+    });
+
+    const invHtml = items.length ? `
+      <div class="etc-section-head">
+        <span>■ 투자성 기타자산 (금현물 · 디지털자산 등)</span>
+        <span style="font-size:11px; color:var(--text-muted);">평가 ${fmtNum(sumEval)}원 (<span class="${profitClass(sumGain)}">${profitSign(sumGain)}${fmtNum(Math.abs(sumGain))}원 · ${profitSign(sumRate)}${Math.abs(sumRate).toFixed(2)}%</span>)</span>
       </div>
+      <div class="hashtag-filter-bar"><span class="hashtag-filter-label">테마 해시태그</span><button type="button" class="htag-btn ${activeHashtagFilter === 'ALL' ? 'active' : ''}" data-htag="ALL">전체 (${items.length})</button>${allTags.map(t => `<button type="button" class="htag-btn ${activeHashtagFilter === t ? 'active' : ''}" data-htag="${t}">${t}</button>`).join('')}</div>
       <div class="detail-table-wrap" style="border:1px solid var(--border);"><table class="detail-table"><thead><tr><th>종목명 / 구분</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(filtered, group)}</tbody></table></div>
+    ` : '';
+
+    body.innerHTML = `
+      <div class="detail-summary-strip">
+        <div class="detail-stat"><div class="detail-stat-label">총 대체/기타자산</div><div class="detail-stat-val">${fmtNum(grandTotal)}원</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">선불 · 상품권 잔액</div><div class="detail-stat-val" style="color:var(--col-teal);">${fmtNum(ppTotal.voucherBalance || 0)}원</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">카드 포인트 잔액</div><div class="detail-stat-val" style="color:var(--col-purple);">${fmtNum(ppTotal.pointBalance || 0)}P</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">누적 순차익 (할인+환매)</div><div class="detail-stat-val ${profitClass(ppTotal.netVoucherGain || 0)}">${profitSign(ppTotal.netVoucherGain || 0)}${fmtNum(Math.abs(ppTotal.netVoucherGain || 0))}원</div></div>
+      </div>
+
+      <div class="etc-section-head">
+        <span>■ 중분류별 누적 할인 · 환매차익 · 적립 요약 <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(소득 미포함)</span></span>
+      </div>
+      <div class="etc-discount-grid">${discCardsHtml || '<div style="font-size:12px; color:var(--text-muted);">등록된 항목이 없습니다.</div>'}</div>
+
+      <div class="cash-sync-banner">
+        <span>🔄 충전은 <strong>입력 → 지출 [충전]</strong> · 사용은 <strong>결제수단 [상품권/선불 · 포인트]</strong> · 포인트 적립은 <strong>카드 [대금출금]</strong></span>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <label class="etc-zero-toggle"><input type="checkbox" id="etcHideZeroChk" ${hideZero ? 'checked' : ''} /> 0원 항목 숨기기</label>
+          <button type="button" class="btn-mini accent" id="openNewPrepaidSnapBtn">+ 잔고 기준점</button>
+        </div>
+      </div>
+      <div id="inlinePrepaidEditorSlot"></div>
+      ${ppHtml || `<div style="padding:14px 8px; text-align:center; color:var(--text-muted); font-size:12px;">표시할 상품권·포인트 항목이 없습니다. ${hideZero ? "'0원 항목 숨기기'를 해제해 시작 잔액을 입력해 보세요." : ''}</div>`}
+      ${invHtml}
     `;
-    bindHashtagButtons(body);
-    bindStockTagEditors(body, group);
+
+    const chkEl = body.querySelector('#etcHideZeroChk');
+    if (chkEl) {
+      chkEl.addEventListener('change', () => {
+        window._etcHideZeroPrepaid = chkEl.checked;
+        renderAssetDetailModal();
+      });
+    }
+
+    const openPrepaidSnapDrawer = (presetGroup = '', presetItem = '') => {
+      const slot = body.querySelector('#inlinePrepaidEditorSlot');
+      if (!slot) return;
+      const catOpts = ppAll.map(p => {
+        const sel = (p.group === presetGroup && p.item === presetItem) ? 'selected' : '';
+        return `<option value="${p.key.replace(/"/g, '&quot;')}" ${sel}>${p.group} › ${p.item} (현재 ${fmtNum(p.balance)}${p.isPoint ? 'P' : '원'})</option>`;
+      }).join('');
+      const targetObj = ppAll.find(p => p.group === presetGroup && p.item === presetItem) || ppAll[0];
+      slot.innerHTML = `
+        <div class="etc-inline-drawer">
+          <div class="card-bill-pay-drawer-head">
+            <span>🎟️ 상품권 · 포인트 잔고 기준점 설정 / 갱신</span>
+            <button type="button" class="btn-mini" id="closePpDrawerBtn">닫기 ✕</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field" style="grid-column: span 2;">
+              <label>대상 상품권 / 포인트</label>
+              <select id="ppSnapTargetSel">${catOpts}</select>
+            </div>
+            <div class="tax-extra-field">
+              <label>기준일</label>
+              <input type="date" id="ppSnapDateInp" value="${getTodayISO()}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field">
+              <label>현재 실제 잔액 (원/P)</label>
+              <input type="text" inputmode="numeric" id="ppSnapBalInp" value="${targetObj && targetObj.balance > 0 ? fmtNum(targetObj.balance) : ''}" placeholder="예: 150,000" />
+            </div>
+          </div>
+          <div class="tax-extra-actions">
+            <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">기준점 이후 입력되는 충전·사용·환매·포인트적립만 잔액에 자동 ± 반영됩니다. (누적 차익은 유지)</span>
+            <button type="button" class="btn-mini accent" id="savePpSnapBtn" style="padding:5px 12px;">기준점 저장</button>
+          </div>
+        </div>
+      `;
+      const bInp = slot.querySelector('#ppSnapBalInp');
+      if (bInp) {
+        bInp.addEventListener('input', () => { const f = formatCommaInputStr(bInp.value, false); if (bInp.value !== f) bInp.value = f; });
+        bInp.focus();
+      }
+      slot.querySelector('#closePpDrawerBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+      slot.querySelector('#savePpSnapBtn').addEventListener('click', () => {
+        const val = slot.querySelector('#ppSnapTargetSel').value || '';
+        const [gg, ii] = val.split('|');
+        const dt = slot.querySelector('#ppSnapDateInp').value || getTodayISO();
+        const bal = parseNum(slot.querySelector('#ppSnapBalInp').value);
+        if (!gg || !ii) return;
+        savePrepaidBalanceSnapshot({ group: gg, item: ii, date: dt, balance: bal });
+        renderAll();
+        renderAssetDetailModal();
+        showToast(`${gg} › ${ii} 잔고 기준점이 ${fmtNum(bal)}으로 설정되었습니다.`);
+      });
+    };
+
+    const openPrepaidRedeemDrawer = (presetGroup, presetItem) => {
+      const slot = body.querySelector('#inlinePrepaidEditorSlot');
+      if (!slot) return;
+      const targetObj = ppAll.find(p => p.group === presetGroup && p.item === presetItem) || ppAll.find(p => !p.isPoint);
+      if (!targetObj) return;
+      const bankAccts = typeof getRegisteredLiquidAccounts === 'function' ? getRegisteredLiquidAccounts(true) : [];
+      const bankOpts = `<option value="">입금 계좌 선택 안함</option>` + bankAccts.map(a => {
+        const val = `${a.bank}|${a.account}`;
+        const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
+        return `<option value="${val.replace(/"/g, '&quot;')}">${a.bank} · ${a.account}${a.isSecurities ? ' [CMA]' : ''}${live ? ` (잔고 ${fmtNum(live.balance)}원)` : ''}</option>`;
+      }).join('');
+      const voucherOpts = ppAll.filter(p => !p.isPoint).map(p => {
+        const sel = (p.key === targetObj.key) ? 'selected' : '';
+        return `<option value="${p.key.replace(/"/g, '&quot;')}" ${sel}>${p.group} › ${p.item} (잔액 ${fmtNum(p.balance)}원)</option>`;
+      }).join('');
+      slot.innerHTML = `
+        <div class="etc-inline-drawer redeem-drawer">
+          <div class="card-bill-pay-drawer-head">
+            <span>💸 상품권 환매 / 매도 (현금화)</span>
+            <button type="button" class="btn-mini" id="closePpRedeemBtn">닫기 ✕</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>환매 대상 상품권</label>
+              <select id="ppRedeemTargetSel">${voucherOpts}</select>
+            </div>
+            <div class="tax-extra-field">
+              <label>환매일</label>
+              <input type="date" id="ppRedeemDateInp" value="${getTodayISO()}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field">
+              <label>차감 액면가 (원)</label>
+              <input type="text" inputmode="numeric" id="ppRedeemFaceInp" value="${targetObj.balance > 0 ? fmtNum(targetObj.balance) : ''}" placeholder="100,000" />
+            </div>
+            <div class="tax-extra-field">
+              <label>실입금 현금 (원)</label>
+              <input type="text" inputmode="numeric" id="ppRedeemRecvInp" value="" placeholder="예: 92,000" />
+            </div>
+          </div>
+          <div class="tax-extra-editor-grid" style="margin-top:7px;">
+            <div class="tax-extra-field">
+              <label>입금 통장 / CMA 계좌 (잔고 + 연동)</label>
+              <select id="ppRedeemBankSel">${bankOpts}</select>
+            </div>
+            <div class="tax-extra-field">
+              <label>메모 (선택)</label>
+              <input type="text" id="ppRedeemMemoInp" placeholder="예: 컬쳐랜드 현금화 (수수료 8%)" style="text-align:left;" />
+            </div>
+          </div>
+          <div id="ppRedeemPreviewTxt" style="font-size:11.5px; font-weight:700; color:var(--text-sub); margin-top:7px;"></div>
+          <div class="tax-extra-actions">
+            <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">환매차액(실입금 - 액면가)은 소득에 잡히지 않고 대체/기타자산 순차익에 반영됩니다.</span>
+            <button type="button" class="btn-mini accent" id="savePpRedeemBtn" style="padding:5px 12px;">환매/매도 반영</button>
+          </div>
+        </div>
+      `;
+      const fEl = slot.querySelector('#ppRedeemFaceInp');
+      const rEl = slot.querySelector('#ppRedeemRecvInp');
+      const pTxt = slot.querySelector('#ppRedeemPreviewTxt');
+      const updPrev = () => {
+        const fv = parseNum(fEl.value);
+        const rv = parseNum(rEl.value);
+        const diff = rv - fv;
+        const pct = fv > 0 ? ((diff / fv) * 100).toFixed(2) : '0.00';
+        pTxt.innerHTML = fv > 0
+          ? `환매 차액: <strong style="color:${diff >= 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${diff >= 0 ? '+' : '-'}${fmtNum(Math.abs(diff))}원 (${diff >= 0 ? '+' : ''}${pct}%)</strong> · 선택 통장으로 <strong>+${fmtNum(rv)}원</strong> 입금`
+          : '';
+      };
+      [fEl, rEl].forEach(el => {
+        el.addEventListener('input', () => {
+          const fmt = formatCommaInputStr(el.value, false);
+          if (el.value !== fmt) el.value = fmt;
+          updPrev();
+        });
+      });
+      rEl.focus();
+      updPrev();
+      slot.querySelector('#closePpRedeemBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+      slot.querySelector('#savePpRedeemBtn').addEventListener('click', () => {
+        const tVal = slot.querySelector('#ppRedeemTargetSel').value || '';
+        const [gg, ii] = tVal.split('|');
+        const dt = slot.querySelector('#ppRedeemDateInp').value || getTodayISO();
+        const fv = parseNum(fEl.value);
+        const rv = parseNum(rEl.value);
+        const bVal = slot.querySelector('#ppRedeemBankSel').value || '';
+        const [pb, pa] = bVal ? bVal.split('|') : ['', ''];
+        const memo = (slot.querySelector('#ppRedeemMemoInp').value || '').trim();
+        if (!gg || !ii || !(fv > 0)) { showToast('상품권과 액면가를 입력하세요.'); return; }
+        saveVoucherRedeem({ group: gg, item: ii, date: dt, faceValue: fv, cashReceived: rv, payoutBank: pb, payoutAccount: pa, memo });
+        renderAll();
+        renderAssetDetailModal();
+        showToast(`${ii} ${fmtNum(fv)}원 환매 완료 (실입금 ${fmtNum(rv)}원${pb ? ` → ${pb}` : ''})`);
+      });
+    };
+
+    const newSnapBtn = body.querySelector('#openNewPrepaidSnapBtn');
+    if (newSnapBtn) newSnapBtn.addEventListener('click', () => openPrepaidSnapDrawer());
+    body.querySelectorAll('[data-open-pp-snap]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const [gg, ii] = (btn.dataset.openPpSnap || '').split('|');
+        openPrepaidSnapDrawer(gg, ii);
+      });
+    });
+    body.querySelectorAll('[data-open-pp-redeem]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const [gg, ii] = (btn.dataset.openPpRedeem || '').split('|');
+        openPrepaidRedeemDrawer(gg, ii);
+      });
+    });
+    body.querySelectorAll('[data-toggle-pp-flows]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.togglePpFlows;
+        const box = body.querySelector(`[data-pp-flows="${k.replace(/"/g, '\"')}"]`);
+        if (box) box.style.display = box.style.display === 'none' ? '' : 'none';
+      });
+    });
+
+    if (items.length) {
+      bindHashtagButtons(body);
+      bindStockTagEditors(body, group);
+    }
     return;
   }
 
