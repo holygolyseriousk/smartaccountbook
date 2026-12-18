@@ -326,6 +326,9 @@ function renderIncRecentLogs() {
       state.incomeTransactions = state.incomeTransactions.filter(t => t.id !== id);
       if (editingIncTxId === id) resetIncEditMode();
       recomputeVirtualRentIncome();
+      if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+      if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+      if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
       saveState();
       renderAll();
       showToast('수입 내역이 삭제되었습니다.');
@@ -408,6 +411,9 @@ document.getElementById('incEntryForm').addEventListener('submit', e => {
   }
 
   recomputeVirtualRentIncome();
+  if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+  if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+  if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
   saveState();
   resetIncEditMode();
   renderAll();
@@ -1185,6 +1191,9 @@ document.getElementById('payrollEntryForm').addEventListener('submit', e => {
 
   recomputeVirtualRentIncome();
   recomputeNationalPension();
+  if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+  if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+  if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
   saveState();
   resetPayrollEditMode();
   renderAll();
@@ -1262,6 +1271,9 @@ function renderPayrollRecentLogs() {
       if (editingPayrollId === id) resetPayrollEditMode();
       recomputeVirtualRentIncome();
       recomputeNationalPension();
+      if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+      if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+      if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
       saveState();
       renderAll();
       showToast('급여명세서와 연동 수입내역이 삭제되었습니다.');

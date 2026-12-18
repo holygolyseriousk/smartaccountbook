@@ -246,6 +246,10 @@ function renderCategorySettingsModal() {
       }
 
       if (catModalEditingId === id) resetCatModalEditState();
+      if (catModalSec === 'asset') {
+        if (typeof ensureCashAndTransferPaymentMethods === 'function') ensureCashAndTransferPaymentMethods(state);
+        if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+      }
       saveState();
       renderAll();
       renderCategorySettingsModal();
@@ -291,6 +295,28 @@ function propagateCategoryRename(sec, level, oldName, newName, l1Name, l2Name) {
     });
   } else if (sec === 'asset' && level === 1) {
     (state.assetTransactions || []).forEach(tx => { if (tx.category === oldName) tx.category = newName; });
+  } else if (sec === 'asset' && l1Name === '대체/기타자산' && (level === 2 || level === 3)) {
+    (state.expenseTransactions || []).forEach(tx => {
+      if (!tx) return;
+      if (level === 2) {
+        if ((tx.payType === '상품권/선불' || tx.payType === '포인트') && tx.payInst === oldName) tx.payInst = newName;
+        if (tx.isVoucherCharge && tx.voucherGroup === oldName) tx.voucherGroup = newName;
+      } else if (level === 3) {
+        if ((tx.payType === '상품권/선불' || tx.payType === '포인트') && tx.payInst === l2Name && tx.payProd === oldName) tx.payProd = newName;
+        if (tx.isVoucherCharge && tx.voucherGroup === l2Name && tx.voucherItem === oldName) tx.voucherItem = newName;
+      }
+    });
+    (state.assetTransactions || []).forEach(tx => {
+      if (!tx) return;
+      const isPp = tx.isPrepaidItem || tx.isVoucherRedeem || tx.isPrepaidSnapshot || tx.category === '대체/기타자산';
+      if (!isPp) return;
+      if (level === 2 && tx.bank === oldName) {
+        tx.bank = newName;
+      } else if (level === 3 && tx.bank === l2Name) {
+        if (tx.account === oldName) tx.account = newName;
+        if (tx.itemName === oldName) tx.itemName = newName;
+      }
+    });
   } else if (sec === 'debt' && level === 1) {
     (state.debtTransactions || []).forEach(tx => { if (tx.category === oldName) tx.category = newName; });
   }
@@ -407,6 +433,10 @@ document.getElementById('catModalForm').addEventListener('submit', e => {
   }
 
   resetCatModalEditState();
+  if (catModalSec === 'asset') {
+    if (typeof ensureCashAndTransferPaymentMethods === 'function') ensureCashAndTransferPaymentMethods(state);
+    if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+  }
   saveState();
   renderAll();
   renderCategorySettingsModal();

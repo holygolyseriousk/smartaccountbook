@@ -41,6 +41,7 @@ function propagateUserRename(oldName, newName) {
   (state.virtualIncomeTransactions || []).forEach(tx => { if (tx.user === oldName) tx.user = newName; });
   (state.debtTransactions || []).forEach(tx => { if (tx.debtor === oldName) tx.debtor = newName; });
   (state.assetTransactions || []).forEach(tx => { if (tx.owner === oldName) tx.owner = newName; });
+  (state.payrollRecords || []).forEach(p => { if (p.user === oldName) p.user = newName; });
 }
 
 function countUserTransactions(userName) {
@@ -49,6 +50,7 @@ function countUserTransactions(userName) {
   (state.incomeTransactions || []).forEach(t => { if (t.user === userName) cnt++; });
   (state.debtTransactions || []).forEach(t => { if (t.debtor === userName) cnt++; });
   (state.assetTransactions || []).forEach(t => { if (t.owner === userName) cnt++; });
+  (state.payrollRecords || []).forEach(p => { if (p.user === userName) cnt++; });
   return cnt;
 }
 
@@ -588,6 +590,7 @@ function zeroAllDataOnly(targetState) {
   targetState.autoDepositInterestTxs = [];
   targetState.payrollRecords = [];
   targetState.annualSalaryOverride = 0;
+  targetState.taxExtraInputs = {};
   targetState.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' };
   targetState.logs = [];
   targetState.lastPriceSync = null;
@@ -629,6 +632,9 @@ function zeroAllDataOnly(targetState) {
     if (Array.isArray(grp.disposedItems)) grp.disposedItems = [];
     if (grp.nationalPensionTotal !== undefined) grp.nationalPensionTotal = 0;
     if (grp.accountMeta) grp.accountMeta = {};
+    if (Array.isArray(grp.prepaidItems)) grp.prepaidItems = [];
+    if (Array.isArray(grp.prepaidStats)) grp.prepaidStats = [];
+    if (grp.prepaidTotalStats !== undefined) grp.prepaidTotalStats = null;
   });
 }
 
@@ -655,6 +661,7 @@ function clearSavedSettingsOnly(targetState) {
   targetState.rentConversionRate = 0;
   targetState.annualSalaryOverride = 0;
   targetState.taxCategoryRules = getDefaultTaxCategoryRules();
+  targetState.taxExtraInputs = {};
 }
 
 function snapshotPresetSetup(curState) {
@@ -816,10 +823,11 @@ function updateSettingsExportSummary() {
   }
   if (selectedSettingsCats.has('tax')) {
     ensureTaxCategoryRules(state);
-    const taxCnt = ['medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded']
+    const taxCnt = ['insurance', 'medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded']
       .reduce((s, k) => s + ((state.taxCategoryRules[k] || []).length), 0);
     const kwCnt = (state.taxCategoryRules.marketKeywords || []).length;
-    parts.push(`연말정산 ${taxCnt}개(키워드 ${kwCnt})`);
+    const extraYrs = Object.keys(state.taxExtraInputs || {}).length;
+    parts.push(`연말정산 ${taxCnt}개(키워드 ${kwCnt}${extraYrs > 0 ? ` · 추가입력 ${extraYrs}년` : ''})`);
   }
   el.innerHTML = `<span>대상: <strong style="color:var(--col-teal);">${parts.join(' · ')}</strong></span><span style="font-size:11px; color:var(--text-muted);">.txt 파일</span>`;
 }
@@ -870,7 +878,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
           name: p.name,
           cardType: p.cardType || '신용카드',
           benefitType: p.benefitType === 'point' ? 'point' : 'discount',
-          perfBasis: p.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf',
+          perfBasis: (p.perfBasis === 'cur_bill' || p.perfBasis === 'prev_bill') ? 'cur_bill' : 'prev_perf',
           noPerfTotalLimit: Number(p.noPerfTotalLimit) || 0,
           perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
           perfExcludedCats: Array.isArray(p.perfExcludedCats) ? p.perfExcludedCats.slice() : [],
@@ -927,7 +935,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
       products: (m.products || []).map(p => ({
         id: p.id,
         name: p.name,
-        perfBasis: p.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf',
+        perfBasis: (p.perfBasis === 'cur_bill' || p.perfBasis === 'prev_bill') ? 'cur_bill' : 'prev_perf',
         perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
         benefitCategories: (p.benefitCategories || []).map(bc => ({
           name: bc.name,
@@ -963,10 +971,13 @@ function buildSettingsBackupPayload(selectedSet = null) {
     if (Number(state.annualSalaryOverride) > 0) {
       settingsObj.annualSalaryOverride = Number(state.annualSalaryOverride);
     }
+    if (state.taxExtraInputs && typeof state.taxExtraInputs === 'object' && Object.keys(state.taxExtraInputs).length) {
+      settingsObj.taxExtraInputs = JSON.parse(JSON.stringify(state.taxExtraInputs));
+    }
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.50',
+    appVersion: 'v36.78',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -998,6 +1009,14 @@ function applySettingsBackupPayload(parsed) {
   }
   if (typeof cfg.annualSalaryOverride === 'number' && cfg.annualSalaryOverride >= 0) {
     state.annualSalaryOverride = cfg.annualSalaryOverride;
+  }
+  if (cfg.taxExtraInputs && typeof cfg.taxExtraInputs === 'object') {
+    if (!state.taxExtraInputs || typeof state.taxExtraInputs !== 'object') state.taxExtraInputs = {};
+    Object.entries(cfg.taxExtraInputs).forEach(([yk, obj]) => {
+      if (obj && typeof obj === 'object') {
+        state.taxExtraInputs[yk] = Object.assign({}, state.taxExtraInputs[yk] || {}, JSON.parse(JSON.stringify(obj)));
+      }
+    });
   }
   // 1. Categories: restore structure while preserving existing history for matched id/name
   if (cfg.categories && typeof cfg.categories === 'object') {
@@ -1039,7 +1058,7 @@ function applySettingsBackupPayload(parsed) {
             name: p.name,
             cardType: p.cardType || '신용카드',
             benefitType: p.benefitType === 'point' ? 'point' : 'discount',
-            perfBasis: p.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf',
+            perfBasis: (p.perfBasis === 'cur_bill' || p.perfBasis === 'prev_bill') ? 'cur_bill' : 'prev_perf',
             noPerfTotalLimit: Number(p.noPerfTotalLimit) || 0,
             perfTiers: Array.isArray(p.perfTiers) ? JSON.parse(JSON.stringify(p.perfTiers)) : [],
             perfExcludedCats: Array.isArray(p.perfExcludedCats) ? p.perfExcludedCats.slice() : [],
@@ -1117,7 +1136,7 @@ function applySettingsBackupPayload(parsed) {
             return {
               id: p.id,
               name: p.name,
-              perfBasis: p.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf',
+              perfBasis: (p.perfBasis === 'cur_bill' || p.perfBasis === 'prev_bill') ? 'cur_bill' : 'prev_perf',
               perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
               history: oldP && oldP.history ? JSON.parse(JSON.stringify(oldP.history)) : { [curKey]: 0 },
               perfHistory: oldP && oldP.perfHistory ? JSON.parse(JSON.stringify(oldP.perfHistory)) : { [curKey]: 0 },
@@ -1347,10 +1366,14 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
   if (selectedExportCats.has('payroll') && Number(state.annualSalaryOverride) > 0) {
     extraMeta.annualSalaryOverride = Number(state.annualSalaryOverride) || 0;
   }
+  if ((selectedExportCats.has('payroll') || selectedExportCats.has('expense') || selectedExportCats.has('asset') || selectedExportCats.has('debt'))
+      && state.taxExtraInputs && typeof state.taxExtraInputs === 'object' && Object.keys(state.taxExtraInputs).length) {
+    extraMeta.taxExtraInputs = JSON.parse(JSON.stringify(state.taxExtraInputs));
+  }
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.50',
+    appVersion: 'v36.78',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1383,7 +1406,7 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
         if (cfg.categories) secLabels.push('분류');
         if (Array.isArray(cfg.accountHierarchy) || Array.isArray(cfg.paymentHierarchy)) secLabels.push('계좌');
         if (Array.isArray(cfg.users)) secLabels.push(`사용자 ${cfg.users.length}명`);
-        if (cfg.taxCategoryRules || typeof cfg.annualSalaryOverride === 'number') secLabels.push('연말정산');
+        if (cfg.taxCategoryRules || typeof cfg.annualSalaryOverride === 'number' || cfg.taxExtraInputs) secLabels.push('연말정산');
         if (!secLabels.length) {
           pendingImportTxPayload = null;
           if (modeWrap) modeWrap.style.display = 'none';
@@ -1519,12 +1542,18 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
     }
 
     const existingIds = new Set(state[stateKey].map(t => t.id));
+    const existingCardBillKeys = typeKey === 'asset'
+      ? new Set(state[stateKey].filter(t => t && t.isCardBillPayment && t.cardInst && t.billYM).map(t => `${t.cardInst}|${t.billYM}`))
+      : null;
     incoming.forEach(tx => {
-      if (mode === 'replace' || !tx.id || !existingIds.has(tx.id)) {
+      const cbpKey = (typeKey === 'asset' && tx && tx.isCardBillPayment && tx.cardInst && tx.billYM) ? `${tx.cardInst}|${tx.billYM}` : '';
+      const isDupCardBill = mode !== 'replace' && cbpKey && existingCardBillKeys && existingCardBillKeys.has(cbpKey);
+      if (!isDupCardBill && (mode === 'replace' || !tx.id || !existingIds.has(tx.id))) {
         if (!tx.id) tx.id = `${typeKey.slice(0, 3)}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         state[stateKey].push(tx);
         applyDelta(tx, +1);
         existingIds.add(tx.id);
+        if (cbpKey && existingCardBillKeys) existingCardBillKeys.add(cbpKey);
         addedTotal++;
       }
     });
@@ -1541,6 +1570,14 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
     }
     if (meta.lastPriceSync) {
       state.lastPriceSync = meta.lastPriceSync;
+    }
+    if (meta.taxExtraInputs && typeof meta.taxExtraInputs === 'object') {
+      if (!state.taxExtraInputs || typeof state.taxExtraInputs !== 'object') state.taxExtraInputs = {};
+      Object.entries(meta.taxExtraInputs).forEach(([yk, obj]) => {
+        if (obj && typeof obj === 'object') {
+          state.taxExtraInputs[yk] = Object.assign({}, state.taxExtraInputs[yk] || {}, JSON.parse(JSON.stringify(obj)));
+        }
+      });
     }
   }
 
