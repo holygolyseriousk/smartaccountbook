@@ -2337,7 +2337,7 @@ function renderEtcAssetDetailSection(cat, catId) {
             <span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">포인트</span>
           </div>
           <div class="etc-discount-card-main" style="color:var(--col-purple);">적립 +${fmtNum(gs.earnedPoints)}P</div>
-          <div class="etc-discount-card-sub">잔액 ${fmtNum(gs.balance)}P · 사용 -${fmtNum(gs.usedAmt)}P</div>
+          <div class="etc-discount-card-sub">잔액 ${fmtNum(gs.balance)}P · 사용 ${fmtCompact(gs.usedAmt)}${(gs.cashbackAmt || 0) > 0 ? ` · 캐시백 ${fmtCompact(gs.cashbackAmt)}` : ''}</div>
         </div>
       `;
     }
@@ -2362,7 +2362,7 @@ function renderEtcAssetDetailSection(cat, catId) {
           <td class="td-main">${gs.group} <span class="cat-mgr-count" style="color:var(--col-purple);">적립</span></td>
           <td>${fmtNum(gs.balance)}P</td>
           <td style="color:var(--text-muted);">-</td>
-          <td style="color:var(--text-muted);">-</td>
+          <td style="color:${(gs.cashbackAmt || 0) > 0 ? 'var(--col-purple)' : 'var(--text-muted)'}; font-weight:${(gs.cashbackAmt || 0) > 0 ? '700' : '400'};">${(gs.cashbackAmt || 0) > 0 ? `캐시백 ${fmtNum(gs.cashbackAmt)}원` : '-'}</td>
           <td class="td-main" style="color:var(--col-purple);">+${fmtNum(gs.earnedPoints)}P</td>
         </tr>
       `;
@@ -2395,7 +2395,7 @@ function renderEtcAssetDetailSection(cat, catId) {
                 <th>중분류</th>
                 <th>현재 잔액</th>
                 <th>구매 할인차익</th>
-                <th>환매 차액 (매도-액면)</th>
+                <th>환매 차액 / 캐시백</th>
                 <th>누적 순차익 / 적립</th>
               </tr>
             </thead>

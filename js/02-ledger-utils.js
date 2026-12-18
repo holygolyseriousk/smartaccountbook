@@ -2080,6 +2080,7 @@ function collectVoucherRedeemCashInflowsAsOf(cutoffIso, filterUserFn = null) {
     const face = Math.round(Math.max(0, Number(tx.amount) || 0));
     const diff = recv - face;
     const diffTxt = diff !== 0 ? ` · 차액 ${diff > 0 ? '+' : '-'}${fmtCompact(Math.abs(diff))}` : '';
+    const isPtCb = !!tx.isPointCashback || /포인트/.test(String(tx.bank || ''));
     out.push({
       date: tx.date,
       createdAt: Number(tx.createdAt) || 0,
@@ -2087,7 +2088,10 @@ function collectVoucherRedeemCashInflowsAsOf(cutoffIso, filterUserFn = null) {
       account: pAcct,
       amount: recv,
       faceValue: face,
-      label: `상품권 환매 입금 (${tx.bank} ${tx.account || tx.itemName}${diffTxt})`
+      isPointCashback: isPtCb,
+      label: isPtCb
+        ? `포인트 캐시백 입금 (${tx.account || tx.itemName} ${fmtNum(face)}P${diffTxt})`
+        : `상품권 환매 입금 (${tx.bank} ${tx.account || tx.itemName}${diffTxt})`
     });
   });
   return out;
@@ -2123,7 +2127,7 @@ function savePrepaidBalanceSnapshot({ group, item, date, balance, memo = '' }) {
   return txObj;
 }
 
-function saveVoucherRedeem({ group, item, date, faceValue, cashReceived, payoutBank, payoutAccount, memo = '' }) {
+function saveVoucherRedeem({ group, item, date, faceValue, cashReceived, payoutBank, payoutAccount, isPointCashback = false, memo = '' }) {
   const g = String(group || '').trim();
   const it = String(item || '').trim();
   const face = Math.round(Math.max(0, Number(faceValue) || 0));
@@ -2131,10 +2135,15 @@ function saveVoucherRedeem({ group, item, date, faceValue, cashReceived, payoutB
   if (!g || !it || !(face > 0)) return null;
   if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const isPtCb = !!isPointCashback || /포인트/.test(g);
   const diff = recv - face;
-  const finalMemo = String(memo || '').trim() || `${it} 환매/매도 (액면 ${fmtNum(face)} → 실입금 ${fmtNum(recv)}원 · 차액 ${diff >= 0 ? '+' : '-'}${fmtNum(Math.abs(diff))}원)`;
+  const finalMemo = String(memo || '').trim() || (
+    isPtCb
+      ? `${it} 포인트 계좌캐시백 (${fmtNum(face)}P → ${fmtNum(recv)}원${diff !== 0 ? ` · 차액 ${diff > 0 ? '+' : '-'}${fmtNum(Math.abs(diff))}원` : ''})`
+      : `${it} 환매/매도 (액면 ${fmtNum(face)} → 실입금 ${fmtNum(recv)}원 · 차액 ${diff >= 0 ? '+' : '-'}${fmtNum(Math.abs(diff))}원)`
+  );
   const txObj = {
-    id: `atx_vrd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: `atx_${isPtCb ? 'pcb' : 'vrd'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     action: 'dispose',
     date: date || getTodayISO(),
     owner: primaryUser,
@@ -2149,6 +2158,7 @@ function saveVoucherRedeem({ group, item, date, faceValue, cashReceived, payoutB
     rate: 0,
     isPrepaidItem: true,
     isVoucherRedeem: true,
+    isPointCashback: isPtCb,
     memo: finalMemo,
     createdAt: Date.now()
   };
@@ -2236,13 +2246,14 @@ function computePrepaidAssetAccountsAsOf(cutoffIso, filterUserFn = null) {
       rec.redeemReceived += recv;
       rec.redeemGain += rGain;
       rec.redeemCount += 1;
+      const isPtCb = !!tx.isPointCashback || rec.isPoint;
       const toTxt = (tx.payoutBank && tx.payoutAccount) ? ` → ${tx.payoutBank} ${tx.payoutAccount} (+${fmtCompact(recv)})` : ` (실입금 ${fmtCompact(recv)})`;
       rec.allEvents.push({
         date: tx.date || '',
         createdAt: Number(tx.createdAt) || 0,
         delta: -face,
-        kind: 'redeem',
-        label: `환매/매도${toTxt}`
+        kind: isPtCb ? 'point_cashback' : 'redeem',
+        label: `${isPtCb ? '계좌캐시백' : '환매/매도'}${toTxt}`
       });
       return;
     }
@@ -2351,6 +2362,7 @@ function computePrepaidAssetAccountsAsOf(cutoffIso, filterUserFn = null) {
     redeemGain: 0,
     netVoucherGain: 0,
     earnedPoints: 0,
+    pointCashback: 0,
     usedAmt: 0
   };
   let hasAny = false;
@@ -2405,6 +2417,7 @@ function computePrepaidAssetAccountsAsOf(cutoffIso, filterUserFn = null) {
       redeemGain: Math.round(rec.redeemGain),
       netGain: rec.isPoint ? Math.round(rec.earnedPoints + rec.discountGain + rec.redeemGain) : Math.round(rec.discountGain + rec.redeemGain),
       earnedPoints: Math.round(rec.earnedPoints),
+      cashbackAmt: rec.isPoint ? Math.round(rec.redeemReceived) : 0,
       usedAmt: Math.round(rec.usedAmt),
       recentFlows: sortedAll.slice().reverse().slice(0, 12)
     };
@@ -2423,6 +2436,7 @@ function computePrepaidAssetAccountsAsOf(cutoffIso, filterUserFn = null) {
         redeemGain: 0,
         netGain: 0,
         earnedPoints: 0,
+        cashbackAmt: 0,
         usedAmt: 0,
         itemCount: 0
       });
@@ -2436,22 +2450,27 @@ function computePrepaidAssetAccountsAsOf(cutoffIso, filterUserFn = null) {
     gStat.redeemReceived += row.redeemReceived;
     gStat.redeemGain += row.redeemGain;
     gStat.earnedPoints += row.earnedPoints;
+    gStat.cashbackAmt += row.cashbackAmt;
     gStat.netGain += row.netGain;
     gStat.usedAmt += row.usedAmt;
     gStat.itemCount += 1;
 
     totalStats.balance += Math.max(0, roundedBal);
-    if (rec.isPoint) totalStats.pointBalance += Math.max(0, roundedBal);
-    else totalStats.voucherBalance += Math.max(0, roundedBal);
+    if (rec.isPoint) {
+      totalStats.pointBalance += Math.max(0, roundedBal);
+      totalStats.pointCashback += row.cashbackAmt;
+    } else {
+      totalStats.voucherBalance += Math.max(0, roundedBal);
+      totalStats.redeemGain += row.redeemGain;
+      totalStats.netVoucherGain += (row.discountGain + row.redeemGain);
+    }
     totalStats.chargeFace += row.chargeFace;
     totalStats.chargePaid += row.chargePaid;
     totalStats.discountGain += row.discountGain;
     totalStats.redeemFace += row.redeemFace;
     totalStats.redeemReceived += row.redeemReceived;
-    totalStats.redeemGain += row.redeemGain;
     totalStats.earnedPoints += row.earnedPoints;
     totalStats.usedAmt += row.usedAmt;
-    if (!rec.isPoint) totalStats.netVoucherGain += (row.discountGain + row.redeemGain);
   });
 
   return {
