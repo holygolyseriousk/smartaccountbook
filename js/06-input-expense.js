@@ -1278,37 +1278,103 @@ function getExpenseCatBadgeColor(catName) {
   return EXP_CAT_BADGE_COLORS[Math.abs(hash) % EXP_CAT_BADGE_COLORS.length];
 }
 
+function isExpLandscapeFilterMode() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(orientation: landscape) and (min-width: 720px)').matches
+    : (typeof window !== 'undefined' && window.innerWidth >= 720 && window.innerWidth > window.innerHeight);
+}
+
 function syncExpFilterDropdowns() {
   const catSel = document.getElementById('expFilterCat');
+  const payTypeSel = document.getElementById('expFilterPayType');
+  const payInstSel = document.getElementById('expFilterPayInst');
   const paySel = document.getElementById('expFilterPay');
   const userSel = document.getElementById('expFilterUser');
   if (!catSel || !paySel) return;
 
+  const isLand = isExpLandscapeFilterMode();
   const prevCat = catSel.value || 'ALL';
+  const prevPayType = payTypeSel ? (payTypeSel.value || 'ALL') : 'ALL';
+  const prevPayInst = payInstSel ? (payInstSel.value || 'ALL') : 'ALL';
   const prevPay = paySel.value || 'ALL';
   const prevUser = userSel ? (userSel.value || 'ALL') : 'ALL';
 
-  const cats = [...new Set([...getExpenseCat1List(), ...(state.expenseTransactions || []).map(t => t.cat1)])];
-  catSel.innerHTML = `<option value="ALL">전체 카테고리</option>` + cats.map(c => `<option value="${c}">${c}</option>`).join('');
-  if (cats.includes(prevCat)) catSel.value = prevCat;
+  const escOpt = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  const paySet = new Set();
+  const cats = [...new Set([...getExpenseCat1List(), ...(state.expenseTransactions || []).map(t => t.cat1)].filter(Boolean))];
+  catSel.innerHTML = `<option value="ALL">전체 카테고리</option>` + cats.map(c => `<option value="${escOpt(c)}">${escOpt(c)}</option>`).join('');
+  catSel.value = cats.includes(prevCat) ? prevCat : 'ALL';
+
+  // 1) 결제수단 필터 (태블릿 가로모드 전용)
+  const ptPriority = ['신용카드', '체크카드', '계좌이체', '상품권/선불', '포인트', '현금'];
+  const ptSet = new Set(getPayMethodTypes());
+  (state.expenseTransactions || []).forEach(t => { if (t && t.payType) ptSet.add(t.payType); });
+  const payTypes = [...ptSet].sort((a, b) => {
+    const ia = ptPriority.indexOf(a);
+    const ib = ptPriority.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b, 'ko');
+  });
+  if (payTypeSel) {
+    payTypeSel.innerHTML = `<option value="ALL">전체 결제수단</option>` + payTypes.map(pt => `<option value="${escOpt(pt)}">${escOpt(pt)}</option>`).join('');
+    payTypeSel.value = payTypes.includes(prevPayType) ? prevPayType : 'ALL';
+  }
+  const effPayType = (isLand && payTypeSel) ? (payTypeSel.value || 'ALL') : 'ALL';
+
+  // 2) 금융사 필터 (결제수단 선택 시 해당 결제수단에 속한 금융사만 표시)
+  const instSet = new Set();
   (state.paymentHierarchy || []).forEach(inst => {
+    const methods = inst.methods || [];
+    if (effPayType === 'ALL' || methods.some(m => m.name === effPayType)) {
+      if (inst.name) instSet.add(inst.name);
+    }
+  });
+  (state.expenseTransactions || []).forEach(t => {
+    if (!t || !t.payInst) return;
+    if (effPayType === 'ALL' || t.payType === effPayType) instSet.add(t.payInst);
+  });
+  const payInsts = [...instSet];
+  if (payInstSel) {
+    payInstSel.innerHTML = `<option value="ALL">전체 금융사</option>` + payInsts.map(i => `<option value="${escOpt(i)}">${escOpt(i)}</option>`).join('');
+    payInstSel.value = payInsts.includes(prevPayInst) ? prevPayInst : 'ALL';
+  }
+  const effPayInst = (isLand && payInstSel) ? (payInstSel.value || 'ALL') : 'ALL';
+
+  // 3) 상품 필터 (결제수단 · 금융사 선택 시 그 아래 포함된 상품만 표시)
+  const payMap = new Map(); // value ("inst · prod") -> { inst, prod }
+  const addPayEntry = (instName, prodName) => {
+    if (!instName || !prodName) return;
+    const val = `${instName} · ${prodName}`;
+    if (!payMap.has(val)) payMap.set(val, { inst: instName, prod: prodName });
+  };
+  (state.paymentHierarchy || []).forEach(inst => {
+    if (effPayInst !== 'ALL' && inst.name !== effPayInst) return;
     (inst.methods || []).forEach(m => {
-      (m.products || []).forEach(p => paySet.add(`${inst.name} · ${p.name}`));
+      if (effPayType !== 'ALL' && m.name !== effPayType) return;
+      (m.products || []).forEach(p => addPayEntry(inst.name, p.name));
     });
   });
   (state.expenseTransactions || []).forEach(t => {
-    if (t.payInst && t.payProd) paySet.add(`${t.payInst} · ${t.payProd}`);
+    if (!t || !t.payInst || !t.payProd) return;
+    if (effPayType !== 'ALL' && t.payType !== effPayType) return;
+    if (effPayInst !== 'ALL' && t.payInst !== effPayInst) return;
+    addPayEntry(t.payInst, t.payProd);
   });
-  const pays = [...paySet];
-  paySel.innerHTML = `<option value="ALL">전체 지불수단</option>` + pays.map(p => `<option value="${p}">${p}</option>`).join('');
-  if (pays.includes(prevPay)) paySel.value = prevPay;
+
+  const defaultPayLabel = isLand ? '전체 상품' : '전체 지불수단';
+  const showShortProd = isLand && effPayInst !== 'ALL';
+  paySel.innerHTML = `<option value="ALL">${defaultPayLabel}</option>` + [...payMap.entries()].map(([val, info]) => {
+    const lbl = showShortProd ? info.prod : val;
+    return `<option value="${escOpt(val)}">${escOpt(lbl)}</option>`;
+  }).join('');
+  paySel.value = payMap.has(prevPay) ? prevPay : 'ALL';
 
   if (userSel) {
     const users = [...new Set([...(state.users || []).map(u => u.name), ...(state.expenseTransactions || []).map(t => t.user)].filter(Boolean))];
-    userSel.innerHTML = `<option value="ALL">전체 사용자</option>` + users.map(u => `<option value="${u}">${u}</option>`).join('');
-    if (users.includes(prevUser)) userSel.value = prevUser;
+    userSel.innerHTML = `<option value="ALL">전체 사용자</option>` + users.map(u => `<option value="${escOpt(u)}">${escOpt(u)}</option>`).join('');
+    userSel.value = users.includes(prevUser) ? prevUser : 'ALL';
   }
 }
 
@@ -1323,7 +1389,10 @@ function renderExpRecentLogs() {
   }
   syncExpFilterDropdowns();
 
+  const isLand = isExpLandscapeFilterMode();
   const fCat = document.getElementById('expFilterCat').value || 'ALL';
+  const fPayType = (isLand && document.getElementById('expFilterPayType')) ? (document.getElementById('expFilterPayType').value || 'ALL') : 'ALL';
+  const fPayInst = (isLand && document.getElementById('expFilterPayInst')) ? (document.getElementById('expFilterPayInst').value || 'ALL') : 'ALL';
   const fPay = document.getElementById('expFilterPay').value || 'ALL';
   const fUser = (document.getElementById('expFilterUser') && document.getElementById('expFilterUser').value) || 'ALL';
   const fDateMode = document.getElementById('expFilterDateMode').value || 'all';
@@ -1334,7 +1403,7 @@ function renderExpRecentLogs() {
     document.getElementById('expFilterDateText').textContent = expFilterCustomDate ? formatCompactDateDisplay(expFilterCustomDate) : '날짜 선택';
   }
 
-  const hasActiveFilter = fCat !== 'ALL' || fPay !== 'ALL' || fUser !== 'ALL' || fDateMode !== 'all';
+  const hasActiveFilter = fCat !== 'ALL' || fPayType !== 'ALL' || fPayInst !== 'ALL' || fPay !== 'ALL' || fUser !== 'ALL' || fDateMode !== 'all';
   document.getElementById('expFilterResetBtn').style.display = hasActiveFilter ? '' : 'none';
 
   const curYM = ymKey(state.currentYear, state.currentMonth);
@@ -1344,6 +1413,8 @@ function renderExpRecentLogs() {
 
   let list = (state.expenseTransactions || []).slice();
   if (fCat !== 'ALL') list = list.filter(tx => tx.cat1 === fCat);
+  if (fPayType !== 'ALL') list = list.filter(tx => tx.payType === fPayType);
+  if (fPayInst !== 'ALL') list = list.filter(tx => tx.payInst === fPayInst);
   if (fPay !== 'ALL') list = list.filter(tx => `${tx.payInst} · ${tx.payProd}` === fPay);
   if (fUser !== 'ALL') list = list.filter(tx => (tx.user || '본인') === fUser);
   if (fDateMode === 'month') list = list.filter(tx => (tx.date || '').startsWith(curYM));
@@ -1594,6 +1665,10 @@ document.getElementById('expCancelEditTopBtn').addEventListener('click', resetEx
 
 const rerenderExpFilter = () => { if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('exp'); renderExpRecentLogs(); };
 document.getElementById('expFilterCat').addEventListener('change', rerenderExpFilter);
+const expFilterPayTypeEl = document.getElementById('expFilterPayType');
+if (expFilterPayTypeEl) expFilterPayTypeEl.addEventListener('change', rerenderExpFilter);
+const expFilterPayInstEl = document.getElementById('expFilterPayInst');
+if (expFilterPayInstEl) expFilterPayInstEl.addEventListener('change', rerenderExpFilter);
 document.getElementById('expFilterPay').addEventListener('change', rerenderExpFilter);
 const expFilterUserEl = document.getElementById('expFilterUser');
 if (expFilterUserEl) expFilterUserEl.addEventListener('change', rerenderExpFilter);
@@ -1611,12 +1686,22 @@ document.getElementById('expFilterDatePickBtn').addEventListener('click', () => 
 });
 document.getElementById('expFilterResetBtn').addEventListener('click', () => {
   document.getElementById('expFilterCat').value = 'ALL';
+  if (document.getElementById('expFilterPayType')) document.getElementById('expFilterPayType').value = 'ALL';
+  if (document.getElementById('expFilterPayInst')) document.getElementById('expFilterPayInst').value = 'ALL';
   document.getElementById('expFilterPay').value = 'ALL';
   if (document.getElementById('expFilterUser')) document.getElementById('expFilterUser').value = 'ALL';
   document.getElementById('expFilterDateMode').value = 'all';
   expFilterCustomDate = '';
   renderExpRecentLogs();
 });
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  const expLandMql = window.matchMedia('(orientation: landscape) and (min-width: 720px)');
+  const onExpLandChange = () => {
+    if (document.getElementById('expRecentLogs')) renderExpRecentLogs();
+  };
+  if (typeof expLandMql.addEventListener === 'function') expLandMql.addEventListener('change', onExpLandChange);
+  else if (typeof expLandMql.addListener === 'function') expLandMql.addListener(onExpLandChange);
+}
 
 document.getElementById('expEntryForm').addEventListener('submit', e => {
   e.preventDefault();

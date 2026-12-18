@@ -2755,3 +2755,25 @@
   accent-color: var(--col-teal);
   cursor: pointer;
 }
+
+
+/* ================= v36.75: 최근 지출 입력 목록 태블릿 가로모드 전용 필터 (결제수단 · 금융사) ================= */
+.exp-filter-landscape-only {
+  display: none !important;
+}
+
+@media (orientation: landscape) and (min-width: 720px) {
+  .exp-filter-landscape-only {
+    display: block !important;
+  }
+  #input-sub-expense .exp-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  #input-sub-expense .exp-filter-bar select {
+    flex: 1 1 96px;
+    min-width: 0;
+  }
+}
