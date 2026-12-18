@@ -1,8 +1,9 @@
-/* js/12-app-init.js — 하단 내비게이션, 사용자 드롭다운 동기화, renderAll, 초기 부팅 및 PWA 등록 */
+/* js/12-app-init.js — 하단 내비게이션, 사용자 드롭다운 동기화, renderAll, 비동기 IndexedDB 부팅 및 PWA 등록 */
 
 /* ================= NAVIGATION ================= */
 document.querySelectorAll('.nav-btn').forEach(btn => {
   btn.addEventListener('click', () => {
+    if (typeof storageRuntime !== 'undefined' && !storageRuntime.ready) return;
     const target = btn.dataset.tab;
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b === btn));
     document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${target}`));
@@ -67,28 +68,126 @@ function renderAll() {
   renderSettings();
 }
 
-// Initial boot
-ensureCategoryHierarchy(state);
-syncAccountRegistryToApp(state);
-bindCommaInputs();
-if (typeof bindRecentLogAccordions === 'function') bindRecentLogAccordions();
-setExpDateValue(getTodayISO());
-setIncDateValue(getTodayISO());
-setPayDateValue(getTodayISO());
-payDraftEarnings = getDefaultPayrollEarnings();
-renderPayEarningsEditor();
-renderPayOtherDedsEditor();
-setDebtStartDateValue(getTodayISO());
-setDebtEndDateValue(getOneYearLaterISO(getTodayISO()));
-setAssetDateValue(getTodayISO());
-setSecDateValue(getTodayISO());
-recomputeAllDerivedLedgers();
-renderAll();
-updateExpInstallmentLock();
-updateExpBenefitAndPreview();
-updateIncPreview();
-updateDebtPreview();
-updateAssetPreview();
+function bindStorageManagementButtons() {
+  const flushBtn = document.getElementById('storageFlushNowBtn');
+  if (flushBtn && !flushBtn._boundStorage) {
+    flushBtn._boundStorage = true;
+    flushBtn.addEventListener('click', async () => {
+      flushBtn.disabled = true;
+      const prevTxt = flushBtn.textContent;
+      flushBtn.textContent = '저장 중…';
+      try {
+        const res = typeof flushSaveState === 'function' ? await flushSaveState({ forceToast: true }) : { ok: true };
+        if (typeof refreshStorageStatusUI === 'function') refreshStorageStatusUI(true);
+        if (res && res.ok) {
+          const sz = typeof formatStorageBytes === 'function' ? formatStorageBytes(res.bytes) : '';
+          showToast(`저장소 점검 및 즉시 저장 완료 (${res.engine === 'indexeddb' ? 'IndexedDB' : 'localStorage'}${sz ? ` · ${sz}` : ''})`);
+        } else {
+          showToast(`저장 실패: ${(res && res.error) || '저장소 오류'}`, { type: 'error', duration: 5400 });
+        }
+      } finally {
+        flushBtn.disabled = false;
+        flushBtn.textContent = prevTxt;
+      }
+    });
+  }
+
+  const clearLegacyBtn = document.getElementById('storageClearLegacyLsBtn');
+  if (clearLegacyBtn && !clearLegacyBtn._boundStorage) {
+    clearLegacyBtn._boundStorage = true;
+    clearLegacyBtn.addEventListener('click', async () => {
+      if (!confirm('IndexedDB에 데이터가 안전하게 보관 중입니다. 구버전 localStorage 사본을 비워 브라우저 여유 공간(API 키 등)을 확보하시겠습니까?')) return;
+      clearLegacyBtn.disabled = true;
+      try {
+        const res = typeof clearLegacyLocalStorageCopy === 'function'
+          ? await clearLegacyLocalStorageCopy()
+          : { ok: false, error: '지원되지 않음' };
+        if (typeof refreshStorageStatusUI === 'function') refreshStorageStatusUI(true);
+        if (res && res.ok) {
+          const freed = typeof formatStorageBytes === 'function' ? formatStorageBytes(res.freedBytes) : '';
+          showToast(`구버전 localStorage 사본(${freed})을 정리했습니다.`);
+        } else {
+          showToast(`정리 실패: ${(res && res.error) || '오류 발생'}`, { type: 'error', duration: 4800 });
+        }
+      } finally {
+        clearLegacyBtn.disabled = false;
+      }
+    });
+  }
+}
+
+function bindStorageLifecycleFlush() {
+  const triggerFlush = () => {
+    if (typeof storageRuntime !== 'undefined' && storageRuntime.dirty && typeof flushSaveState === 'function') {
+      flushSaveState({ immediate: true });
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') triggerFlush();
+  });
+  window.addEventListener('pagehide', triggerFlush);
+  window.addEventListener('beforeunload', triggerFlush);
+}
+
+// Initial async boot (IndexedDB load + auto-migration from legacy localStorage)
+async function bootApp() {
+  const overlay = document.getElementById('idbBootOverlay');
+  let overlayTimer = null;
+  if (overlay) {
+    overlayTimer = setTimeout(() => {
+      overlay.classList.add('show');
+    }, 150);
+  }
+
+  let bootRes = { engine: 'localstorage', migratedFromLS: false, error: '' };
+  try {
+    if (typeof initStorageEngine === 'function') {
+      bootRes = await initStorageEngine();
+    }
+  } catch (e) {
+    bootRes = { engine: 'localstorage', migratedFromLS: false, error: String(e) };
+  } finally {
+    if (overlayTimer) clearTimeout(overlayTimer);
+    if (overlay) overlay.classList.remove('show');
+  }
+
+  // Re-sync 03-dashboard.js top-level date wheel variables after IndexedDB state is loaded
+  if (typeof tempYear !== 'undefined' && state && state.currentYear) tempYear = state.currentYear;
+  if (typeof tempMonth !== 'undefined' && state && state.currentMonth) tempMonth = state.currentMonth;
+
+  ensureCategoryHierarchy(state);
+  syncAccountRegistryToApp(state);
+  bindCommaInputs();
+  if (typeof bindRecentLogAccordions === 'function') bindRecentLogAccordions();
+  setExpDateValue(getTodayISO());
+  setIncDateValue(getTodayISO());
+  setPayDateValue(getTodayISO());
+  payDraftEarnings = getDefaultPayrollEarnings();
+  renderPayEarningsEditor();
+  renderPayOtherDedsEditor();
+  setDebtStartDateValue(getTodayISO());
+  setDebtEndDateValue(getOneYearLaterISO(getTodayISO()));
+  setAssetDateValue(getTodayISO());
+  setSecDateValue(getTodayISO());
+  recomputeAllDerivedLedgers();
+  renderAll();
+  updateExpInstallmentLock();
+  updateExpBenefitAndPreview();
+  updateIncPreview();
+  updateDebtPreview();
+  updateAssetPreview();
+
+  bindStorageManagementButtons();
+  bindStorageLifecycleFlush();
+
+  if (bootRes.migratedFromLS) {
+    showToast('기존 데이터를 IndexedDB 대용량 저장소로 안전하게 이관했습니다.', { duration: 3600 });
+  } else if (bootRes.engine === 'localstorage' && bootRes.error) {
+    showToast('IndexedDB를 사용할 수 없어 localStorage 폴백 모드로 실행 중입니다. (.txt 백업 권장)', { type: 'warn', duration: 4200 });
+  }
+}
+
+bootApp();
 
 /* ================= PWA SERVICE WORKER REGISTRATION ================= */
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
@@ -96,4 +195,3 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }
-

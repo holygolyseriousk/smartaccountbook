@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.78" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.78" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.78" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.78" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.78" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.78" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.79" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.79" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.79" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.79" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.79" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.79" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.78</span>
+      <span class="version-text">v36.79</span>
     </div>
   </header>
 
@@ -1390,8 +1390,8 @@
           </div>
           <div class="settings-tile-body">
             <div class="settings-tile-title">데이터 관리</div>
-            <div class="settings-tile-desc">백업 · 복원 · 초기화</div>
-            <span class="settings-tile-badge">백업/초기화</span>
+            <div class="settings-tile-desc">백업 · 복원 · 저장소 · 초기화</div>
+            <span class="settings-tile-badge" id="tileDataSummary">백업/초기화</span>
           </div>
         </button>
 
@@ -1877,6 +1877,36 @@
         <button type="button" class="modal-close" id="closeDataSettingsModal">&times;</button>
       </div>
       <div class="modal-body">
+        <!-- 로컬 저장소 상태 (v36.79 IndexedDB 대용량 저장소) -->
+        <div id="storageStatusCard" class="storage-status-bar">
+          <div class="storage-status-top">
+            <div class="storage-status-title-wrap">
+              <span class="storage-status-title">로컬 저장소</span>
+              <span id="storageEnginePill" class="storage-engine-pill idb">IndexedDB 대용량</span>
+            </div>
+            <button type="button" id="storageFlushNowBtn" class="btn-mini">즉시 저장·점검</button>
+          </div>
+          <div class="storage-status-grid">
+            <div class="storage-status-item">
+              <span class="st-lbl">저장 데이터</span>
+              <strong id="storageSizeVal" class="st-val">계산 중…</strong>
+            </div>
+            <div class="storage-status-item">
+              <span class="st-lbl">브라우저 보호 · 할당량</span>
+              <strong id="storagePersistVal" class="st-val">확인 중…</strong>
+            </div>
+          </div>
+          <div class="storage-status-meta">
+            <span id="storageLastSavedVal">정상 연결됨</span>
+            <span>브라우저 초기화 대비 주기적 .txt 백업 권장</span>
+          </div>
+          <div id="storageErrorBox" class="storage-error-box" style="display:none;"></div>
+          <div id="storageLegacyRow" class="storage-legacy-row" style="display:none;">
+            <span id="storageLegacyText" class="storage-legacy-text">구버전 localStorage 사본 감지</span>
+            <button type="button" id="storageClearLegacyLsBtn" class="btn-mini">구버전 사본 정리</button>
+          </div>
+        </div>
+
         <!-- 서브 탭: 백업 / 복구 / 초기화 -->
         <div class="data-sub-tabs" id="dataSubTabs">
           <button type="button" class="data-sub-tab active" data-dsub="backup">백업</button>
@@ -2211,19 +2241,26 @@
     </div>
   </div>
 
+  <div id="idbBootOverlay" class="idb-boot-overlay" aria-live="polite">
+    <div class="idb-boot-box">
+      <div class="idb-boot-spinner"></div>
+      <div class="idb-boot-text">저장소 데이터 불러오는 중…</div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.78"></script>
-  <script src="js/02-ledger-utils.js?v=36.78"></script>
-  <script src="js/03-dashboard.js?v=36.78"></script>
-  <script src="js/04-analysis.js?v=36.78"></script>
-  <script src="js/05-invest.js?v=36.78"></script>
-  <script src="js/06-input-expense.js?v=36.78"></script>
-  <script src="js/07-input-income-payroll.js?v=36.78"></script>
-  <script src="js/08-input-asset-debt.js?v=36.78"></script>
-  <script src="js/09-input-securities.js?v=36.78"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.78"></script>
-  <script src="js/11-settings-user-data.js?v=36.78"></script>
-  <script src="js/12-app-init.js?v=36.78"></script>
+  <script src="js/01-state.js?v=36.79"></script>
+  <script src="js/02-ledger-utils.js?v=36.79"></script>
+  <script src="js/03-dashboard.js?v=36.79"></script>
+  <script src="js/04-analysis.js?v=36.79"></script>
+  <script src="js/05-invest.js?v=36.79"></script>
+  <script src="js/06-input-expense.js?v=36.79"></script>
+  <script src="js/07-input-income-payroll.js?v=36.79"></script>
+  <script src="js/08-input-asset-debt.js?v=36.79"></script>
+  <script src="js/09-input-securities.js?v=36.79"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.79"></script>
+  <script src="js/11-settings-user-data.js?v=36.79"></script>
+  <script src="js/12-app-init.js?v=36.79"></script>
 </body>
 </html>

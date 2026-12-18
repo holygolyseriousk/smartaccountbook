@@ -4197,12 +4197,22 @@ function moveArrayItem(arr, fromIdx, toIdx) {
   return true;
 }
 
-function showToast(msg) {
+function showToast(msg, opts = {}) {
   const el = document.getElementById('toast');
+  if (!el) return;
+  const tone = (opts && typeof opts === 'object' && opts.type) ? opts.type : '';
+  const duration = (opts && typeof opts === 'object' && Number(opts.duration) > 0)
+    ? Number(opts.duration)
+    : (tone === 'error' ? 5400 : (tone === 'warn' ? 3800 : 2200));
   el.textContent = msg;
+  el.classList.remove('toast-error', 'toast-warn');
+  if (tone === 'error') el.classList.add('toast-error');
+  else if (tone === 'warn') el.classList.add('toast-warn');
   el.classList.add('show');
   clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.remove('show'), 2200);
+  el._t = setTimeout(() => {
+    el.classList.remove('show', 'toast-error', 'toast-warn');
+  }, duration);
 }
 
 /* Header Buttons: Reorder & Today Month (당월) */

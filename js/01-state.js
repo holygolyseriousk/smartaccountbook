@@ -1,6 +1,11 @@
 /* js/01-state.js — 저장소 키, 카테고리 트리, 기본 데이터, state 로드/저장, 계좌·카드 자동분류 동기화 */
 
 const STORAGE_KEY = 'smartview_v36_state';
+const IDB_DB_NAME = 'smartview_v36_db';
+const IDB_DB_VERSION = 1;
+const IDB_STORE_NAME = 'app_state';
+const IDB_STATE_KEY = 'primary_state';
+const SAVE_DEBOUNCE_MS = 180;
 const GEMINI_API_STORAGE_KEY = 'smartview_gemini_api_cfg';
 const PROXY_URL_STORAGE_KEY = 'smartview_proxy_url';
 const DATA_GO_KR_KEY_STORAGE = 'smartview_datagokr_api_key';
@@ -231,14 +236,37 @@ function getDefaultState() {
   return s;
 }
 
+function normalizeLoadedState(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (!parsed.assetDetails || !parsed.investAccounts || !Array.isArray(parsed.secTransactions)) return null;
+  if (!Array.isArray(parsed.expenseTransactions)) parsed.expenseTransactions = [];
+  if (!Array.isArray(parsed.incomeTransactions)) parsed.incomeTransactions = [];
+  if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = [];
+  if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = [];
+  if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = [];
+  if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0;
+  if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = [];
+  if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers();
+  if (!Array.isArray(parsed.payrollRecords)) parsed.payrollRecords = [];
+  if (typeof parsed.annualSalaryOverride !== 'number') parsed.annualSalaryOverride = 0;
+  if (!parsed.nationalPensionBase || typeof parsed.nationalPensionBase !== 'object') {
+    parsed.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' };
+  }
+  if (typeof parsed.currentDay !== 'number' || parsed.currentDay < 1) {
+    parsed.currentDay = new Date().getDate();
+  }
+  ensureTaxCategoryRules(parsed);
+  return parsed;
+}
+
 let state = loadState();
 
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed.assetDetails && parsed.investAccounts && Array.isArray(parsed.secTransactions)) { if (!Array.isArray(parsed.expenseTransactions)) parsed.expenseTransactions = []; if (!Array.isArray(parsed.incomeTransactions)) parsed.incomeTransactions = []; if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = []; if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = []; if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = []; if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0; if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = []; if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers(); if (!Array.isArray(parsed.payrollRecords)) parsed.payrollRecords = []; if (typeof parsed.annualSalaryOverride !== 'number') parsed.annualSalaryOverride = 0; if (!parsed.nationalPensionBase || typeof parsed.nationalPensionBase !== 'object') parsed.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' }; if (typeof parsed.currentDay !== 'number' || parsed.currentDay < 1) parsed.currentDay = new Date().getDate(); ensureTaxCategoryRules(parsed); return parsed; }
+      const normalized = normalizeLoadedState(JSON.parse(raw));
+      if (normalized) return normalized;
     }
   } catch (e) {}
   return getDefaultState();
@@ -745,6 +773,497 @@ function ensureCashAndTransferPaymentMethods(targetState = state) {
   targetState.paymentHierarchy = [...cardPayInsts, ...nonCardMap.values()];
 }
 
+/* ================= INDEXEDDB STORAGE ENGINE & COMPACT SERIALIZER (v36.79) ================= */
+const storageRuntime = {
+  engine: 'pending',      // 'pending' | 'indexeddb' | 'localstorage'
+  ready: false,
+  migratedFromLS: false,
+  legacyLsExists: false,
+  legacyLsBytes: 0,
+  persisted: null,        // true | false | null
+  lastSavedAt: null,      // ISO string
+  lastSavedBytes: 0,      // UTF-16 byte size (chars * 2)
+  lastSavedUtf8Bytes: 0,  // UTF-8 byte size
+  lastError: '',
+  quotaUsage: null,
+  quotaTotal: null,
+  dirty: false
+};
+
+let _idbHandle = null;
+let _idbOpenPromise = null;
+let _saveDebounceTimer = null;
+let _saveInFlightPromise = null;
+let _savePendingAgain = false;
+let _lastStorageErrToastAt = 0;
+
+const _EXP_COMPACT_OMIT_DEFAULTS = {
+  discountApplied: false,
+  discountAmt: 0,
+  interestFree: false,
+  includePerf: true,
+  includeTax: true,
+  benefitAuto: true,
+  isTradMarket: false,
+  isVoucherCharge: false,
+  voucherGroup: '',
+  voucherItem: '',
+  voucherFaceValue: 0,
+  isOverseas: false,
+  foreignAmt: 0,
+  fxRate: 0
+};
+
+function compactExpenseTxForStorage(tx) {
+  if (!tx || typeof tx !== 'object') return tx;
+  const out = {};
+  const isCard = tx.payType === '신용카드' || tx.payType === '체크카드';
+  for (const k in tx) {
+    if (!Object.prototype.hasOwnProperty.call(tx, k)) continue;
+    const v = tx[k];
+    if (v === undefined) continue;
+    if (Object.prototype.hasOwnProperty.call(_EXP_COMPACT_OMIT_DEFAULTS, k) && v === _EXP_COMPACT_OMIT_DEFAULTS[k]) {
+      continue;
+    }
+    if (k === 'benefit' && v === 0) continue;
+    if (k === 'installment' && v === 1) continue;
+    if (k === 'syncAccountBalance' && v === false && isCard) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function buildCompactStateForStorage(targetState = state) {
+  if (!targetState || typeof targetState !== 'object') return targetState;
+  const shallow = Object.assign({}, targetState);
+  if (Array.isArray(targetState.expenseTransactions)) {
+    shallow.expenseTransactions = targetState.expenseTransactions.map(compactExpenseTxForStorage);
+  }
+  return shallow;
+}
+
+function serializeStateForStorage(targetState = state) {
+  return JSON.stringify(buildCompactStateForStorage(targetState));
+}
+
+function measureUtf8Bytes(str) {
+  if (!str) return 0;
+  try {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length;
+  } catch (e) {}
+  try {
+    return new Blob([str]).size;
+  } catch (e) {}
+  return str.length * 2;
+}
+
+function formatStorageBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatStorageErrorMsg(err) {
+  if (!err) return '알 수 없는 저장 오류';
+  const name = err.name || '';
+  const msg = err.message || String(err);
+  if (name === 'QuotaExceededError' || /quota/i.test(msg)) {
+    return '브라우저 저장 용량 한도 초과 (QuotaExceededError)';
+  }
+  if (name === 'SecurityError' || /denied|access/i.test(msg)) {
+    return '브라우저 보안 설정으로 저장소 접근이 차단되었습니다.';
+  }
+  return name ? `${name}: ${msg}` : msg;
+}
+
+function notifyStorageError(errMsg, forceToast = false) {
+  storageRuntime.lastError = errMsg || '저장에 실패했습니다.';
+  const now = Date.now();
+  if (forceToast || now - _lastStorageErrToastAt > 3500) {
+    _lastStorageErrToastAt = now;
+    if (typeof showToast === 'function') {
+      showToast(`저장 실패: ${storageRuntime.lastError} — 설정 > 데이터 관리에서 .txt 백업을 권장합니다.`, { type: 'error', duration: 5600 });
+    }
+  }
+  if (typeof refreshStorageStatusUI === 'function') {
+    try { refreshStorageStatusUI(false); } catch (e) {}
+  }
+}
+
+function openStateDB() {
+  if (_idbHandle) return Promise.resolve(_idbHandle);
+  if (_idbOpenPromise) return _idbOpenPromise;
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('IndexedDB not supported'));
+  }
+  _idbOpenPromise = new Promise((resolve, reject) => {
+    let req;
+    try {
+      req = indexedDB.open(IDB_DB_NAME, IDB_DB_VERSION);
+    } catch (e) {
+      _idbOpenPromise = null;
+      reject(e);
+      return;
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+        db.createObjectStore(IDB_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      _idbHandle = db;
+      _idbOpenPromise = null;
+      db.onversionchange = () => {
+        try { db.close(); } catch (e) {}
+        if (_idbHandle === db) _idbHandle = null;
+      };
+      db.onclose = () => {
+        if (_idbHandle === db) _idbHandle = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      _idbOpenPromise = null;
+      reject(req.error || new Error('IndexedDB open error'));
+    };
+    req.onblocked = () => {
+      _idbOpenPromise = null;
+      reject(new Error('IndexedDB open blocked by another tab'));
+    };
+  });
+  return _idbOpenPromise;
+}
+
+function idbReadRaw(db) {
+  return new Promise((resolve, reject) => {
+    try {
+      const tx = db.transaction(IDB_STORE_NAME, 'readonly');
+      const store = tx.objectStore(IDB_STORE_NAME);
+      const req = store.get(IDB_STATE_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (typeof val === 'string') resolve(val);
+        else if (val && typeof val.payload === 'string') resolve(val.payload);
+        else resolve(null);
+      };
+      req.onerror = () => reject(req.error || new Error('IndexedDB read error'));
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+function idbWriteRawSyncStart(db, rawStr) {
+  return new Promise((resolve, reject) => {
+    try {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(IDB_STORE_NAME);
+      const record = {
+        payload: rawStr,
+        updatedAt: Date.now(),
+        appVersion: 'v36.79'
+      };
+      store.put(record, IDB_STATE_KEY);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB write error'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+async function writeStateToIDB(rawStr) {
+  // Fast path: if DB handle is already open, start transaction synchronously before any await
+  if (_idbHandle) {
+    try {
+      await idbWriteRawSyncStart(_idbHandle, rawStr);
+      return true;
+    } catch (e) {
+      try { _idbHandle.close(); } catch (_) {}
+      _idbHandle = null;
+    }
+  }
+  const db = await openStateDB();
+  try {
+    await idbWriteRawSyncStart(db, rawStr);
+    return true;
+  } catch (e) {
+    // Reconnect and retry once on transient connection errors
+    try { db.close(); } catch (_) {}
+    if (_idbHandle === db) _idbHandle = null;
+    const dbRetry = await openStateDB();
+    await idbWriteRawSyncStart(dbRetry, rawStr);
+    return true;
+  }
+}
+
+function inspectLegacyLocalStorage() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      storageRuntime.legacyLsExists = true;
+      storageRuntime.legacyLsBytes = raw.length * 2;
+      return raw;
+    }
+  } catch (e) {}
+  storageRuntime.legacyLsExists = false;
+  storageRuntime.legacyLsBytes = 0;
+  return null;
+}
+
+async function refreshStorageQuotaEstimate() {
+  try {
+    if (navigator.storage && typeof navigator.storage.persisted === 'function') {
+      storageRuntime.persisted = await navigator.storage.persisted();
+    }
+  } catch (e) {}
+  try {
+    if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+      const est = await navigator.storage.estimate();
+      if (est && typeof est.usage === 'number') storageRuntime.quotaUsage = est.usage;
+      if (est && typeof est.quota === 'number') storageRuntime.quotaTotal = est.quota;
+    }
+  } catch (e) {}
+  return getStorageStatusSnapshot();
+}
+
+async function requestPersistentStorageBestEffort() {
+  try {
+    if (navigator.storage && typeof navigator.storage.persisted === 'function') {
+      const already = await navigator.storage.persisted();
+      if (already) {
+        storageRuntime.persisted = true;
+        return true;
+      }
+      if (typeof navigator.storage.persist === 'function') {
+        storageRuntime.persisted = await navigator.storage.persist();
+        return storageRuntime.persisted;
+      }
+    }
+  } catch (e) {}
+  return false;
+}
+
+function updateSavedSizeStats(rawStr) {
+  storageRuntime.lastSavedBytes = rawStr ? rawStr.length * 2 : 0;
+  storageRuntime.lastSavedUtf8Bytes = measureUtf8Bytes(rawStr);
+  storageRuntime.lastSavedAt = new Date().toISOString();
+  storageRuntime.lastError = '';
+  storageRuntime.dirty = false;
+}
+
+async function initStorageEngine() {
+  const legacyRaw = inspectLegacyLocalStorage();
+  try {
+    const db = await openStateDB();
+    const idbRaw = await idbReadRaw(db);
+
+    if (idbRaw) {
+      try {
+        const parsed = normalizeLoadedState(JSON.parse(idbRaw));
+        if (parsed) {
+          state = parsed;
+          storageRuntime.engine = 'indexeddb';
+          storageRuntime.migratedFromLS = false;
+          storageRuntime.lastSavedBytes = idbRaw.length * 2;
+          storageRuntime.lastSavedUtf8Bytes = measureUtf8Bytes(idbRaw);
+          storageRuntime.lastError = '';
+          storageRuntime.dirty = false;
+          storageRuntime.ready = true;
+          requestPersistentStorageBestEffort().then(() => refreshStorageQuotaEstimate()).catch(() => {});
+          return { engine: 'indexeddb', migratedFromLS: false, error: '' };
+        }
+      } catch (parseErr) {
+        storageRuntime.lastError = 'IndexedDB 데이터 파싱 실패 — 복구 시도 중';
+      }
+    }
+
+    // IndexedDB empty (or corrupted) -> migrate existing localStorage data once with read-back verification
+    if (legacyRaw) {
+      let parsedLegacy = null;
+      try {
+        parsedLegacy = normalizeLoadedState(JSON.parse(legacyRaw));
+      } catch (e) {}
+      if (parsedLegacy) {
+        state = parsedLegacy;
+        const compactRaw = serializeStateForStorage(state);
+        await writeStateToIDB(compactRaw);
+        const readBack = await idbReadRaw(await openStateDB());
+        if (readBack !== compactRaw) {
+          throw new Error('IndexedDB 이관 무결성 검증(read-back) 실패');
+        }
+        storageRuntime.engine = 'indexeddb';
+        storageRuntime.migratedFromLS = true;
+        updateSavedSizeStats(compactRaw);
+        storageRuntime.ready = true;
+        requestPersistentStorageBestEffort().then(() => refreshStorageQuotaEstimate()).catch(() => {});
+        return { engine: 'indexeddb', migratedFromLS: true, error: '' };
+      }
+    }
+
+    // Fresh user (neither IDB nor valid localStorage)
+    storageRuntime.engine = 'indexeddb';
+    storageRuntime.migratedFromLS = false;
+    const initRaw = serializeStateForStorage(state);
+    await writeStateToIDB(initRaw);
+    updateSavedSizeStats(initRaw);
+    storageRuntime.ready = true;
+    requestPersistentStorageBestEffort().then(() => refreshStorageQuotaEstimate()).catch(() => {});
+    return { engine: 'indexeddb', migratedFromLS: false, error: '' };
+  } catch (err) {
+    // Fallback to localStorage if IndexedDB is blocked or unavailable
+    storageRuntime.engine = 'localstorage';
+    storageRuntime.migratedFromLS = false;
+    storageRuntime.lastError = formatStorageErrorMsg(err);
+    if (legacyRaw) {
+      storageRuntime.lastSavedBytes = legacyRaw.length * 2;
+      storageRuntime.lastSavedUtf8Bytes = measureUtf8Bytes(legacyRaw);
+    }
+    storageRuntime.ready = true;
+    return { engine: 'localstorage', migratedFromLS: false, error: storageRuntime.lastError };
+  }
+}
+
+function saveToLocalStorageFallback(rawStr, forceToast = false) {
+  try {
+    localStorage.setItem(STORAGE_KEY, rawStr);
+    updateSavedSizeStats(rawStr);
+    storageRuntime.legacyLsExists = true;
+    storageRuntime.legacyLsBytes = rawStr.length * 2;
+    if (typeof refreshStorageStatusUI === 'function') {
+      try { refreshStorageStatusUI(false); } catch (e) {}
+    }
+    return { ok: true, engine: 'localstorage', bytes: storageRuntime.lastSavedBytes, error: '' };
+  } catch (e) {
+    const errMsg = formatStorageErrorMsg(e);
+    notifyStorageError(errMsg, forceToast);
+    return { ok: false, engine: 'localstorage', bytes: 0, error: errMsg };
+  }
+}
+
+function flushSaveState(opts = {}) {
+  if (_saveDebounceTimer) {
+    clearTimeout(_saveDebounceTimer);
+    _saveDebounceTimer = null;
+  }
+
+  const forceToast = !!(opts && opts.forceToast);
+
+  if (storageRuntime.engine === 'localstorage') {
+    const rawStr = serializeStateForStorage(state);
+    return Promise.resolve(saveToLocalStorageFallback(rawStr, forceToast));
+  }
+
+  if (_saveInFlightPromise) {
+    _savePendingAgain = true;
+    return _saveInFlightPromise;
+  }
+
+  const runLoop = async () => {
+    let lastResult = { ok: true, engine: 'indexeddb', bytes: storageRuntime.lastSavedBytes, error: '' };
+    do {
+      _savePendingAgain = false;
+      const rawStr = serializeStateForStorage(state);
+      try {
+        await writeStateToIDB(rawStr);
+        updateSavedSizeStats(rawStr);
+        lastResult = { ok: true, engine: 'indexeddb', bytes: storageRuntime.lastSavedBytes, error: '' };
+        if (typeof refreshStorageStatusUI === 'function') {
+          try { refreshStorageStatusUI(false); } catch (e) {}
+        }
+      } catch (err) {
+        const errMsg = formatStorageErrorMsg(err);
+        notifyStorageError(errMsg, forceToast);
+        lastResult = { ok: false, engine: 'indexeddb', bytes: 0, error: errMsg };
+        break;
+      }
+    } while (_savePendingAgain);
+    return lastResult;
+  };
+
+  _saveInFlightPromise = runLoop().finally(() => {
+    _saveInFlightPromise = null;
+  });
+  return _saveInFlightPromise;
+}
+
 function saveState() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+  storageRuntime.dirty = true;
+  if (storageRuntime.engine === 'localstorage') {
+    const rawStr = serializeStateForStorage(state);
+    saveToLocalStorageFallback(rawStr, false);
+    return;
+  }
+  if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer);
+  _saveDebounceTimer = setTimeout(() => {
+    _saveDebounceTimer = null;
+    flushSaveState({ forceToast: false });
+  }, SAVE_DEBOUNCE_MS);
+}
+
+async function clearLegacyLocalStorageCopy() {
+  if (storageRuntime.engine !== 'indexeddb') {
+    return { ok: false, freedBytes: 0, error: 'IndexedDB 저장 모드가 아닙니다.' };
+  }
+  try {
+    // Ensure latest state is safely persisted and readable in IndexedDB before clearing legacy copy
+    if (storageRuntime.dirty || _saveDebounceTimer || _saveInFlightPromise) {
+      const fl = await flushSaveState({ forceToast: true });
+      if (!fl.ok) return { ok: false, freedBytes: 0, error: fl.error || 'IndexedDB 저장 확인 실패' };
+    }
+    const db = await openStateDB();
+    const checkRaw = await idbReadRaw(db);
+    if (!checkRaw || !normalizeLoadedState(JSON.parse(checkRaw))) {
+      const fl2 = await flushSaveState({ forceToast: true });
+      if (!fl2.ok) return { ok: false, freedBytes: 0, error: 'IndexedDB 검증에 실패해 구버전 사본을 유지합니다.' };
+    }
+    const freedBytes = storageRuntime.legacyLsBytes || 0;
+    localStorage.removeItem(STORAGE_KEY);
+    inspectLegacyLocalStorage();
+    return { ok: true, freedBytes, error: '' };
+  } catch (e) {
+    return { ok: false, freedBytes: 0, error: formatStorageErrorMsg(e) };
+  }
+}
+
+function getStorageStatusSnapshot() {
+  const txCount =
+    ((state && state.expenseTransactions) ? state.expenseTransactions.length : 0) +
+    ((state && state.incomeTransactions) ? state.incomeTransactions.length : 0) +
+    ((state && state.secTransactions) ? state.secTransactions.length : 0) +
+    ((state && state.assetTransactions) ? state.assetTransactions.length : 0) +
+    ((state && state.debtTransactions) ? state.debtTransactions.length : 0) +
+    ((state && state.payrollRecords) ? state.payrollRecords.length : 0);
+
+  let bytes = storageRuntime.lastSavedBytes;
+  if (!bytes && state) {
+    try {
+      const s = serializeStateForStorage(state);
+      bytes = s.length * 2;
+      storageRuntime.lastSavedBytes = bytes;
+      storageRuntime.lastSavedUtf8Bytes = measureUtf8Bytes(s);
+    } catch (e) {}
+  }
+
+  return {
+    engine: storageRuntime.engine,
+    ready: storageRuntime.ready,
+    migratedFromLS: storageRuntime.migratedFromLS,
+    legacyLsExists: storageRuntime.legacyLsExists,
+    legacyLsBytes: storageRuntime.legacyLsBytes,
+    persisted: storageRuntime.persisted,
+    lastSavedAt: storageRuntime.lastSavedAt,
+    bytes,
+    utf8Bytes: storageRuntime.lastSavedUtf8Bytes,
+    txCount,
+    lastError: storageRuntime.lastError,
+    quotaUsage: storageRuntime.quotaUsage,
+    quotaTotal: storageRuntime.quotaTotal,
+    dirty: storageRuntime.dirty
+  };
 }

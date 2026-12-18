@@ -564,6 +564,113 @@ function renderSettings() {
   if (taxMapBadge) taxMapBadge.textContent = taxRuleCount > 0 ? `매핑 ${taxRuleCount}개` : '미설정';
 
   refreshApiStatusBadges();
+  refreshStorageStatusUI(false);
+}
+
+function refreshStorageStatusUI(withEstimate = false) {
+  if (typeof getStorageStatusSnapshot !== 'function') return;
+  const snap = getStorageStatusSnapshot();
+  const fmtB = typeof formatStorageBytes === 'function' ? formatStorageBytes : (b => `${Math.round((Number(b) || 0) / 1024)} KB`);
+
+  // 1) Settings hub tile badge
+  const tileBadge = document.getElementById('tileDataSummary');
+  if (tileBadge) {
+    if (snap.lastError) {
+      tileBadge.textContent = '저장 오류!';
+      tileBadge.style.color = 'var(--col-expense)';
+    } else if (snap.engine === 'indexeddb') {
+      tileBadge.textContent = `IDB · ${fmtB(snap.utf8Bytes || snap.bytes)}`;
+      tileBadge.style.color = '';
+    } else if (snap.engine === 'localstorage') {
+      tileBadge.textContent = `LS · ${fmtB(snap.bytes)}`;
+      tileBadge.style.color = 'var(--col-debt)';
+    } else {
+      tileBadge.textContent = '백업/초기화';
+      tileBadge.style.color = '';
+    }
+  }
+
+  // 2) Storage status card inside Data Management Modal
+  const card = document.getElementById('storageStatusCard');
+  if (!card) return;
+
+  const pillEl = document.getElementById('storageEnginePill');
+  if (pillEl) {
+    pillEl.classList.remove('idb', 'ls', 'err');
+    if (snap.lastError) {
+      pillEl.textContent = '저장 오류';
+      pillEl.classList.add('err');
+    } else if (snap.engine === 'indexeddb') {
+      pillEl.textContent = 'IndexedDB 대용량';
+      pillEl.classList.add('idb');
+    } else if (snap.engine === 'localstorage') {
+      pillEl.textContent = 'localStorage 폴백';
+      pillEl.classList.add('ls');
+    } else {
+      pillEl.textContent = '초기화 중';
+    }
+  }
+
+  const sizeEl = document.getElementById('storageSizeVal');
+  if (sizeEl) {
+    const dispSize = snap.engine === 'indexeddb' ? fmtB(snap.utf8Bytes || snap.bytes) : fmtB(snap.bytes);
+    sizeEl.textContent = `${dispSize} (${snap.txCount.toLocaleString('ko-KR')}건)`;
+  }
+
+  const persistEl = document.getElementById('storagePersistVal');
+  if (persistEl) {
+    const pTxt = snap.persisted === true ? '영구보호' : (snap.persisted === false ? '일반보호' : '확인중');
+    if (snap.quotaTotal && snap.quotaTotal > 0) {
+      const usedTxt = fmtB(snap.quotaUsage || 0);
+      const totTxt = fmtB(snap.quotaTotal);
+      persistEl.textContent = `${pTxt} · ${usedTxt} / ${totTxt}`;
+    } else {
+      persistEl.textContent = pTxt;
+    }
+  }
+
+  const timeEl = document.getElementById('storageLastSavedVal');
+  if (timeEl) {
+    if (snap.dirty) {
+      timeEl.textContent = '저장 중…';
+    } else if (snap.lastSavedAt) {
+      const d = new Date(snap.lastSavedAt);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      const ss = String(d.getSeconds()).padStart(2, '0');
+      timeEl.textContent = `최근 저장 ${hh}:${mm}:${ss}`;
+    } else {
+      timeEl.textContent = '정상 연결됨';
+    }
+  }
+
+  const errBox = document.getElementById('storageErrorBox');
+  if (errBox) {
+    if (snap.lastError) {
+      errBox.style.display = 'block';
+      errBox.textContent = `⚠ ${snap.lastError} — 백업 탭에서 .txt 백업을 권장합니다.`;
+    } else {
+      errBox.style.display = 'none';
+      errBox.textContent = '';
+    }
+  }
+
+  const legacyRow = document.getElementById('storageLegacyRow');
+  const legacyTxt = document.getElementById('storageLegacyText');
+  if (legacyRow) {
+    if (snap.engine === 'indexeddb' && snap.legacyLsExists) {
+      legacyRow.style.display = 'flex';
+      if (legacyTxt) {
+        legacyTxt.textContent = `구버전 localStorage 사본 (${fmtB(snap.legacyLsBytes)}) — 정리 시 API키 등 공간 확보`;
+      }
+    } else {
+      legacyRow.style.display = 'none';
+    }
+  }
+
+  if (withEstimate && typeof refreshStorageQuotaEstimate === 'function') {
+    refreshStorageQuotaEstimate().then(() => refreshStorageStatusUI(false)).catch(() => {});
+  }
 }
 
 document.getElementById('saveRentConvRateBtn').addEventListener('click', () => {
@@ -699,7 +806,7 @@ function applyPresetSetup(targetState, snap) {
   }
 }
 
-document.getElementById('clearAllDataBtn').addEventListener('click', () => {
+document.getElementById('clearAllDataBtn').addEventListener('click', async () => {
   if (!confirm('입력된 모든 데이터(지출·수입·증권·자산·부채·급여·잔액·이력)를 삭제하시겠습니까? (샘플 데이터는 복원되지 않습니다)')) return;
   const keepSetup = snapshotPresetSetup(state);
   state = getEmptyState();
@@ -720,7 +827,7 @@ document.getElementById('clearAllDataBtn').addEventListener('click', () => {
   if (keepSetup && keepSetup.annualSalaryOverride > 0) {
     state.annualSalaryOverride = keepSetup.annualSalaryOverride;
   }
-  saveState();
+  const saveRes = typeof flushSaveState === 'function' ? await flushSaveState({ forceToast: true }) : (saveState(), { ok: true });
   resetExpEditMode();
   resetIncEditMode();
   resetPayrollEditMode();
@@ -730,16 +837,24 @@ document.getElementById('clearAllDataBtn').addEventListener('click', () => {
   resetGenEditMode();
   renderAll();
   closeSettingsModal('dataSettingsModal');
-  showToast('입력된 모든 데이터가 삭제되었습니다.');
+  if (saveRes && !saveRes.ok) {
+    showToast(`초기화 후 저장 실패: ${saveRes.error || '저장소 오류'}`, { type: 'error', duration: 5400 });
+  } else {
+    showToast('입력된 모든 데이터가 삭제되었습니다.');
+  }
 });
 
-document.getElementById('resetDataBtn').addEventListener('click', () => {
+document.getElementById('resetDataBtn').addEventListener('click', async () => {
   if (!confirm('저장된 모든 설정 데이터(계좌·카드·분류·사용자·연말정산·임대전환율)를 삭제하시겠습니까?')) return;
   clearSavedSettingsOnly(state);
-  saveState();
+  const saveRes = typeof flushSaveState === 'function' ? await flushSaveState({ forceToast: true }) : (saveState(), { ok: true });
   renderAll();
   closeSettingsModal('dataSettingsModal');
-  showToast('저장된 모든 설정 데이터가 삭제되었습니다. 백업본으로 복원하세요.');
+  if (saveRes && !saveRes.ok) {
+    showToast(`설정 초기화 후 저장 실패: ${saveRes.error || '저장소 오류'}`, { type: 'error', duration: 5400 });
+  } else {
+    showToast('저장된 모든 설정 데이터가 삭제되었습니다. 백업본으로 복원하세요.');
+  }
 });
 
 /* ================= 5-C. DATA MANAGEMENT: SETTINGS TEXT BACKUP & TX .TXT EXPORT/RESTORE (v26) ================= */
@@ -848,6 +963,7 @@ function initDataManagementModal() {
   updateSettingsExportSummary();
   updateExportCatPillsUI();
   updateTxExportSummary();
+  refreshStorageStatusUI(true);
 }
 
 /* ---- 1) 현재 설정 세팅값 텍스트 백업 / 복원 ---- */
@@ -977,7 +1093,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.78',
+    appVersion: 'v36.79',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1373,7 +1489,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.78',
+    appVersion: 'v36.79',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1454,7 +1570,7 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
   e.target.value = '';
 });
 
-document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
+document.getElementById('confirmImportTxBtn').addEventListener('click', async () => {
   if (!pendingImportTxPayload) {
     showToast('먼저 복구할 .txt 파일을 선택하세요.');
     return;
@@ -1464,11 +1580,17 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
   if (pendingImportTxPayload.type === 'smartview_settings_v1' && pendingImportTxPayload.settings) {
     if (!confirm('선택한 기본설정 .txt 파일로 해당 설정 항목을 복구하시겠습니까?')) return;
     applySettingsBackupPayload(pendingImportTxPayload);
+    const setSaveRes = typeof flushSaveState === 'function' ? await flushSaveState({ forceToast: true }) : { ok: true };
     pendingImportTxPayload = null;
     document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
     document.getElementById('confirmImportTxBtn').disabled = true;
     updateSettingsExportSummary();
-    showToast('기본설정이 성공적으로 복구되었습니다.');
+    refreshStorageStatusUI(true);
+    if (setSaveRes && !setSaveRes.ok) {
+      showToast(`기본설정 복구 후 저장 실패: ${setSaveRes.error || '저장소 오류'}`, { type: 'error', duration: 5400 });
+    } else {
+      showToast('기본설정이 성공적으로 복구되었습니다.');
+    }
     return;
   }
 
@@ -1631,7 +1753,7 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
       recomputeAllDerivedLedgers();
     }
   }
-  saveState();
+  const saveRes = typeof flushSaveState === 'function' ? await flushSaveState({ forceToast: true }) : (saveState(), { ok: true });
   resetExpEditMode();
   resetIncEditMode();
   resetPayrollEditMode();
@@ -1646,7 +1768,12 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', () => {
   const modeWrap = document.getElementById('dataImportModeWrap');
   if (modeWrap) modeWrap.style.display = 'none';
   updateTxExportSummary();
-  showToast(`데이터 ${addedTotal}건이 복구(${modeLabel})되었습니다.`);
+  refreshStorageStatusUI(true);
+  if (saveRes && !saveRes.ok) {
+    showToast(`데이터 복구 후 저장 실패: ${saveRes.error || '저장소 오류'}`, { type: 'error', duration: 5600 });
+  } else {
+    showToast(`데이터 ${addedTotal}건이 복구(${modeLabel})되어 저장되었습니다.`);
+  }
 });
 
 
