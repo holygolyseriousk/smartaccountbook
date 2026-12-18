@@ -1243,6 +1243,7 @@ function getOwnedAssetsForCategory(catName) {
     const disposes = (state.assetTransactions || []).filter(t => (t.action || 'acquire') === 'dispose' && t.category === catName);
     (state.assetTransactions || []).forEach(tx => {
       if ((tx.action || 'acquire') !== 'acquire' || tx.category !== catName) return;
+      if (tx.isBalanceSnapshot || tx.isPrepaidSnapshot || tx.isPrepaidItem || tx.isCardBillPayment || tx.isVoucherRedeem) return;
       if (tx.date && tx.date > cutoffIso) return;
       if (isDepositSavingsCategoryName(catName) && tx.endDate && tx.endDate <= cutoffIso) return;
       const isDisp = disposes.some(d =>
@@ -1778,10 +1779,22 @@ function renderAssetRecentLogs() {
   }).join('') + (typeof buildLoadMoreFooterHtml === 'function' ? buildLoadMoreFooterHtml('asset', visibleList.length, list.length) : '');
 
   if (typeof bindLoadMoreButton === 'function') bindLoadMoreButton(el, 'asset', renderAssetRecentLogs);
+  const getSpecialAssetEditHint = (tx) => {
+    if (!tx) return '';
+    if (tx.isCardBillPayment) return '카드대금 출금 내역은 [수지분석 → 지출 분석 → 출금완료] 버튼에서 수정하거나, 여기서 삭제 후 재등록하세요.';
+    if (tx.isVoucherRedeem) return `${(tx.isPointCashback || /포인트/.test(tx.bank || '')) ? '포인트 계좌캐시백' : '상품권 환매/매도'} 내역은 여기서 삭제 후 [투자분석 → 대체/기타자산]에서 다시 입력하세요.`;
+    if (tx.isPrepaidSnapshot) return '상품권/포인트 잔고 기준점은 [투자분석 → 대체/기타자산 → 잔고 갱신]에서 새로 설정하거나 여기서 삭제하세요.';
+    if (tx.isBalanceSnapshot) return '통장 잔고 기준점은 [투자분석 → 유동성 → 잔고 갱신]에서 새로 설정하거나 여기서 삭제하세요.';
+    return '';
+  };
+
   el.querySelectorAll('[data-edit-assettx]').forEach(row => {
     row.addEventListener('click', () => {
       const tx = (state.assetTransactions || []).find(t => t.id === row.dataset.editAssettx);
-      if (tx) populateAssetFormFromTx(tx, true);
+      if (!tx) return;
+      const hint = getSpecialAssetEditHint(tx);
+      if (hint) { showToast(hint); return; }
+      populateAssetFormFromTx(tx, true);
     });
   });
 
@@ -1789,10 +1802,11 @@ function renderAssetRecentLogs() {
     btn.addEventListener('click', e => {
       e.stopPropagation();
       const tx = (state.assetTransactions || []).find(t => t.id === btn.dataset.copyAssettx);
-      if (tx) {
-        populateAssetFormFromTx(tx, false);
-        showToast('자산 내역이 입력폼에 복사되었습니다. 수정 후 저장하세요.');
-      }
+      if (!tx) return;
+      const hint = getSpecialAssetEditHint(tx);
+      if (hint) { showToast(hint); return; }
+      populateAssetFormFromTx(tx, false);
+      showToast('자산 내역이 입력폼에 복사되었습니다. 수정 후 저장하세요.');
     });
   });
 

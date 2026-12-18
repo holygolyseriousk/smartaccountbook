@@ -3906,6 +3906,7 @@ function syncPastMonthsAssetAndDebtHistory() {
 }
 
 function recomputeAllDerivedLedgers() {
+  if (typeof ensureCashAndTransferPaymentMethods === 'function') ensureCashAndTransferPaymentMethods(state);
   recomputeCashIncomeAndExpenseFromLedger();
   recomputeSecuritiesFromLedger();
   recomputeNationalPension();

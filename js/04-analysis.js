@@ -20,7 +20,6 @@ function computeFilteredPaymentStats(y, m, prev, next) {
   };
 
   (state.expenseTransactions || []).forEach(tx => {
-    if (tx.isVoucherCharge) return;
     if (!isUserSelected(tx.user || primaryUser)) return;
     if (!tx.date || !tx.payInst || !tx.payType || !tx.payProd) return;
     const entry = getEntry(tx.payInst, tx.payType, tx.payProd);
@@ -37,7 +36,13 @@ function computeFilteredPaymentStats(y, m, prev, next) {
       if (mk > curKey) entry.unpaidFuture += amt;
     });
 
-    if (eff.catByYM && eff.catByYM[curKey]) entry.curUsage += eff.catByYM[curKey];
+    if (eff.catByYM && eff.catByYM[curKey]) {
+      entry.curUsage += eff.catByYM[curKey];
+    } else if (tx.isVoucherCharge) {
+      const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false, cancelYM: '', cancelAmount: 0 };
+      if ((tx.date || '').slice(0, 7) === curKey) entry.curUsage += Math.max(0, Number(tx.netAmount) || 0);
+      if (cInfo.isCancelled && cInfo.cancelYM === curKey) entry.curUsage -= cInfo.cancelAmount;
+    }
     if (eff.perfByYM[prevKey]) entry.prevPerf += eff.perfByYM[prevKey];
     if (eff.perfByYM[curKey])  entry.curPerf  += eff.perfByYM[curKey];
     if (eff.billPerfByYM && eff.billPerfByYM[prevKey]) entry.prevBillPerf += eff.billPerfByYM[prevKey];
@@ -482,6 +487,7 @@ function renderTaxProgressSubAnalysis() {
   };
 
   (state.expenseTransactions || []).forEach(tx => {
+    if (tx.isVoucherCharge) return;
     if (!isUserSelected(tx.user || primaryUser)) return;
     const tYM = (tx.date || '').slice(0, 7);
     const inPayWindow = tYM.startsWith(yearPrefix) && tYM <= curKey;

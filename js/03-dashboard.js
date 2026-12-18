@@ -2019,7 +2019,13 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
       ).sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
 
       if (curAstTxs.length) {
-        bullets.push(`당월 주요 거래: ${curAstTxs.slice(0, 3).map(t => `${t.itemName || t.account || t.category}(${t.action === 'dispose' ? '처분 -' : '취득 +'}${fmtNum(t.amount)}원)`).join(', ')}`);
+        const fmtAstTag = t => {
+          if (t.isPrepaidSnapshot || t.isBalanceSnapshot) return `기준점 ${fmtNum(t.amount)}원`;
+          if (t.isCardBillPayment) return `대금출금 -${fmtNum(t.amount)}원`;
+          if (t.isVoucherRedeem) return `${(t.isPointCashback || /포인트/.test(t.bank || '')) ? '계좌캐시백' : '환매'} -${fmtNum(t.amount)}원`;
+          return `${t.action === 'dispose' ? '처분 -' : '취득 +'}${fmtNum(t.amount)}원`;
+        };
+        bullets.push(`당월 주요 거래: ${curAstTxs.slice(0, 3).map(t => `${t.itemName || t.account || t.category}(${fmtAstTag(t)})`).join(', ')}`);
       }
     }
   } else {
