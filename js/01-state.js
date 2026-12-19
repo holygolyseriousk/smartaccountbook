@@ -197,6 +197,7 @@ function getDefaultState() {
     incomeTransactions: [],
     debtTransactions: [],
     assetTransactions: [],
+    leaseContracts: [],
     logs: [],
     categories: {
       income: [
@@ -244,6 +245,7 @@ function normalizeLoadedState(parsed) {
   if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = [];
   if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = [];
   if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = [];
+  if (!Array.isArray(parsed.leaseContracts)) parsed.leaseContracts = [];
   if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0;
   if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = [];
   if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers();
@@ -965,7 +967,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v36.79'
+        appVersion: 'v36.80'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
@@ -1238,7 +1240,8 @@ function getStorageStatusSnapshot() {
     ((state && state.secTransactions) ? state.secTransactions.length : 0) +
     ((state && state.assetTransactions) ? state.assetTransactions.length : 0) +
     ((state && state.debtTransactions) ? state.debtTransactions.length : 0) +
-    ((state && state.payrollRecords) ? state.payrollRecords.length : 0);
+    ((state && state.payrollRecords) ? state.payrollRecords.length : 0) +
+    ((state && state.leaseContracts) ? state.leaseContracts.length : 0);
 
   let bytes = storageRuntime.lastSavedBytes;
   if (!bytes && state) {

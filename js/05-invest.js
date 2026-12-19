@@ -390,7 +390,7 @@ function renderAssetDetailModal() {
       <div id="inlineReEditorSlot"></div>
       <div class="detail-table-wrap" style="border:1px solid var(--border);">
         <table class="detail-table">
-          <thead><tr><th>물건명 / 소재지</th><th>유형</th><th>매입가</th><th>현재시세</th><th>평가손익 (수익률)</th><th>보증금 / 월세</th><th>관리</th></tr></thead>
+          <thead><tr><th>물건명 / 소재지</th><th>유형</th><th>매입가</th><th>현재시세</th><th>평가손익 (수익률)</th><th>보증금 / 임대계약</th><th>관리</th></tr></thead>
           <tbody>${items.map((it, rIdx) => {
             const isFutureRe = !!(it.acqDate && it.acqDate.slice(0, 7) > curCutoff);
             const isDispRe = !!it.isDisposed;
@@ -398,15 +398,32 @@ function renderAssetDetailModal() {
             const r = (Number(it.buyPrice) || 0) > 0 ? (g / Number(it.buyPrice)) * 100 : 0;
             const molitMeta = it.lawdCd ? ` · 코드 ${it.lawdCd}${it.areaSqm ? `/${it.areaSqm}㎡` : ''}` : '';
             const syncTag = it.lastRealPriceDate ? `<div class="td-sub" style="color:var(--col-teal);">실거래 ${it.lastRealPriceDate}</div>` : '';
+            const bizBadge = it.bizTaxType === 'general'
+              ? ' <span class="lease-biz-pill general">일반과세(VAT)</span>'
+              : (it.bizTaxType === 'simplified' ? ' <span class="lease-biz-pill simp">간이과세</span>' : '');
+            const actL = it._activeLease || null;
+            const dDay = it._leaseDDay;
+            const dDayPill = (actL && dDay !== null)
+              ? (dDay < 0
+                  ? `<span class="lease-dday-pill overdue">만기경과 D+${Math.abs(dDay)}</span>`
+                  : (dDay <= 180 ? `<span class="lease-dday-pill warn">D-${dDay}</span>` : `<span class="lease-dday-pill">D-${dDay}</span>`))
+              : '';
+            const pendBadge = Number(it._pendingRentCount) > 0
+              ? ` <span class="lease-dday-pill overdue">수납대기 ${it._pendingRentCount}</span>`
+              : '';
+            const leaseSubLine = actL
+              ? `<div class="td-sub" style="margin-top:2px;">${actL.leaseType}${actL.tenantName ? ` · ${actL.tenantName}` : ''}${actL.endDate ? ` · ~${actL.endDate.slice(2)}` : ''} ${dDayPill}${pendBadge}</div>`
+              : (Number(it._leaseCount) > 0 ? `<div class="td-sub">종료 계약 ${it._leaseCount}건</div>` : `<div class="td-sub">계약 미등록</div>`);
             return `<tr class="${isDispRe ? 'disposed-row' : ''}">
-              <td><div class="td-main">${it.name}${isFutureRe ? ' <span class="future-pill">예정</span>' : ''}${isDispRe ? ' <span class="disposed-pill">처분완료</span>' : ''}</div><div class="td-sub">${it.location || ''}${molitMeta}${it.note ? ` · ${it.note}` : ''}</div></td>
+              <td><div class="td-main">${it.name}${bizBadge}${isFutureRe ? ' <span class="future-pill">예정</span>' : ''}${isDispRe ? ' <span class="disposed-pill">처분완료</span>' : ''}</div><div class="td-sub">${it.location || ''}${molitMeta}${it.note ? ` · ${it.note}` : ''}</div></td>
               <td>${it.propType || '부동산'}</td>
               <td>${fmtNum(it.buyPrice)}원</td>
               <td class="td-main">${fmtNum(it.currentValue)}원${syncTag}</td>
               <td class="${profitClass(g)}" style="font-weight:800;">${profitSign(g)}${fmtNum(Math.abs(g))}원 (${profitSign(r)}${Math.abs(r).toFixed(1)}%)</td>
-              <td>${fmtNum(it.deposit)}원 / 월 ${fmtNum(it.monthlyRent || 0)}원</td>
+              <td><div>${fmtNum(it.deposit)}원 / 월 ${fmtNum(it.monthlyRent || 0)}원</div>${leaseSubLine}</td>
               <td>
-                <div style="display:inline-flex; gap:4px;">
+                <div style="display:inline-flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">
+                  <button type="button" class="btn-mini accent" data-lease-re-idx="${rIdx}">계약관리${Number(it._pendingRentCount) > 0 ? `(${it._pendingRentCount})` : ''}</button>
                   <button type="button" class="btn-copy" data-edit-re-idx="${rIdx}">시세·설정</button>
                   <button type="button" class="btn-danger" data-del-re-idx="${rIdx}">삭제</button>
                 </div>
@@ -421,6 +438,12 @@ function renderAssetDetailModal() {
     if (apiBtn) apiBtn.addEventListener('click', () => { if (typeof openApiSettingsModal === 'function') openApiSettingsModal(); });
     const syncAllReBtn = document.getElementById('syncAllRePricesBtn');
     if (syncAllReBtn) syncAllReBtn.addEventListener('click', () => syncAllRealEstatePrices(group));
+
+    body.querySelectorAll('[data-lease-re-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        openInlineLeaseManager(body, group, Number(btn.dataset.leaseReIdx));
+      });
+    });
 
     body.querySelectorAll('[data-edit-re-idx]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -2191,6 +2214,14 @@ function openInlineRealEstateEditor(container, reGroup, itemIdx) {
             <option value="오피스텔" ${curType === '오피스텔' ? 'selected' : ''}>오피스텔</option>
           </select>
         </div>
+        <div class="field">
+          <label>임대 사업자 구분 (부가세 기준)</label>
+          <select id="reEditBizTaxSelect">
+            <option value="none" ${(!it.bizTaxType || it.bizTaxType === 'none') ? 'selected' : ''}>비사업자 · 면세 (부가세 없음)</option>
+            <option value="general" ${it.bizTaxType === 'general' ? 'selected' : ''}>일반과세자 (부가세 10%)</option>
+            <option value="simplified" ${it.bizTaxType === 'simplified' ? 'selected' : ''}>간이과세자</option>
+          </select>
+        </div>
       </div>
 
       <div style="padding:8px 9px; background:var(--surface); border:1px solid var(--border); border-radius:9px; margin-bottom:9px;">
@@ -2316,6 +2347,7 @@ function openInlineRealEstateEditor(container, reGroup, itemIdx) {
     it.currentValue = nextVal;
     it.monthlyRent = parseNum(rentInp.value) || 0;
     it.propType = slot.querySelector('#reEditTypeSelect').value || '부동산';
+    it.bizTaxType = (slot.querySelector('#reEditBizTaxSelect') && slot.querySelector('#reEditBizTaxSelect').value) || 'none';
     it.lawdCd = (lawdInp.value || '').replace(/[^0-9]/g, '').slice(0, 5);
     it.complexName = (slot.querySelector('#reEditComplexInput').value || '').trim();
     it.areaSqm = parseNum(slot.querySelector('#reEditAreaInput').value) || 0;
@@ -2329,6 +2361,606 @@ function openInlineRealEstateEditor(container, reGroup, itemIdx) {
   });
 }
 
+
+/* ================= REAL ESTATE LEASE CONTRACT MANAGER UI (v36.80) ================= */
+function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null) {
+  const it = reGroup && Array.isArray(reGroup.items) ? reGroup.items[itemIdx] : null;
+  const slot = container.querySelector('#inlineReEditorSlot');
+  if (!it || !slot) return;
+
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const propName = it.name;
+  const bizType = it.bizTaxType || 'none';
+  const vatAllowed = bizType === 'general' || bizType === 'simplified';
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const todayIso = getTodayISO();
+
+  const allLeases = (state.leaseContracts || [])
+    .filter(l => l && l.propertyName === propName)
+    .slice()
+    .sort((a, b) => {
+      const rank = s => s === 'active' ? 0 : (s === 'renewed' ? 1 : 2);
+      if (rank(a.status) !== rank(b.status)) return rank(a.status) - rank(b.status);
+      return (b.startDate || '').localeCompare(a.startDate || '');
+    });
+
+  // Detect legacy manual 보증금 debts not yet linked to any leaseContract
+  const legacyDepDebts = (state.debtTransactions || []).filter(t =>
+    t && t.category === '임대보증금' && (t.action || 'start') === 'start' && !t.sourceLeaseId &&
+    ((t.propertyName || '').trim() === propName || (reGroup.items.length === 1 && !(t.propertyName || '').trim()))
+  );
+
+  // Build bank/account dropdown options (cash accounts + 현금)
+  const acctOptions = [{ val: '현금|현금', label: '현금 · 현금 (통장 미연동)' }];
+  (state.accountHierarchy || []).forEach(inst => {
+    if (inst.isCardCompany) return;
+    (inst.products || []).forEach(prod => {
+      (prod.accounts || []).forEach(acc => {
+        const val = `${inst.name}|${acc.name}`;
+        if (!acctOptions.some(o => o.val === val)) {
+          acctOptions.push({ val, label: `${inst.name} · ${acc.name}` });
+        }
+      });
+    });
+  });
+
+  // Pending / current-month collection items across this property's active leases
+  const schedItems = [];
+  allLeases.forEach(l => {
+    if (l.status !== 'active') return;
+    getLeaseScheduleItems(l, curYM).forEach(s => {
+      if (!s.paid || s.ym === curYM) schedItems.push(s);
+    });
+  });
+  schedItems.sort((a, b) => (Number(a.paid) - Number(b.paid)) || (b.dueDate || '').localeCompare(a.dueDate || ''));
+
+  const schedHtml = schedItems.length ? `
+    <div class="lease-section-box">
+      <div class="lease-section-head">
+        <span>■ 임대료 수납 확인 (기준 ${curYM}까지)</span>
+        <span style="font-size:11px; color:var(--text-muted);">[수납확인] 클릭 시 사업소득 › 임대월세에 자동 반영</span>
+      </div>
+      <div class="lease-sched-list">
+        ${schedItems.slice(0, 12).map(s => {
+          const vatTxt = s.vat > 0 ? ` (공급 ${fmtCompact(s.supply)} + VAT ${fmtCompact(s.vat)})` : '';
+          const mgmtTxt = s.mgmt > 0 ? ` + 관리비 ${fmtCompact(s.mgmt)}` : '';
+          return `
+            <div class="lease-sched-row ${s.paid ? 'paid' : 'pending'}">
+              <div class="lease-sched-info">
+                <span class="lease-status-pill ${s.paid ? 'paid' : 'pending'}">${s.paid ? '수납완료' : '수납대기'}</span>
+                <strong>${esc(s.label)}</strong>
+                <span>${esc(s.leaseType)}${s.tenantName ? ` · ${esc(s.tenantName)}` : ''}</span>
+                <span style="font-weight:800; color:${s.paid ? 'var(--col-income)' : 'var(--text)'};">${fmtNum(s.totalCollect)}원${vatTxt}${mgmtTxt}</span>
+              </div>
+              <div class="lease-sched-actions">
+                ${s.paid
+                  ? `<button type="button" class="btn-mini" data-lease-undo="${s.leaseId}" data-lease-key="${s.targetKey}">수납취소</button>`
+                  : `<button type="button" class="btn-mini accent" data-lease-confirm="${s.leaseId}" data-lease-key="${s.targetKey}">✓ 수납확인</button>`}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  const leaseCardsHtml = allLeases.length ? allLeases.map(l => {
+    const bill = calcLeaseBillingAmounts(l, bizType);
+    const stats = computeLeaseContractStats(l);
+    const dDay = l.endDate ? calcLeaseDDay(l.endDate, todayIso) : null;
+    const statusLabel = l.status === 'active' ? '진행중' : (l.status === 'renewed' ? '갱신완료' : '종료');
+    const statusCls = l.status === 'active' ? 'active' : (l.status === 'renewed' ? 'renewed' : 'ended');
+    const dDayBadge = (l.status === 'active' && dDay !== null)
+      ? (dDay < 0 ? `<span class="lease-dday-pill overdue">만기경과 D+${Math.abs(dDay)}</span>`
+        : (dDay <= 180 ? `<span class="lease-dday-pill warn">갱신통지 구간 · D-${dDay}</span>` : `<span class="lease-dday-pill">만기 D-${dDay}</span>`))
+      : '';
+    const rentDesc = l.leaseType === '전세'
+      ? `전세 보증금 ${fmtNum(l.deposit)}원 (전환율 ${Number(l.conversionRate || 0).toFixed(2)}%)`
+      : (l.rentCycle === 'lump_sum'
+        ? `일시정산 ${fmtNum(bill.totalRent)}원${bill.vat > 0 ? ` (VAT ${fmtNum(bill.vat)}원)` : ''}${l.deposit > 0 ? ` · 보증금 ${fmtNum(l.deposit)}원` : ''}`
+        : `보증금 ${fmtNum(l.deposit)}원 / 월 ${fmtNum(bill.totalRent)}원${bill.vat > 0 ? ` (공급 ${fmtCompact(bill.supply)}+VAT ${fmtCompact(bill.vat)})` : ''}${bill.mgmt > 0 ? ` + 관리비 ${fmtCompact(bill.mgmt)}` : ''} · 매월 ${l.payDay || 1}일`);
+    const feeParts = [];
+    if (Number(l.brokerageFee) > 0) feeParts.push(`중개 ${fmtNum(l.brokerageFee)}원`);
+    if (Number(l.platformFee) > 0) feeParts.push(`플랫폼 ${fmtNum(l.platformFee)}원`);
+    if (Number(l.otherFee) > 0) feeParts.push(`기타 ${fmtNum(l.otherFee)}원`);
+    const feeLine = stats.totalFees > 0
+      ? `<div class="lease-card-meta">계약비용 <strong>${fmtNum(stats.totalFees)}원</strong> (${feeParts.join(' · ')}) · ${stats.feeRecorded ? '<span style="color:var(--col-teal); font-weight:700;">지출 반영됨</span>' : `<button type="button" class="btn-mini" data-lease-fee-exp="${l.id}" style="padding:1px 6px; font-size:10px;">지출로 반영</button>`}</div>`
+      : '';
+    return `
+      <div class="lease-card ${statusCls}">
+        <div class="lease-card-head">
+          <div class="lease-card-title">
+            <span class="lease-status-pill ${statusCls}">${statusLabel}</span>
+            <span class="lease-type-pill">${esc(l.leaseType || '임대')}</span>
+            <strong>${esc(l.tenantName || '임차인 미기재')}</strong>
+            ${l.platform ? `<span class="cat-mgr-count">${esc(l.platform)}</span>` : ''}
+            ${l.renewalType && l.renewalType !== '신규' ? `<span class="cat-mgr-count">${esc(l.renewalType)}</span>` : ''}
+            ${dDayBadge}
+          </div>
+          <div class="lease-card-btns">
+            ${l.status === 'active' ? `<button type="button" class="btn-mini accent" data-lease-renew="${l.id}">재계약</button>` : ''}
+            ${l.status === 'active' ? `<button type="button" class="btn-mini" data-lease-end="${l.id}">퇴거·종료</button>` : ''}
+            <button type="button" class="btn-mini" data-lease-edit="${l.id}">수정</button>
+            <button type="button" class="btn-mini" style="color:var(--col-expense);" data-lease-del="${l.id}">삭제</button>
+          </div>
+        </div>
+        <div class="lease-card-meta">기간 <strong>${l.startDate || '-'} ~ ${l.endDate || '-'}</strong>${l.depositReturnDate ? ` (보증금 반환 ${l.depositReturnDate})` : ''} · 입금 ${esc(l.depositBank || '현금')} ${esc(l.depositAcct || '현금')}</div>
+        <div class="lease-card-meta">${rentDesc}</div>
+        ${feeLine}
+        <div class="lease-card-stats">
+          <span>누적 수납 <strong>${fmtNum(stats.collectedGross)}원</strong> (${stats.collectedCount}회)</span>
+          ${stats.collectedVat > 0 ? `<span>부가세 예수금 <strong style="color:var(--col-debt);">${fmtNum(stats.collectedVat)}원</strong></span>` : ''}
+          <span>계약 순수익 <strong style="color:${stats.netCashProfit >= 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${fmtNum(stats.netCashProfit)}원</strong></span>
+        </div>
+        ${l.memo ? `<div class="lease-card-memo">${esc(l.memo)}</div>` : ''}
+      </div>
+    `;
+  }).join('') : `<div style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">등록된 임대차 계약이 없습니다. 아래 [+ 신규 임대계약]으로 등록해 보세요.</div>`;
+
+  // Form editor state (null = collapsed, or { mode: 'new'|'edit'|'renew', lease })
+  let formHtml = '';
+  if (editorState) {
+    const f = editorState.lease || {};
+    const isRenew = editorState.mode === 'renew';
+    const isEdit = editorState.mode === 'edit';
+    const formTitle = isRenew ? '재계약 (갱신) 등록' : (isEdit ? '임대차 계약 수정' : '신규 임대차 계약 등록');
+    const curLType = f.leaseType || '월세';
+    const curCycle = f.rentCycle || (curLType === '단기임대' ? 'lump_sum' : 'monthly');
+    const curVat = vatAllowed ? (f.vatMode || (bizType === 'general' ? 'excluded' : 'none')) : 'none';
+    const curAcctVal = `${f.depositBank || '현금'}|${f.depositAcct || '현금'}`;
+    if (!acctOptions.some(o => o.val === curAcctVal)) {
+      acctOptions.push({ val: curAcctVal, label: `${f.depositBank || '현금'} · ${f.depositAcct || '현금'}` });
+    }
+    const defConv = f.conversionRate !== undefined ? Number(f.conversionRate) : (Number(state.rentConversionRate) || 6);
+    const curUser = f.user || (state.users && state.users[0] && state.users[0].name) || '본인';
+    const userOpts = (state.users || [{ name: '본인' }]).map(u => `<option value="${esc(u.name)}" ${curUser === u.name ? 'selected' : ''}>${esc(u.name)}</option>`).join('');
+
+    formHtml = `
+      <div class="lease-form-box" id="leaseFormBox">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <strong style="font-size:12.5px; color:var(--col-asset);">✎ ${formTitle}</strong>
+          <button type="button" class="btn-mini" id="leaseFormCancelTopBtn">취소</button>
+        </div>
+        ${isRenew ? `<div style="font-size:11px; color:var(--col-teal); font-weight:700; margin-bottom:7px;">직전 계약은 '갱신완료' 처리되고 기존 보증금은 새 계약으로 자동 승계됩니다.</div>` : ''}
+        <div class="lease-form-grid">
+          <div class="field">
+            <label>계약 방식</label>
+            <select id="lfLeaseType">
+              <option value="전세" ${curLType === '전세' ? 'selected' : ''}>전세</option>
+              <option value="반전세" ${curLType === '반전세' ? 'selected' : ''}>반전세</option>
+              <option value="월세" ${curLType === '월세' ? 'selected' : ''}>월세</option>
+              <option value="단기임대" ${curLType === '단기임대' ? 'selected' : ''}>단기임대 (에어비앤비·33m2 등)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>갱신 구분</label>
+            <select id="lfRenewalType">
+              <option value="신규" ${(f.renewalType || '신규') === '신규' ? 'selected' : ''}>신규 계약</option>
+              <option value="합의갱신" ${f.renewalType === '합의갱신' ? 'selected' : ''}>합의 갱신</option>
+              <option value="갱신요구권" ${f.renewalType === '갱신요구권' ? 'selected' : ''}>계약갱신요구권</option>
+              <option value="묵시적갱신" ${f.renewalType === '묵시적갱신' ? 'selected' : ''}>묵시적 갱신</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>임차인 / 게스트명</label>
+            <input type="text" id="lfTenantName" value="${esc(f.tenantName || '')}" placeholder="예: 홍길동" />
+          </div>
+          <div class="field" id="lfPlatformWrap" style="${curLType === '단기임대' ? '' : 'display:none;'}">
+            <label>플랫폼 (단기임대)</label>
+            <input type="text" id="lfPlatform" value="${esc(f.platform || '')}" placeholder="예: 에어비앤비, 33m2, 리브애니웨어" />
+          </div>
+          <div class="field">
+            <label>계약 시작일</label>
+            <input type="date" id="lfStartDate" value="${esc(f.startDate || todayIso)}" />
+          </div>
+          <div class="field">
+            <label>계약 만기일</label>
+            <input type="date" id="lfEndDate" value="${esc(f.endDate || (typeof getOneYearLaterISO === 'function' ? getOneYearLaterISO(todayIso) : todayIso))}" />
+          </div>
+          <div class="field">
+            <label>보증금 (원 · 부채 자동연동)</label>
+            <input type="text" inputmode="numeric" id="lfDeposit" value="${Number(f.deposit) > 0 ? fmtNum(f.deposit) : ''}" placeholder="0" style="text-align:right;" />
+          </div>
+          <div class="field">
+            <label>전월세전환율 (연 %)</label>
+            <input type="text" inputmode="decimal" id="lfConvRate" value="${defConv}" style="text-align:right;" />
+          </div>
+          <div class="field" id="lfCycleWrap" style="${curLType === '전세' ? 'display:none;' : ''}">
+            <label>정산 주기</label>
+            <select id="lfRentCycle">
+              <option value="monthly" ${curCycle === 'monthly' ? 'selected' : ''}>매월 정기 수납</option>
+              <option value="lump_sum" ${curCycle === 'lump_sum' ? 'selected' : ''}>계약 1회 일시정산 (단기)</option>
+            </select>
+          </div>
+          <div class="field" id="lfRentWrap" style="${curLType === '전세' ? 'display:none;' : ''}">
+            <label id="lfRentLabel">${curCycle === 'lump_sum' ? '임대료 총액 (원)' : '월세 (원)'}</label>
+            <input type="text" inputmode="numeric" id="lfMonthlyRent" value="${Number(f.monthlyRent) > 0 ? fmtNum(f.monthlyRent) : ''}" placeholder="0" style="text-align:right;" />
+          </div>
+          <div class="field" id="lfVatWrap" style="${(vatAllowed && curLType !== '전세') ? '' : 'display:none;'}">
+            <label>부가세 (사업자 물건)</label>
+            <select id="lfVatMode">
+              <option value="excluded" ${curVat === 'excluded' ? 'selected' : ''}>부가세 별도 (+10% 청구)</option>
+              <option value="included" ${curVat === 'included' ? 'selected' : ''}>부가세 포함 (역산 분리)</option>
+              <option value="none" ${curVat === 'none' ? 'selected' : ''}>부가세 미적용</option>
+            </select>
+          </div>
+          <div class="field" id="lfPayDayWrap" style="${(curLType === '전세' || curCycle === 'lump_sum') ? 'display:none;' : ''}">
+            <label>매월 납입일 (1~31)</label>
+            <input type="number" min="1" max="31" id="lfPayDay" value="${Number(f.payDay) || 13}" style="text-align:right;" />
+          </div>
+          <div class="field" id="lfMgmtWrap" style="${curLType === '전세' ? 'display:none;' : ''}">
+            <label>고정 관리비 정산 (원 · 선택)</label>
+            <input type="text" inputmode="numeric" id="lfFixedMgmt" value="${Number(f.fixedMgmtFee) > 0 ? fmtNum(f.fixedMgmtFee) : ''}" placeholder="0" style="text-align:right;" />
+          </div>
+          <div class="field">
+            <label>입금 계좌 (수납확인 시 반영)</label>
+            <select id="lfDepositAcct">
+              ${acctOptions.map(o => `<option value="${esc(o.val)}" ${o.val === curAcctVal ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>사용자</label>
+            <select id="lfUser">${userOpts}</select>
+          </div>
+        </div>
+
+        <div class="lease-fee-fieldset">
+          <div style="font-size:11px; font-weight:800; color:var(--text-sub); margin-bottom:6px;">■ 계약 기준 부대비용 · 수수료 (원 · 선택)</div>
+          <div class="lease-form-grid cols-3">
+            <div class="field">
+              <label>중개보수 (복비)</label>
+              <input type="text" inputmode="numeric" id="lfBrokerageFee" value="${Number(f.brokerageFee) > 0 ? fmtNum(f.brokerageFee) : ''}" placeholder="0" style="text-align:right;" />
+            </div>
+            <div class="field">
+              <label>플랫폼 수수료</label>
+              <input type="text" inputmode="numeric" id="lfPlatformFee" value="${Number(f.platformFee) > 0 ? fmtNum(f.platformFee) : ''}" placeholder="0" style="text-align:right;" />
+            </div>
+            <div class="field">
+              <label>청소·수선·기타비용</label>
+              <input type="text" inputmode="numeric" id="lfOtherFee" value="${Number(f.otherFee) > 0 ? fmtNum(f.otherFee) : ''}" placeholder="0" style="text-align:right;" />
+            </div>
+          </div>
+        </div>
+
+        <div class="field" style="margin-top:7px;">
+          <label>특약 · 메모 (선택)</label>
+          <input type="text" id="lfMemo" value="${esc(f.memo || '')}" placeholder="예: 5% 인상 합의, 퇴실청소비 별도, 원상복구 특약 등" />
+        </div>
+        <div id="lfVatPreview" style="margin-top:6px; font-size:11px; color:var(--col-teal); font-weight:700;"></div>
+        <div style="display:flex; justify-content:flex-end; gap:6px; margin-top:9px;">
+          <button type="button" class="btn-outline" id="leaseFormCancelBtn" style="padding:6px 12px; font-size:12px;">취소</button>
+          <button type="button" class="btn-primary" id="leaseFormSaveBtn" style="padding:6px 14px; font-size:12px; background:var(--col-asset); border-color:var(--col-asset);">${isEdit ? '계약 수정 저장' : (isRenew ? '재계약 저장' : '임대계약 저장')}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  slot.innerHTML = `
+    <div id="inlineLeaseMgrBox" class="cat-editor-box" style="border-left:4px solid var(--col-asset); margin-bottom:11px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <strong style="font-size:13px; color:var(--text);">📋 '${esc(propName)}' 임대차 계약관리</strong>
+          <span class="lease-biz-pill ${bizType === 'general' ? 'general' : (bizType === 'simplified' ? 'simp' : 'none')}">${getBizTaxLabel(bizType)}</span>
+        </div>
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          ${legacyDepDebts.length ? `<button type="button" class="btn-mini" id="leaseImportLegacyBtn">기존 보증금 가져오기(${legacyDepDebts.length})</button>` : ''}
+          <button type="button" class="btn-mini accent" id="leaseOpenNewFormBtn">+ 신규 임대계약</button>
+          <button type="button" class="btn-mini" id="leaseMgrCloseBtn">닫기</button>
+        </div>
+      </div>
+      ${!vatAllowed ? `<div style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">부가세를 청구하는 사업자 물건이라면 <strong>[시세·설정]</strong>에서 <strong>사업자 구분</strong>을 일반과세자/간이과세자로 변경하세요.</div>` : ''}
+      ${formHtml}
+      ${schedHtml}
+      <div class="lease-cards-wrap">${leaseCardsHtml}</div>
+    </div>
+  `;
+
+  // Bind close & new form
+  slot.querySelector('#leaseMgrCloseBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+  slot.querySelector('#leaseOpenNewFormBtn').addEventListener('click', () => {
+    openInlineLeaseManager(container, reGroup, itemIdx, {
+      mode: 'new',
+      lease: {
+        leaseType: Number(it.monthlyRent) > 0 ? '월세' : '전세',
+        deposit: Number(it.deposit) || 0,
+        monthlyRent: Number(it.monthlyRent) || 0,
+        vatMode: bizType === 'general' ? 'excluded' : 'none',
+        conversionRate: Number(state.rentConversionRate) || 6
+      }
+    });
+  });
+
+  // Import legacy manual 보증금 debt into a draft lease contract
+  const impBtn = slot.querySelector('#leaseImportLegacyBtn');
+  if (impBtn && legacyDepDebts.length) {
+    impBtn.addEventListener('click', () => {
+      const ld = legacyDepDebts[0];
+      openInlineLeaseManager(container, reGroup, itemIdx, {
+        mode: 'new',
+        legacyDebtId: ld.id,
+        lease: {
+          leaseType: Number(it.monthlyRent) > 0 ? '반전세' : '전세',
+          tenantName: ld.creditor || '',
+          startDate: ld.startDate || todayIso,
+          endDate: ld.endDate || todayIso,
+          deposit: Number(ld.amount) || 0,
+          conversionRate: Number(ld.rate) || Number(state.rentConversionRate) || 6,
+          monthlyRent: Number(it.monthlyRent) || 0,
+          depositBank: ld.bank || '현금',
+          depositAcct: ld.account || '현금',
+          user: ld.debtor || '본인',
+          memo: ld.memo || ''
+        }
+      });
+      showToast('기존 보증금 부채 내역을 계약 양식에 불러왔습니다. 확인 후 저장하면 자동 연동됩니다.');
+    });
+  }
+
+  // Bind schedule confirm / undo buttons
+  slot.querySelectorAll('[data-lease-confirm]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const res = confirmLeaseRentCollection(btn.dataset.leaseConfirm, btn.dataset.leaseKey);
+      if (res && res.ok) {
+        renderAssetDetailModal();
+        renderAll();
+        openInlineLeaseManager(container, reGroup, itemIdx);
+        showToast(`수납 ${fmtNum(res.totalCollect)}원이 사업소득에 반영되었습니다.${res.vat > 0 ? ` (VAT ${fmtNum(res.vat)}원)` : ''}`);
+      } else {
+        showToast((res && res.error) || '수납 처리 실패');
+      }
+    });
+  });
+  slot.querySelectorAll('[data-lease-undo]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!confirm('해당 회차의 수납 확인(수입 기록)을 취소하시겠습니까?')) return;
+      if (undoLeaseRentCollection(btn.dataset.leaseUndo, btn.dataset.leaseKey)) {
+        renderAssetDetailModal();
+        renderAll();
+        openInlineLeaseManager(container, reGroup, itemIdx);
+        showToast('수납 확인이 취소되었습니다.');
+      }
+    });
+  });
+
+  // Bind contract fee -> expense button
+  slot.querySelectorAll('[data-lease-fee-exp]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!confirm('이 계약의 수수료·부대비용을 지출 내역(세금/납부 › 수수료)에 반영하시겠습니까?')) return;
+      const res = recordLeaseFeeAsExpense(btn.dataset.leaseFeeExp);
+      if (res && res.ok) {
+        renderAssetDetailModal();
+        renderAll();
+        openInlineLeaseManager(container, reGroup, itemIdx);
+        showToast(`계약 비용 ${fmtNum(res.amount)}원이 지출에 반영되었습니다.`);
+      } else {
+        showToast((res && res.error) || '지출 반영 실패');
+      }
+    });
+  });
+
+  // Bind card actions: renew, end, edit, delete
+  slot.querySelectorAll('[data-lease-renew]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const prev = (state.leaseContracts || []).find(l => l && l.id === btn.dataset.leaseRenew);
+      if (!prev) return;
+      const nextStart = prev.endDate || todayIso;
+      let nextEnd = nextStart;
+      if (nextStart) {
+        const [yy, mm, dd] = nextStart.split('-').map(Number);
+        nextEnd = `${yy + 2}-${pad2(mm)}-${pad2(Math.min(dd, daysInMonth(yy + 2, mm)))}`;
+      }
+      openInlineLeaseManager(container, reGroup, itemIdx, {
+        mode: 'renew',
+        parentId: prev.id,
+        lease: {
+          ...prev,
+          id: '',
+          status: 'active',
+          renewalType: '합의갱신',
+          startDate: nextStart,
+          endDate: nextEnd,
+          depositReturnDate: '',
+          brokerageFee: 0,
+          platformFee: 0,
+          otherFee: 0,
+          memo: prev.memo ? `${prev.memo} (갱신)` : '재계약'
+        }
+      });
+    });
+  });
+
+  slot.querySelectorAll('[data-lease-end]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = (state.leaseContracts || []).find(l => l && l.id === btn.dataset.leaseEnd);
+      if (!target) return;
+      const retDt = prompt(`'${target.tenantName || propName}' 계약의 퇴거·보증금 반환일을 입력하세요 (YYYY-MM-DD):`, target.endDate || todayIso);
+      if (!retDt || !/^\d{4}-\d{2}-\d{2}$/.test(retDt.trim())) {
+        if (retDt !== null) showToast('YYYY-MM-DD 형식으로 입력하세요.');
+        return;
+      }
+      target.status = 'ended';
+      target.depositReturnDate = retDt.trim();
+      syncLeaseDepositDebt(target);
+      recomputeAllDerivedLedgers();
+      saveState();
+      renderAssetDetailModal();
+      renderAll();
+      openInlineLeaseManager(container, reGroup, itemIdx);
+      showToast(`계약 종료(${retDt.trim()}) 및 보증금 반환이 반영되었습니다.`);
+    });
+  });
+
+  slot.querySelectorAll('[data-lease-edit]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = (state.leaseContracts || []).find(l => l && l.id === btn.dataset.leaseEdit);
+      if (!target) return;
+      openInlineLeaseManager(container, reGroup, itemIdx, { mode: 'edit', lease: { ...target } });
+    });
+  });
+
+  slot.querySelectorAll('[data-lease-del]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = (state.leaseContracts || []).find(l => l && l.id === btn.dataset.leaseDel);
+      if (!target) return;
+      if (!confirm(`'${target.tenantName || target.leaseType}' 계약을 삭제하시겠습니까?
+(연동된 임대보증금 부채도 함께 삭제되며, 이미 수납 확인된 수입 기록은 보존됩니다.)`)) return;
+      state.leaseContracts = (state.leaseContracts || []).filter(l => l && l.id !== target.id);
+      state.debtTransactions = (state.debtTransactions || []).filter(t => !(t && t.sourceLeaseId === target.id));
+      recomputeAllDerivedLedgers();
+      saveState();
+      renderAssetDetailModal();
+      renderAll();
+      openInlineLeaseManager(container, reGroup, itemIdx);
+      showToast('임대차 계약이 삭제되었습니다.');
+    });
+  });
+
+  // Bind form interactions if form is open
+  if (editorState) {
+    const typeSel = slot.querySelector('#lfLeaseType');
+    const cycleSel = slot.querySelector('#lfRentCycle');
+    const vatSel = slot.querySelector('#lfVatMode');
+    const depInp = slot.querySelector('#lfDeposit');
+    const rentInp = slot.querySelector('#lfMonthlyRent');
+    const mgmtInp = slot.querySelector('#lfFixedMgmt');
+    const brkInp = slot.querySelector('#lfBrokerageFee');
+    const pltInp = slot.querySelector('#lfPlatformFee');
+    const othInp = slot.querySelector('#lfOtherFee');
+
+    [depInp, rentInp, mgmtInp, brkInp, pltInp, othInp].forEach(inp => {
+      if (!inp) return;
+      inp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(inp.value, false);
+        if (inp.value !== fmt) inp.value = fmt;
+        updateLeaseFormPreview();
+      });
+    });
+
+    const syncLeaseFormVis = () => {
+      const lt = typeSel.value;
+      const cy = cycleSel.value;
+      const isJeonse = lt === '전세';
+      slot.querySelector('#lfPlatformWrap').style.display = lt === '단기임대' ? '' : 'none';
+      slot.querySelector('#lfCycleWrap').style.display = isJeonse ? 'none' : '';
+      slot.querySelector('#lfRentWrap').style.display = isJeonse ? 'none' : '';
+      slot.querySelector('#lfVatWrap').style.display = (vatAllowed && !isJeonse) ? '' : 'none';
+      slot.querySelector('#lfPayDayWrap').style.display = (isJeonse || cy === 'lump_sum') ? 'none' : '';
+      slot.querySelector('#lfMgmtWrap').style.display = isJeonse ? 'none' : '';
+      slot.querySelector('#lfRentLabel').textContent = cy === 'lump_sum' ? '임대료 총액 (원)' : '월세 (원)';
+      updateLeaseFormPreview();
+    };
+
+    const updateLeaseFormPreview = () => {
+      const prevEl = slot.querySelector('#lfVatPreview');
+      if (!prevEl) return;
+      const bill = calcLeaseBillingAmounts({
+        propertyName: propName,
+        monthlyRent: typeSel.value === '전세' ? 0 : (parseNum(rentInp.value) || 0),
+        fixedMgmtFee: typeSel.value === '전세' ? 0 : (parseNum(mgmtInp.value) || 0),
+        vatMode: vatSel ? vatSel.value : 'none'
+      }, bizType);
+      const fees = (parseNum(brkInp.value) || 0) + (parseNum(pltInp.value) || 0) + (parseNum(othInp.value) || 0);
+      const parts = [];
+      if (bill.totalCollect > 0) {
+        parts.push(`수납 청구액 ${fmtNum(bill.totalCollect)}원${bill.vat > 0 ? ` (공급 ${fmtNum(bill.supply)} + 부가세 ${fmtNum(bill.vat)})` : ''}`);
+      }
+      if (fees > 0) parts.push(`계약 부대비용 합계 ${fmtNum(fees)}원`);
+      prevEl.textContent = parts.join(' · ');
+    };
+
+    typeSel.addEventListener('change', () => {
+      if (typeSel.value === '단기임대') cycleSel.value = 'lump_sum';
+      else cycleSel.value = 'monthly';
+      syncLeaseFormVis();
+    });
+    cycleSel.addEventListener('change', syncLeaseFormVis);
+    if (vatSel) vatSel.addEventListener('change', updateLeaseFormPreview);
+    syncLeaseFormVis();
+
+    const cancelForm = () => openInlineLeaseManager(container, reGroup, itemIdx, null);
+    slot.querySelector('#leaseFormCancelBtn').addEventListener('click', cancelForm);
+    slot.querySelector('#leaseFormCancelTopBtn').addEventListener('click', cancelForm);
+
+    slot.querySelector('#leaseFormSaveBtn').addEventListener('click', () => {
+      const startDate = (slot.querySelector('#lfStartDate').value || '').trim();
+      const endDate = (slot.querySelector('#lfEndDate').value || '').trim();
+      if (!startDate || !endDate) { showToast('계약 시작일과 만기일을 입력하세요.'); return; }
+      if (endDate < startDate) { showToast('계약 만기일은 시작일 이후여야 합니다.'); return; }
+
+      const lt = typeSel.value;
+      const isJeonse = lt === '전세';
+      const depAmt = parseNum(depInp.value) || 0;
+      const rentAmt = isJeonse ? 0 : (parseNum(rentInp.value) || 0);
+      if (depAmt <= 0 && rentAmt <= 0) { showToast('보증금 또는 월세(임대료) 중 하나 이상 입력하세요.'); return; }
+
+      const [depBank, depAcct] = (slot.querySelector('#lfDepositAcct').value || '현금|현금').split('|');
+      const convRate = Number(parseNum(slot.querySelector('#lfConvRate').value)) || 0;
+      const isEdit = editorState.mode === 'edit' && editorState.lease && editorState.lease.id;
+
+      const leaseObj = {
+        id: isEdit ? editorState.lease.id : `lease_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        propertyName: propName,
+        leaseType: lt,
+        status: isEdit ? (editorState.lease.status || 'active') : 'active',
+        user: (slot.querySelector('#lfUser').value || '본인'),
+        tenantName: (slot.querySelector('#lfTenantName').value || '').trim(),
+        platform: lt === '단기임대' ? (slot.querySelector('#lfPlatform').value || '').trim() : '',
+        startDate,
+        endDate,
+        depositReturnDate: isEdit ? (editorState.lease.depositReturnDate || '') : '',
+        deposit: depAmt,
+        conversionRate: convRate,
+        rentCycle: isJeonse ? 'monthly' : (cycleSel.value || 'monthly'),
+        monthlyRent: rentAmt,
+        vatMode: (vatAllowed && !isJeonse && vatSel) ? vatSel.value : 'none',
+        fixedMgmtFee: isJeonse ? 0 : (parseNum(mgmtInp.value) || 0),
+        payDay: Math.max(1, Math.min(31, Number(slot.querySelector('#lfPayDay').value) || 13)),
+        depositBank: depBank || '현금',
+        depositAcct: depAcct || '현금',
+        renewalType: slot.querySelector('#lfRenewalType').value || '신규',
+        parentContractId: editorState.parentId || (isEdit ? (editorState.lease.parentContractId || '') : ''),
+        brokerageFee: parseNum(brkInp.value) || 0,
+        platformFee: parseNum(pltInp.value) || 0,
+        otherFee: parseNum(othInp.value) || 0,
+        memo: (slot.querySelector('#lfMemo').value || '').trim(),
+        createdAt: isEdit ? (editorState.lease.createdAt || Date.now()) : Date.now()
+      };
+
+      if (!Array.isArray(state.leaseContracts)) state.leaseContracts = [];
+
+      // If renewing, close previous contract and handover deposit
+      if (editorState.mode === 'renew' && editorState.parentId) {
+        const prev = state.leaseContracts.find(l => l && l.id === editorState.parentId);
+        if (prev) {
+          prev.status = 'renewed';
+          prev.depositReturnDate = startDate;
+          syncLeaseDepositDebt(prev);
+        }
+      }
+
+      // If imported from legacy manual 보증금 debt, replace it cleanly so there is no duplicate deposit
+      if (editorState.legacyDebtId) {
+        state.debtTransactions = (state.debtTransactions || []).filter(t => t && t.id !== editorState.legacyDebtId);
+      }
+
+      if (isEdit) {
+        const idx = state.leaseContracts.findIndex(l => l && l.id === leaseObj.id);
+        if (idx >= 0) state.leaseContracts[idx] = leaseObj;
+        else state.leaseContracts.push(leaseObj);
+      } else {
+        state.leaseContracts.push(leaseObj);
+      }
+
+      syncLeaseDepositDebt(leaseObj);
+      recomputeAllDerivedLedgers();
+      saveState();
+      renderAssetDetailModal();
+      renderAll();
+      openInlineLeaseManager(container, reGroup, itemIdx, null);
+      showToast(isEdit ? '임대차 계약이 수정되었습니다.' : (editorState.mode === 'renew' ? '재계약이 등록되고 보증금이 승계되었습니다.' : '임대차 계약이 등록되었습니다.'));
+    });
+  }
+}
 
 /* ================= NATIONAL PENSION (국민연금) CARD & BASE EDITOR (v36.36) ================= */
 function buildNationalPensionCardHtml(penGroup) {

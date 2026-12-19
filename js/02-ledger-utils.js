@@ -1195,18 +1195,23 @@ function recomputePaymentCardHistoryFromLedger() {
 function recomputeVirtualRentIncome() {
   const virtualList = [];
   const monthlyVirtualMap = {};
+  const allDebtTxs = state.debtTransactions || [];
 
-  const depositDebts = (state.debtTransactions || []).filter(tx =>
+  const depositDebts = allDebtTxs.filter(tx =>
     tx.category === '임대보증금' && (tx.action || 'start') === 'start' && (Number(tx.amount) || 0) > 0 && (Number(tx.rate) || 0) > 0 && tx.startDate && tx.endDate
   );
 
   depositDebts.forEach(tx => {
     const effTerms = typeof resolveLoanEffectiveTermsAsOf === 'function'
-      ? resolveLoanEffectiveTermsAsOf(tx, state.debtTransactions || [], '9999-12-31')
+      ? resolveLoanEffectiveTermsAsOf(tx, allDebtTxs, '9999-12-31')
       : { endDate: tx.endDate, rate: Number(tx.rate) || 0 };
     const effEndDate = effTerms.endDate || tx.endDate;
+    const linkedRepays = allDebtTxs.filter(r =>
+      r && r.action === 'repay' && r.startDate &&
+      ((r.targetDebtId && r.targetDebtId === tx.id) || (tx.sourceLeaseId && r.sourceLeaseId === tx.sourceLeaseId))
+    );
     const [sy, sm, sd] = tx.startDate.split('-').map(Number);
-    const [ey, em, ed] = effEndDate.split('-').map(Number);
+    const [ey, em] = effEndDate.split('-').map(Number);
 
     let cy = sy, cm = sm;
     let guard = 0;
@@ -1214,17 +1219,21 @@ function recomputeVirtualRentIncome() {
       const day = Math.min(sd, daysInMonth(cy, cm));
       const iso = `${cy}-${pad2(cm)}-${pad2(day)}`;
       if (iso >= tx.startDate && iso <= effEndDate) {
+        const repaidSoFar = linkedRepays.reduce((s, r) => (r.startDate <= iso ? s + (Number(r.amount) || 0) : s), 0);
+        const remDep = Math.max(0, (Number(tx.amount) || 0) - repaidSoFar);
+        if (remDep <= 0) break;
         const moTerms = typeof resolveLoanEffectiveTermsAsOf === 'function'
-          ? resolveLoanEffectiveTermsAsOf(tx, state.debtTransactions || [], iso)
+          ? resolveLoanEffectiveTermsAsOf(tx, allDebtTxs, iso)
           : { rate: Number(tx.rate) || 0 };
         const effRate = Number(moTerms.rate) > 0 ? Number(moTerms.rate) : (Number(tx.rate) || 0);
-        const monthlyAmt = Math.round((Number(tx.amount) || 0) * (effRate / 100) / 12);
+        const monthlyAmt = Math.round(remDep * (effRate / 100) / 12);
         if (monthlyAmt <= 0) { cm += 1; if (cm > 12) { cm = 1; cy += 1; } guard += 1; continue; }
         const ym = ymKey(cy, cm);
         monthlyVirtualMap[ym] = (monthlyVirtualMap[ym] || 0) + monthlyAmt;
         virtualList.push({
           id: `vinc_${tx.id}_${ym}`,
           sourceDebtId: tx.id,
+          sourceLeaseId: tx.sourceLeaseId || '',
           isVirtual: true,
           noCashflow: true,
           date: iso,
@@ -1235,10 +1244,10 @@ function recomputeVirtualRentIncome() {
           bank: '장부상 수익',
           account: '현금흐름 없음',
           amount: monthlyAmt,
-          rate: Number(tx.rate) || 0,
-          depositAmount: Number(tx.amount) || 0,
+          rate: effRate,
+          depositAmount: remDep,
           includeTax: false,
-          memo: `${tx.propertyName || '임대보증금'} 보증금 ${fmtCompact(tx.amount)} × 연 ${Number(tx.rate).toFixed(2)}% ÷ 12`,
+          memo: `${tx.propertyName || '임대보증금'} 보증금 ${fmtCompact(remDep)} × 연 ${effRate.toFixed(2)}% ÷ 12`,
           createdAt: 0
         });
       }
@@ -1349,6 +1358,433 @@ function recomputeVirtualRentIncome() {
       rentCat.reason = `임대 월세 등 사업소득에 임대보증금 전월세전환 가상수익(+${fmtNum(curVirt)}원, 장부상 수익)이 합산되었습니다.`;
     }
   }
+
+  if (typeof syncRealEstateItemsWithLeases === 'function') {
+    syncRealEstateItemsWithLeases();
+  }
+}
+
+/* ================= REAL ESTATE LEASE CONTRACT ENGINE (v36.80) =================
+   Manages leaseContracts (전세/반전세/월세/단기임대), property-level business VAT status,
+   deposit debt auto-sync, monthly/lump-sum rent collection confirmation, and contract fees.
+*/
+function getPropertyBizTaxType(propertyName) {
+  const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+  if (!reGrp || !Array.isArray(reGrp.items)) return 'none';
+  const hit = reGrp.items.find(it => it && it.name === propertyName);
+  return (hit && hit.bizTaxType) || 'none';
+}
+
+function getBizTaxLabel(bizTaxType) {
+  if (bizTaxType === 'general') return '일반과세자(VAT 10%)';
+  if (bizTaxType === 'simplified') return '간이과세자';
+  return '비사업자(면세)';
+}
+
+function calcLeaseBillingAmounts(lease, overrideBizTax = null) {
+  const rent = Math.max(0, Number(lease && lease.monthlyRent) || 0);
+  const mgmt = Math.max(0, Number(lease && lease.fixedMgmtFee) || 0);
+  const bizType = overrideBizTax !== null ? overrideBizTax : getPropertyBizTaxType(lease && lease.propertyName);
+  const vatAllowed = bizType === 'general' || bizType === 'simplified';
+  const vMode = vatAllowed ? ((lease && lease.vatMode) || 'none') : 'none';
+
+  let supply = rent;
+  let vat = 0;
+  let totalRent = rent;
+  if (rent > 0 && vMode === 'excluded') {
+    supply = rent;
+    vat = Math.round(rent * 0.1);
+    totalRent = supply + vat;
+  } else if (rent > 0 && vMode === 'included') {
+    totalRent = rent;
+    supply = Math.round(rent / 1.1);
+    vat = totalRent - supply;
+  }
+  return {
+    bizType,
+    vatAllowed,
+    vatMode: vMode,
+    supply,
+    vat,
+    totalRent,
+    mgmt,
+    totalCollect: totalRent + mgmt
+  };
+}
+
+function getLeaseTotalFees(lease) {
+  if (!lease) return 0;
+  return Math.max(0, Number(lease.brokerageFee) || 0)
+    + Math.max(0, Number(lease.platformFee) || 0)
+    + Math.max(0, Number(lease.otherFee) || 0);
+}
+
+function calcLeaseDDay(endDateIso, refIso = null) {
+  if (!endDateIso) return null;
+  const base = refIso || getTodayISO();
+  const [y1, m1, d1] = base.split('-').map(Number);
+  const [y2, m2, d2] = endDateIso.split('-').map(Number);
+  if (!y1 || !y2) return null;
+  const t1 = Date.UTC(y1, (m1 || 1) - 1, d1 || 1);
+  const t2 = Date.UTC(y2, (m2 || 1) - 1, d2 || 1);
+  return Math.round((t2 - t1) / 86400000);
+}
+
+function syncLeaseDepositDebt(lease) {
+  if (!lease || !lease.id) return;
+  if (!Array.isArray(state.debtTransactions)) state.debtTransactions = [];
+
+  const dep = Math.max(0, Number(lease.deposit) || 0);
+  const convRate = Number(lease.conversionRate) >= 0 ? Number(lease.conversionRate) : (Number(state.rentConversionRate) || 0);
+  const startIdx = state.debtTransactions.findIndex(t => t && t.sourceLeaseId === lease.id && (t.action || 'start') === 'start');
+  const repayIdx = state.debtTransactions.findIndex(t => t && t.sourceLeaseId === lease.id && t.action === 'repay');
+
+  if (dep <= 0) {
+    state.debtTransactions = state.debtTransactions.filter(t => !(t && t.sourceLeaseId === lease.id));
+    return;
+  }
+
+  const startId = startIdx >= 0 ? state.debtTransactions[startIdx].id : `dtx_l_${lease.id}`;
+  const startObj = {
+    id: startId,
+    sourceLeaseId: lease.id,
+    action: 'start',
+    adjustMode: '',
+    startDate: lease.startDate || getTodayISO(),
+    endDate: lease.endDate || '',
+    debtor: lease.user || (state.users && state.users[0] && state.users[0].name) || '본인',
+    creditor: lease.tenantName || '',
+    category: '임대보증금',
+    propertyName: lease.propertyName || '',
+    bank: lease.depositBank || '사인간거래',
+    account: lease.depositAcct || '계좌이체',
+    amount: dep,
+    rate: convRate,
+    repayType: 'bullet',
+    creditLimit: 0,
+    interestDay: 0,
+    interestMode: '',
+    loanKind: '',
+    collateralType: '',
+    collateralAsset: '',
+    targetDebtId: '',
+    repayMode: '',
+    payBank: '',
+    payAccount: '',
+    memo: `[임대계약] ${lease.leaseType || '임대'}${lease.tenantName ? ` · ${lease.tenantName}` : ''}`,
+    createdAt: startIdx >= 0 ? (state.debtTransactions[startIdx].createdAt || Date.now()) : (lease.createdAt || Date.now())
+  };
+
+  if (startIdx >= 0) state.debtTransactions[startIdx] = startObj;
+  else state.debtTransactions.push(startObj);
+
+  const isClosed = lease.status === 'ended' || lease.status === 'renewed';
+  const returnDate = lease.depositReturnDate || lease.endDate || '';
+  if (isClosed && returnDate) {
+    const repayObj = {
+      id: repayIdx >= 0 ? state.debtTransactions[repayIdx].id : `dtx_lr_${lease.id}`,
+      sourceLeaseId: lease.id,
+      action: 'repay',
+      adjustMode: '',
+      startDate: returnDate,
+      endDate: '',
+      debtor: startObj.debtor,
+      creditor: startObj.creditor,
+      category: '임대보증금',
+      propertyName: startObj.propertyName,
+      bank: startObj.bank,
+      account: startObj.account,
+      amount: dep,
+      rate: 0,
+      repayType: 'bullet',
+      creditLimit: 0,
+      interestDay: 0,
+      interestMode: '',
+      loanKind: '',
+      collateralType: '',
+      collateralAsset: '',
+      targetDebtId: startId,
+      repayMode: 'maturity',
+      payBank: '',
+      payAccount: '',
+      memo: lease.status === 'renewed' ? `[재계약 정산] ${lease.tenantName || '임차인'} 보증금 승계` : `[퇴거 반환] ${lease.tenantName || '임차인'} 보증금 반환`,
+      createdAt: repayIdx >= 0 ? (state.debtTransactions[repayIdx].createdAt || Date.now()) : (Date.now() + 1)
+    };
+    const curRepayIdx = state.debtTransactions.findIndex(t => t && t.sourceLeaseId === lease.id && t.action === 'repay');
+    if (curRepayIdx >= 0) state.debtTransactions[curRepayIdx] = repayObj;
+    else state.debtTransactions.push(repayObj);
+  } else if (repayIdx >= 0) {
+    state.debtTransactions = state.debtTransactions.filter(t => !(t && t.sourceLeaseId === lease.id && t.action === 'repay'));
+  }
+}
+
+function getLeaseScheduleItems(lease, upToYM = null) {
+  if (!lease || !lease.id || !lease.startDate) return [];
+  const bill = calcLeaseBillingAmounts(lease);
+  if (bill.totalCollect <= 0) return [];
+
+  const cutoffYM = upToYM || ymKey(state.currentYear, state.currentMonth);
+  const incList = state.incomeTransactions || [];
+  const findPaid = (tKey) => incList.find(t => t && t.sourceLeaseId === lease.id && t.leaseTargetKey === tKey) || null;
+
+  if (lease.rentCycle === 'lump_sum') {
+    const ym = (lease.startDate || '').slice(0, 7);
+    if (ym > cutoffYM) return [];
+    const paidTx = findPaid('lump');
+    return [{
+      leaseId: lease.id,
+      propertyName: lease.propertyName,
+      tenantName: lease.tenantName || '',
+      leaseType: lease.leaseType || '단기임대',
+      platform: lease.platform || '',
+      targetKey: 'lump',
+      label: `${lease.startDate} ~ ${lease.endDate || ''} (일시정산)`,
+      dueDate: lease.startDate,
+      ym,
+      ...bill,
+      paid: !!paidTx,
+      paidTx
+    }];
+  }
+
+  const endLim = lease.depositReturnDate || lease.endDate || `${cutoffYM}-31`;
+  const [sy, sm] = lease.startDate.split('-').map(Number);
+  const [ey, em] = endLim.split('-').map(Number);
+  if (!sy || !sm || !ey || !em) return [];
+
+  const payDay = Math.max(1, Math.min(31, Number(lease.payDay) || Number(lease.startDate.slice(8, 10)) || 1));
+  const items = [];
+  let cy = sy, cm = sm, guard = 0;
+  while ((cy < ey || (cy === ey && cm <= em)) && guard < 120) {
+    const ym = ymKey(cy, cm);
+    if (ym > cutoffYM) break;
+    const d = Math.min(payDay, daysInMonth(cy, cm));
+    const dueDate = `${cy}-${pad2(cm)}-${pad2(d)}`;
+    if (dueDate >= lease.startDate.slice(0, 7) + '-01' && ym <= endLim.slice(0, 7)) {
+      const paidTx = findPaid(ym);
+      items.push({
+        leaseId: lease.id,
+        propertyName: lease.propertyName,
+        tenantName: lease.tenantName || '',
+        leaseType: lease.leaseType || '월세',
+        platform: lease.platform || '',
+        targetKey: ym,
+        label: `${cy}.${pad2(cm)} (${payDay}일)`,
+        dueDate,
+        ym,
+        ...bill,
+        paid: !!paidTx,
+        paidTx
+      });
+    }
+    cm += 1;
+    if (cm > 12) { cm = 1; cy += 1; }
+    guard += 1;
+  }
+  return items;
+}
+
+function getAllPendingLeaseCollections(y, m, filterUserFn = null) {
+  const curYM = ymKey(y, m);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const leases = (state.leaseContracts || []).filter(l => l && passUser(l.user));
+  const pending = [];
+  const curMonthAll = [];
+  leases.forEach(lease => {
+    const sched = getLeaseScheduleItems(lease, curYM);
+    sched.forEach(item => {
+      if (item.ym === curYM) curMonthAll.push(item);
+      if (!item.paid && (lease.status === 'active' || item.ym === curYM)) {
+        pending.push(item);
+      }
+    });
+  });
+  pending.sort((a, b) => (b.dueDate || '').localeCompare(a.dueDate || ''));
+  return { pending, curMonthAll };
+}
+
+function confirmLeaseRentCollection(leaseId, targetKey, collectDateIso = null) {
+  const lease = (state.leaseContracts || []).find(l => l && l.id === leaseId);
+  if (!lease) return { ok: false, error: '계약 정보를 찾을 수 없습니다.' };
+  if (!Array.isArray(state.incomeTransactions)) state.incomeTransactions = [];
+
+  const dup = state.incomeTransactions.find(t => t && t.sourceLeaseId === leaseId && t.leaseTargetKey === targetKey);
+  if (dup) return { ok: false, error: '이미 수납 확인된 회차입니다.' };
+
+  const bill = calcLeaseBillingAmounts(lease);
+  if (bill.totalCollect <= 0) return { ok: false, error: '수납할 임대료/관리비가 없습니다.' };
+
+  const payDay = Math.max(1, Math.min(31, Number(lease.payDay) || 1));
+  let dt = collectDateIso;
+  if (!dt) {
+    if (targetKey === 'lump') dt = lease.startDate || getTodayISO();
+    else {
+      const [yy, mm] = targetKey.split('-').map(Number);
+      dt = `${yy}-${pad2(mm)}-${pad2(Math.min(payDay, daysInMonth(yy, mm)))}`;
+    }
+  }
+
+  const periodTag = targetKey === 'lump' ? `${lease.startDate}~${lease.endDate || ''}` : targetKey;
+  const vatTag = bill.vat > 0 ? ` (공급 ${fmtCompact(bill.supply)} + VAT ${fmtCompact(bill.vat)})` : '';
+  const platformTag = lease.platform ? `[${lease.platform}] ` : '';
+  const bank = lease.depositBank || '현금';
+  const account = lease.depositAcct || '현금';
+  const nowTs = Date.now();
+
+  if (bill.totalRent > 0) {
+    state.incomeTransactions.push({
+      id: `itx_lease_${nowTs}_${Math.random().toString(36).slice(2, 6)}`,
+      date: dt,
+      user: lease.user || '본인',
+      cat1: '사업소득',
+      cat2: '임대월세',
+      bank,
+      account,
+      amount: bill.totalRent,
+      includeTax: true,
+      sourceLeaseId: lease.id,
+      leaseTargetKey: targetKey,
+      leasePropertyName: lease.propertyName || '',
+      leaseSupplyAmt: bill.supply,
+      leaseVatAmt: bill.vat,
+      memo: `${platformTag}${lease.propertyName || '임대'} ${periodTag} ${lease.leaseType === '단기임대' ? '단기임대' : '월세'}${lease.tenantName ? ` (${lease.tenantName})` : ''}${vatTag}`,
+      createdAt: nowTs
+    });
+  }
+
+  if (bill.mgmt > 0) {
+    state.incomeTransactions.push({
+      id: `itx_lmgmt_${nowTs + 1}_${Math.random().toString(36).slice(2, 6)}`,
+      date: dt,
+      user: lease.user || '본인',
+      cat1: '사업소득',
+      cat2: '관리비정산',
+      bank,
+      account,
+      amount: bill.mgmt,
+      includeTax: false,
+      sourceLeaseId: lease.id,
+      leaseTargetKey: `${targetKey}:mgmt`,
+      leasePropertyName: lease.propertyName || '',
+      memo: `${lease.propertyName || '임대'} ${periodTag} 관리비 정산${lease.tenantName ? ` (${lease.tenantName})` : ''}`,
+      createdAt: nowTs + 1
+    });
+  }
+
+  recomputeAllDerivedLedgers();
+  saveState();
+  return { ok: true, totalCollect: bill.totalCollect, vat: bill.vat };
+}
+
+function undoLeaseRentCollection(leaseId, targetKey) {
+  const before = (state.incomeTransactions || []).length;
+  state.incomeTransactions = (state.incomeTransactions || []).filter(t =>
+    !(t && t.sourceLeaseId === leaseId && (t.leaseTargetKey === targetKey || t.leaseTargetKey === `${targetKey}:mgmt`))
+  );
+  if (state.incomeTransactions.length === before) return false;
+  recomputeAllDerivedLedgers();
+  saveState();
+  return true;
+}
+
+function recordLeaseFeeAsExpense(leaseId) {
+  const lease = (state.leaseContracts || []).find(l => l && l.id === leaseId);
+  if (!lease) return { ok: false, error: '계약 정보를 찾을 수 없습니다.' };
+  const totalFees = getLeaseTotalFees(lease);
+  if (totalFees <= 0) return { ok: false, error: '등록된 계약 수수료·비용이 없습니다.' };
+  if (!Array.isArray(state.expenseTransactions)) state.expenseTransactions = [];
+  const exists = state.expenseTransactions.some(t => t && t.sourceLeaseFeeId === leaseId);
+  if (exists) return { ok: false, error: '이미 지출 내역으로 반영된 계약 비용입니다.' };
+
+  const parts = [];
+  if (Number(lease.brokerageFee) > 0) parts.push(`중개 ${fmtCompact(lease.brokerageFee)}`);
+  if (Number(lease.platformFee) > 0) parts.push(`플랫폼 ${fmtCompact(lease.platformFee)}`);
+  if (Number(lease.otherFee) > 0) parts.push(`기타 ${fmtCompact(lease.otherFee)}`);
+
+  const hasBank = lease.depositBank && lease.depositBank !== '현금' && lease.depositAcct && lease.depositAcct !== '현금';
+  state.expenseTransactions.push({
+    id: `etx_lfee_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: lease.startDate || getTodayISO(),
+    user: lease.user || '본인',
+    cat1: '세금/납부',
+    cat2: '납부',
+    cat3: '수수료',
+    payType: hasBank ? '계좌이체' : '현금',
+    payInst: hasBank ? lease.depositBank : '현금',
+    payProd: hasBank ? lease.depositAcct : '현금',
+    amount: totalFees,
+    benefit: 0,
+    benefitAuto: false,
+    netAmount: totalFees,
+    includeTax: false,
+    syncAccountBalance: hasBank,
+    sourceLeaseFeeId: lease.id,
+    memo: `[임대계약 비용] ${lease.propertyName || ''} ${lease.tenantName || ''} (${parts.join(' · ')})`.trim(),
+    createdAt: Date.now()
+  });
+
+  recomputeAllDerivedLedgers();
+  saveState();
+  return { ok: true, amount: totalFees };
+}
+
+function computeLeaseContractStats(lease) {
+  const collectedTxs = (state.incomeTransactions || []).filter(t => t && t.sourceLeaseId === lease.id);
+  const collectedGross = collectedTxs.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const collectedVat = collectedTxs.reduce((s, t) => s + (Number(t.leaseVatAmt) || 0), 0);
+  const totalFees = getLeaseTotalFees(lease);
+  const feeRecorded = (state.expenseTransactions || []).some(t => t && t.sourceLeaseFeeId === lease.id);
+  const netCashProfit = collectedGross - collectedVat - totalFees;
+  return {
+    collectedCount: collectedTxs.filter(t => !String(t.leaseTargetKey || '').endsWith(':mgmt')).length,
+    collectedGross,
+    collectedVat,
+    totalFees,
+    feeRecorded,
+    netCashProfit
+  };
+}
+
+function syncRealEstateItemsWithLeases() {
+  const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+  if (!reGrp || !Array.isArray(reGrp.items)) return;
+  const allLeases = state.leaseContracts || [];
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const todayIso = getTodayISO();
+
+  reGrp.items.forEach(it => {
+    if (!it) return;
+    if (!it.bizTaxType) it.bizTaxType = 'none';
+    const propLeases = allLeases.filter(l => l && l.propertyName === it.name);
+    if (!propLeases.length) {
+      it._leaseCount = 0;
+      it._activeLease = null;
+      it._leaseDDay = null;
+      it._pendingRentCount = 0;
+      return;
+    }
+    const activeLeases = propLeases
+      .filter(l => l.status === 'active')
+      .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''));
+    const primary = activeLeases[0] || null;
+    it._leaseCount = propLeases.length;
+    it._activeLease = primary;
+    it._leaseDDay = (primary && primary.endDate) ? calcLeaseDDay(primary.endDate, todayIso) : null;
+
+    if (primary) {
+      const bill = calcLeaseBillingAmounts(primary, it.bizTaxType);
+      it.monthlyRent = primary.rentCycle === 'lump_sum' ? 0 : bill.totalRent;
+    }
+
+    let pendingCnt = 0;
+    propLeases.forEach(l => {
+      if (l.status !== 'active') return;
+      const sched = getLeaseScheduleItems(l, curYM);
+      pendingCnt += sched.filter(s => !s.paid).length;
+    });
+    it._pendingRentCount = pendingCnt;
+  });
 }
 
 function getVirtualIncomeForMonth(y, m) {
@@ -2777,6 +3213,7 @@ function recomputeRealEstateFromLedger() {
         name: propName,
         location: (prev && prev.location) || tx.bank || '직접입력',
         propType: (prev && prev.propType) || '부동산',
+        bizTaxType: (prev && prev.bizTaxType) || 'none',
         buyPrice: buyAmt,
         currentValue: (prev && Number(prev.currentValue) > 0 && prev.buyPrice === buyAmt) ? Number(prev.currentValue) : ((prev && prev.lastRealPriceDate && Number(prev.currentValue) > 0) ? Number(prev.currentValue) : buyAmt),
         deposit: (prev && Number(prev.deposit)) || 0,

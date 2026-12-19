@@ -291,6 +291,30 @@ function renderIncomeSubAnalysis() {
       }
     }
 
+    let leaseStripHtml = '';
+    if ((cat.id === 'inc_3' || cat.name === '사업소득') && typeof getAllPendingLeaseCollections === 'function') {
+      const { pending, curMonthAll } = getAllPendingLeaseCollections(y, m, ufActive ? isUserSelected : null);
+      const ytdVatSum = (state.incomeTransactions || [])
+        .filter(t => t && t.sourceLeaseId && Number(t.leaseVatAmt) > 0 && (t.date || '').startsWith(yearPrefix) && (t.date || '').slice(0, 7) <= curKey && isUserSelected(t.user || primaryUser))
+        .reduce((s, t) => s + (Number(t.leaseVatAmt) || 0), 0);
+      if (pending.length || curMonthAll.length || ytdVatSum > 0) {
+        const pendingChips = pending.slice(0, 4).map(it => {
+          const vatNote = it.vat > 0 ? ` · VAT ${fmtCompact(it.vat)}` : '';
+          return `<span class="lease-pending-chip"><span>${it.propertyName} ${it.label} <strong>${fmtNum(it.totalCollect)}원</strong>${vatNote}</span><button type="button" class="btn-mini accent" data-inc-lease-confirm="${it.leaseId}" data-inc-lease-key="${it.targetKey}" style="padding:2px 7px; font-size:10.5px;">수납확인</button></span>`;
+        }).join('');
+        leaseStripHtml = `
+          <div class="payroll-mini-strip" style="flex-direction:column; align-items:stretch; gap:6px;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span class="payroll-link-pill" style="background:${pending.length ? 'var(--col-debt)' : 'var(--col-teal)'};">임대계약 수납 ${pending.length ? `대기 ${pending.length}건` : '당월 완료'}</span>
+              ${ytdVatSum > 0 ? `<span>${y}년 부가세 예수금(1~${m}월) <strong style="color:var(--col-debt);">${fmtNum(ytdVatSum)}원</strong></span>` : ''}
+              <button type="button" class="btn-mini" id="jumpReLeaseFromIncBtn" style="margin-left:auto;">부동산 계약관리 ▸</button>
+            </div>
+            ${pendingChips ? `<div class="lease-pending-chip-list">${pendingChips}${pending.length > 4 ? `<span style="font-size:11px; color:var(--text-muted);">외 ${pending.length - 4}건</span>` : ''}</div>` : ''}
+          </div>
+        `;
+      }
+    }
+
     let penTaxStripHtml = '';
     if ((cat.id === 'inc_5' || cat.name === '연금소득') && typeof computePensionIncomeTaxSummary === 'function') {
       const penIncTax = computePensionIncomeTaxSummary(y, m, ufActive ? isUserSelected : null);
@@ -322,6 +346,7 @@ function renderIncomeSubAnalysis() {
         <div class="inst-body">
           ${payrollStripHtml}
           ${finTaxStripHtml}
+          ${leaseStripHtml}
           ${penTaxStripHtml}
           ${subRowsHtml}
         </div>
@@ -383,6 +408,26 @@ function renderIncomeSubAnalysis() {
   document.querySelectorAll('#expenseAnalysisContainer .inc-inst-header').forEach(hdr => {
     hdr.addEventListener('click', () => hdr.parentElement.classList.toggle('collapsed'));
   });
+  document.querySelectorAll('#expenseAnalysisContainer [data-inc-lease-confirm]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const res = confirmLeaseRentCollection(btn.dataset.incLeaseConfirm, btn.dataset.incLeaseKey);
+      if (res && res.ok) {
+        renderAll();
+        showToast(`임대료 ${fmtNum(res.totalCollect)}원 수납이 수입에 반영되었습니다.${res.vat > 0 ? ` (VAT ${fmtNum(res.vat)}원 포함)` : ''}`);
+      } else {
+        showToast((res && res.error) || '수납 처리에 실패했습니다.');
+      }
+    });
+  });
+  const jumpLeaseBtn = document.getElementById('jumpReLeaseFromIncBtn');
+  if (jumpLeaseBtn) {
+    jumpLeaseBtn.addEventListener('click', () => {
+      const invNav = document.querySelector('.nav-btn[data-tab="invest"]');
+      if (invNav) invNav.click();
+      if (typeof openAssetDetailModal === 'function') openAssetDetailModal('ast_re');
+    });
+  }
+
   const jumpBtn = document.getElementById('jumpPayrollInputBtn');
   if (jumpBtn) {
     jumpBtn.addEventListener('click', () => {

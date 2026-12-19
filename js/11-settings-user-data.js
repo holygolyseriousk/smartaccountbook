@@ -39,6 +39,7 @@ function propagateUserRename(oldName, newName) {
   (state.expenseTransactions || []).forEach(tx => { if (tx.user === oldName) tx.user = newName; });
   (state.incomeTransactions || []).forEach(tx => { if (tx.user === oldName) tx.user = newName; });
   (state.virtualIncomeTransactions || []).forEach(tx => { if (tx.user === oldName) tx.user = newName; });
+  (state.leaseContracts || []).forEach(l => { if (l.user === oldName) l.user = newName; });
   (state.debtTransactions || []).forEach(tx => { if (tx.debtor === oldName) tx.debtor = newName; });
   (state.assetTransactions || []).forEach(tx => { if (tx.owner === oldName) tx.owner = newName; });
   (state.payrollRecords || []).forEach(p => { if (p.user === oldName) p.user = newName; });
@@ -693,6 +694,7 @@ function zeroAllDataOnly(targetState) {
   targetState.incomeTransactions = [];
   targetState.debtTransactions = [];
   targetState.assetTransactions = [];
+  targetState.leaseContracts = [];
   targetState.virtualIncomeTransactions = [];
   targetState.autoDepositInterestTxs = [];
   targetState.payrollRecords = [];
@@ -864,9 +866,10 @@ const DATA_TX_META = {
   securities: { label: '증권', key: 'secTransactions',     dateField: 'date' },
   asset:      { label: '자산', key: 'assetTransactions',   dateField: 'date' },
   debt:       { label: '부채', key: 'debtTransactions',    dateField: 'startDate' },
-  payroll:    { label: '급여명세서', key: 'payrollRecords', dateField: 'payDate' }
+  payroll:    { label: '급여명세서', key: 'payrollRecords', dateField: 'payDate' },
+  lease:      { label: '임대계약', key: 'leaseContracts',   dateField: 'startDate' }
 };
-const ALL_TX_TYPES = ['expense', 'income', 'securities', 'asset', 'debt', 'payroll'];
+const ALL_TX_TYPES = ['expense', 'income', 'securities', 'asset', 'debt', 'payroll', 'lease'];
 
 let selectedExportCats = new Set(ALL_TX_TYPES);
 let dataExpStartIso = '';
@@ -1093,7 +1096,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.79',
+    appVersion: 'v36.80',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1451,6 +1454,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
         name: it.name || '',
         location: it.location || '',
         propType: it.propType || '부동산',
+        bizTaxType: it.bizTaxType || 'none',
         currentValue: Number(it.currentValue) || 0,
         deposit: Number(it.deposit) || 0,
         monthlyRent: Number(it.monthlyRent) || 0,
@@ -1489,7 +1493,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.79',
+    appVersion: 'v36.80',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1632,6 +1636,24 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
       return;
     }
 
+    if (typeKey === 'lease') {
+      if (mode === 'replace') {
+        state.leaseContracts = incoming;
+        addedTotal += incoming.length;
+      } else {
+        const existingIds = new Set(state.leaseContracts.map(l => l.id));
+        incoming.forEach(l => {
+          if (!l.id || !existingIds.has(l.id)) {
+            if (!l.id) l.id = `lease_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            state.leaseContracts.push(l);
+            existingIds.add(l.id);
+            addedTotal++;
+          }
+        });
+      }
+      return;
+    }
+
     if (typeKey === 'securities') {
       if (mode === 'replace') {
         state.secTransactions = incoming;
@@ -1720,6 +1742,7 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
           if (target) {
             if (rm.location) target.location = rm.location;
             if (rm.propType) target.propType = rm.propType;
+            if (rm.bizTaxType) target.bizTaxType = rm.bizTaxType;
             if (Number(rm.currentValue) > 0) target.currentValue = Number(rm.currentValue);
             if (Number(rm.deposit) > 0) target.deposit = Number(rm.deposit);
             if (Number(rm.monthlyRent) > 0) target.monthlyRent = Number(rm.monthlyRent);

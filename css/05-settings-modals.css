@@ -3011,3 +3011,239 @@
   background: rgba(248, 113, 113, 0.15);
   border-color: rgba(248, 113, 113, 0.42);
 }
+
+/* ================= v36.80: 부동산 임대차 계약 관리 · 수납확인 · 사업자/부가세 UI ================= */
+.lease-biz-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  vertical-align: middle;
+}
+.lease-biz-pill.general {
+  background: rgba(217, 119, 6, 0.14);
+  color: var(--col-debt);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+}
+.lease-biz-pill.simp {
+  background: rgba(124, 58, 237, 0.12);
+  color: var(--col-purple);
+  border: 1px solid rgba(124, 58, 237, 0.3);
+}
+.lease-biz-pill.none {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.lease-dday-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--col-asset);
+}
+.lease-dday-pill.warn {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+}
+.lease-dday-pill.overdue {
+  background: rgba(240, 68, 82, 0.15);
+  color: var(--col-expense);
+}
+
+.lease-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 800;
+}
+.lease-status-pill.active,
+.lease-status-pill.paid {
+  background: rgba(22, 163, 74, 0.14);
+  color: var(--col-income);
+}
+.lease-status-pill.pending {
+  background: rgba(240, 68, 82, 0.14);
+  color: var(--col-expense);
+}
+.lease-status-pill.renewed {
+  background: rgba(13, 148, 136, 0.14);
+  color: var(--col-teal);
+}
+.lease-status-pill.ended {
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.lease-type-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--col-asset);
+}
+
+.lease-section-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 9px;
+}
+.lease-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+.lease-sched-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.lease-sched-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.lease-sched-row.pending {
+  border-left: 3px solid var(--col-expense);
+}
+.lease-sched-row.paid {
+  border-left: 3px solid var(--col-income);
+  opacity: 0.88;
+}
+.lease-sched-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-sub);
+}
+
+.lease-cards-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.lease-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lease-card.active {
+  border-left: 3.5px solid var(--col-income);
+}
+.lease-card.renewed {
+  border-left: 3.5px solid var(--col-teal);
+  opacity: 0.85;
+}
+.lease-card.ended {
+  border-left: 3.5px solid var(--border);
+  opacity: 0.72;
+}
+.lease-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.lease-card-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.lease-card-btns {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.lease-card-meta {
+  font-size: 11.5px;
+  color: var(--text-sub);
+  line-height: 1.45;
+}
+.lease-card-stats {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-sub);
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--border);
+}
+.lease-card-memo {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.lease-form-box {
+  background: var(--surface);
+  border: 1px solid var(--col-asset);
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+.lease-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 7px;
+}
+.lease-form-grid.cols-3 {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+}
+.lease-fee-fieldset {
+  margin-top: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.lease-pending-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.lease-pending-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
