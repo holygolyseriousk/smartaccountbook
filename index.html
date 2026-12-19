@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.83" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.83" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.83" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.83" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.83" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.83" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.84" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.84" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.84" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.84" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.84" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.84" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.83</span>
+      <span class="version-text">v36.84</span>
     </div>
   </header>
 
@@ -216,6 +216,9 @@
                 <button type="button" id="expDiscountToggleBtn" class="color-toggle-btn off" title="추가 할인 적용/해제">미적용</button>
               </div>
             </div>
+
+            <!-- 실시간 맞춤 카드 추천 Top 2 (v36.84: 최대혜택 · 실적배분) -->
+            <div id="expCardRecBox" class="exp-card-rec-box" style="display:none;"></div>
 
             <!-- 하단 옵션(체크박스 대신 색버튼) + 메모 -->
             <div class="exp-options-row">
@@ -1746,6 +1749,14 @@
                 <input type="hidden" id="acctCardPerfBasisVal" value="prev_perf" />
               </div>
               <div class="field" style="grid-column: 1 / -1;">
+                <label>지출 입력 카드 추천 포함 여부 (장롱·전용카드는 제외)</label>
+                <div class="svc-seg" id="acctCardRecSeg">
+                  <button type="button" class="svc-seg-btn active" data-card-rec="include">★ 추천 포함</button>
+                  <button type="button" class="svc-seg-btn" data-card-rec="exclude">추천 제외</button>
+                </div>
+                <input type="hidden" id="acctCardRecVal" value="include" />
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
                 <label id="acctCardPerfLabel">전월실적 구간 (만원, 쉼표구분 · <strong>0 또는 비움 = 무실적 카드</strong>)</label>
                 <input type="text" id="acctCardPerfInput" placeholder="예: 30, 50, 100 (무실적 카드는 0 또는 비움)" />
                 <div id="acctCardTierLimitsBox" class="tier-editor-box" style="display:none;"></div>
@@ -2271,17 +2282,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.83"></script>
-  <script src="js/02-ledger-utils.js?v=36.83"></script>
-  <script src="js/03-dashboard.js?v=36.83"></script>
-  <script src="js/04-analysis.js?v=36.83"></script>
-  <script src="js/05-invest.js?v=36.83"></script>
-  <script src="js/06-input-expense.js?v=36.83"></script>
-  <script src="js/07-input-income-payroll.js?v=36.83"></script>
-  <script src="js/08-input-asset-debt.js?v=36.83"></script>
-  <script src="js/09-input-securities.js?v=36.83"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.83"></script>
-  <script src="js/11-settings-user-data.js?v=36.83"></script>
-  <script src="js/12-app-init.js?v=36.83"></script>
+  <script src="js/01-state.js?v=36.84"></script>
+  <script src="js/02-ledger-utils.js?v=36.84"></script>
+  <script src="js/03-dashboard.js?v=36.84"></script>
+  <script src="js/04-analysis.js?v=36.84"></script>
+  <script src="js/05-invest.js?v=36.84"></script>
+  <script src="js/06-input-expense.js?v=36.84"></script>
+  <script src="js/07-input-income-payroll.js?v=36.84"></script>
+  <script src="js/08-input-asset-debt.js?v=36.84"></script>
+  <script src="js/09-input-securities.js?v=36.84"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.84"></script>
+  <script src="js/11-settings-user-data.js?v=36.84"></script>
+  <script src="js/12-app-init.js?v=36.84"></script>
 </body>
 </html>

@@ -914,6 +914,387 @@ function updateExpBenefitAndPreview() {
     <span>실결제금액: <strong style="color:var(--col-expense);">${fmtNum(netAmt)}원</strong>${fxNote}${discAmt > 0 ? ` (할인 -${fmtNum(discAmt)}원)` : ''}${monthlyPart}${voucherChargePreviewHtml}</span>
     <span>${bTypeLabel} 혜택: <strong style="color:${mutedBen ? 'var(--text-muted)' : (bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)')};">+${fmtNum(benAmt)}원</strong> ${previewNotes.join(' ')} · ${perfTxt}${taxBadgeHtml}</span>
   `;
+  if (typeof renderExpCardRecommendations === 'function') {
+    renderExpCardRecommendations({
+      dateIso: curDateIso,
+      cat1: c1,
+      cat2: c2,
+      cat3: c3,
+      netAmt,
+      isOverseas: expOverseas,
+      curPayType: pt,
+      curPayInst: inst,
+      curPayProd: prod,
+      excludeTxId: editingExpTxId
+    });
+  }
+}
+
+/* ================= SMART CARD RECOMMENDATION ENGINE (v36.84) =================
+   Recommends Top 2 credit/check cards in real time based on:
+   (1) Maximum immediate discount/point benefit (after prev-month tier, per-tx, daily & monthly caps)
+   (2) Optimal current-month performance tier allocation (excluding perfExcludedCats)
+*/
+function isCardIncludedInRecommend(prod, instName = '', cardType = '신용카드', refDateIso = null) {
+  if (!prod) return false;
+  if (prod.excludeFromRecommend === true) return false;
+  if (prod.excludeFromRecommend === false) return true;
+  // Auto default for untouched legacy cards: ON if card has benefit rules, perf tiers, or recent usage (cur/prev month)
+  if (Array.isArray(prod.benefitCategories) && prod.benefitCategories.length > 0) return true;
+  if (Array.isArray(prod.perfTiers) && prod.perfTiers.length > 0) return true;
+  const effIso = refDateIso || getTodayISO();
+  const [y, m] = effIso.split('-').map(Number);
+  if (y && m) {
+    const curYM = ymKey(y, m);
+    const prev = getPrevYM(y, m, 1);
+    const prevYM = ymKey(prev.y, prev.m);
+    if ((prod.history && ((Number(prod.history[curYM]) || 0) > 0 || (Number(prod.history[prevYM]) || 0) > 0))) return true;
+    if ((prod.perfHistory && ((Number(prod.perfHistory[curYM]) || 0) > 0 || (Number(prod.perfHistory[prevYM]) || 0) > 0))) return true;
+    if (instName && (state.expenseTransactions || []).some(tx =>
+      tx && tx.payInst === instName && tx.payProd === prod.name &&
+      ((tx.date || '').startsWith(curYM) || (tx.date || '').startsWith(prevYM))
+    )) return true;
+  }
+  return false;
+}
+
+function computeCardRecommendations(ctx) {
+  const { dateIso, cat1, cat2, cat3, netAmt, isOverseas, excludeTxId } = ctx;
+  const effDate = dateIso || getTodayISO();
+  const [dy, dm] = effDate.split('-').map(Number);
+  const targetY = dy || state.currentYear;
+  const targetM = dm || state.currentMonth;
+  const targetYM = ymKey(targetY, targetM);
+
+  // Single-pass index of current-month transactions per card (fast even for 10,000+ rows)
+  const monthTxsByCard = new Map();
+  let editingTx = null;
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx) return;
+    if (excludeTxId && tx.id === excludeTxId) {
+      editingTx = tx;
+      return;
+    }
+    if (tx.payType !== '신용카드' && tx.payType !== '체크카드') return;
+    if (!(tx.date || '').startsWith(targetYM)) return;
+    const k = `${tx.payType}|${tx.payInst}|${tx.payProd}`;
+    if (!monthTxsByCard.has(k)) monthTxsByCard.set(k, []);
+    monthTxsByCard.get(k).push(tx);
+  });
+
+  const editingPerfOffsetByCard = new Map();
+  if (editingTx && (editingTx.payType === '신용카드' || editingTx.payType === '체크카드') && editingTx.includePerf !== false) {
+    const effEd = typeof getExpenseMonthlyEffects === 'function' ? getExpenseMonthlyEffects(editingTx) : null;
+    if (effEd) {
+      const k = `${editingTx.payType}|${editingTx.payInst}|${editingTx.payProd}`;
+      const perfAmt = Number((effEd.perfByYM && effEd.perfByYM[targetYM]) || 0);
+      const billPerfAmt = Number((effEd.billPerfByYM && effEd.billPerfByYM[targetYM]) || 0);
+      editingPerfOffsetByCard.set(k, { perfAmt, billPerfAmt });
+    }
+  }
+
+  const calcAmt = netAmt > 0 ? netAmt : 30000;
+  const candidates = [];
+  let totalCardCount = 0;
+  let excludedCardCount = 0;
+
+  (state.paymentHierarchy || []).forEach(inst => {
+    (inst.methods || []).forEach(m => {
+      if (m.name !== '신용카드' && m.name !== '체크카드') return;
+      (m.products || []).forEach(prod => {
+        totalCardCount++;
+        if (!isCardIncludedInRecommend(prod, inst.name, m.name, effDate)) {
+          excludedCardCount++;
+          return;
+        }
+        const key = `${m.name}|${inst.name}|${prod.name}`;
+        const tierStatus = resolveCardTierStatus(prod, targetY, targetM, null);
+        const matchedSvc = findMatchingCardService(m.name, inst.name, prod.name, cat1, cat2, cat3, effDate, null, !!isOverseas);
+        const bType = matchedSvc ? matchedSvc.benefitType : (prod.benefitType === 'point' ? 'point' : 'discount');
+        const bTypeLabel = bType === 'point' ? '적립' : '할인';
+        const isFixedMode = !!(matchedSvc && matchedSvc.calcMode === 'fixed');
+        const rate = tierStatus.missed ? 0 : (matchedSvc ? (Number(matchedSvc.rate) || 0) : 0);
+        const fixedAmt = tierStatus.missed ? 0 : (isFixedMode ? (Number(matchedSvc.fixedAmount) || 0) : 0);
+
+        const cardMonthTxs = monthTxsByCard.get(key) || [];
+        let cardUsed = 0;
+        let svcUsed = 0;
+        let usedTodayCount = 0;
+        const perTxLimit = (matchedSvc && Number(matchedSvc.perTxLimit) > 0) ? Number(matchedSvc.perTxLimit) : 0;
+        const dailyCountLimit = (matchedSvc && Number(matchedSvc.dailyCountLimit) > 0) ? Number(matchedSvc.dailyCountLimit) : 0;
+        const svcMonthLimit = (matchedSvc && Number(matchedSvc.svcMonthLimit) > 0) ? Number(matchedSvc.svcMonthLimit) : 0;
+        const cardTotalLimit = Number(tierStatus.cardTotalLimit) || 0;
+
+        if (!tierStatus.missed && (svcMonthLimit > 0 || cardTotalLimit > 0 || dailyCountLimit > 0)) {
+          cardMonthTxs.forEach(tx => {
+            const b = Number(tx.benefit) || 0;
+            if (b <= 0) return;
+            cardUsed += b;
+            if (matchedSvc && matchedSvc.bc) {
+              const tm = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas);
+              if (tm && tm.bc) {
+                const sameSvc = (tm.bc.id && matchedSvc.bc.id) ? (tm.bc.id === matchedSvc.bc.id) : (tm.bc.name === matchedSvc.bc.name);
+                if (sameSvc) {
+                  svcUsed += b;
+                  if (dailyCountLimit > 0 && tx.date === effDate && tm.matchedArea === matchedSvc.matchedArea) {
+                    usedTodayCount++;
+                  }
+                }
+              }
+            }
+          });
+        }
+
+        const isDailyExceeded = !tierStatus.missed && dailyCountLimit > 0 && usedTodayCount >= dailyCountLimit;
+        const remSvcLimit = svcMonthLimit > 0 ? Math.max(0, svcMonthLimit - svcUsed) : Infinity;
+        const remCardLimit = cardTotalLimit > 0 ? Math.max(0, cardTotalLimit - cardUsed) : Infinity;
+
+        const evalBenFor = (amtVal) => {
+          if (tierStatus.missed || isDailyExceeded || !matchedSvc) return 0;
+          let raw = isFixedMode ? (amtVal > 0 ? Math.min(amtVal, fixedAmt) : 0) : Math.round(amtVal * (rate / 100));
+          if (perTxLimit > 0 && raw > perTxLimit) raw = perTxLimit;
+          if (svcMonthLimit > 0 && raw > remSvcLimit) raw = remSvcLimit;
+          if (cardTotalLimit > 0 && raw > remCardLimit) raw = remCardLimit;
+          return Math.max(0, raw);
+        };
+
+        const actualBen = netAmt > 0 ? evalBenFor(netAmt) : 0;
+        const rankBen = evalBenFor(calcAmt);
+        const effRate = calcAmt > 0 ? (rankBen / calcAmt) * 100 : 0;
+        const isSpecificMatch = !!(matchedSvc && !matchedSvc.isWildcard);
+
+        let benStatusNote = '';
+        if (tierStatus.missed) benStatusNote = '전월실적 미달';
+        else if (isDailyExceeded) benStatusNote = `일 ${dailyCountLimit}회 한도초과`;
+        else if (matchedSvc && (remCardLimit <= 0 || remSvcLimit <= 0)) benStatusNote = '월 한도 소진';
+        else if (matchedSvc) {
+          const capRem = Math.min(remSvcLimit, remCardLimit);
+          benStatusNote = `${matchedSvc.bc.name}${Number.isFinite(capRem) ? ` · 잔여 ${fmtCompact(capRem)}` : ''}`;
+        }
+
+        // Current month performance allocation analysis (for NEXT month's benefit tier)
+        const matchedPerfExcl = findCardPerfExclusionMatch(m.name, inst.name, prod.name, cat1, cat2, cat3, !!isOverseas);
+        const countsForPerf = !matchedPerfExcl;
+        const isBillBasis = typeof isPrevBillPerfBasis === 'function' && isPrevBillPerfBasis(prod);
+        const edOff = editingPerfOffsetByCard.get(key);
+        const edSub = edOff ? (isBillBasis ? edOff.billPerfAmt : edOff.perfAmt) : 0;
+        const curPerfAmt = Math.max(0, getPerfValue(prod, targetY, targetM) - edSub);
+        const posTiers = (Array.isArray(prod.perfTiers) ? prod.perfTiers : [])
+          .filter(t => (Number(t.amount) || 0) > 0)
+          .slice()
+          .sort((a, b) => (Number(a.amount) || 0) - (Number(b.amount) || 0));
+
+        let nextTierIdx = -1;
+        let nextTier = null;
+        for (let i = 0; i < posTiers.length; i++) {
+          if (curPerfAmt < Number(posTiers[i].amount)) {
+            nextTierIdx = i;
+            nextTier = posTiers[i];
+            break;
+          }
+        }
+        const tierGap = nextTier ? Math.max(0, Number(nextTier.amount) - curPerfAmt) : 0;
+        const willCrossTier = !!(nextTier && countsForPerf && netAmt > 0 && curPerfAmt + netAmt >= Number(nextTier.amount));
+        const progressPct = nextTier && Number(nextTier.amount) > 0 ? Math.min(100, (curPerfAmt / Number(nextTier.amount)) * 100) : 100;
+
+        let perfScore = 0;
+        if (countsForPerf && nextTier && tierGap > 0) {
+          perfScore += willCrossTier ? 120000 : 0;
+          perfScore += curPerfAmt > 0 ? 18000 : 0;
+          perfScore += nextTierIdx === 0 ? 10000 : 0;
+          perfScore += Math.round(progressPct * 500);
+          perfScore += Math.max(0, 35000 - Math.round(tierGap / 20));
+          perfScore += Math.round(rankBen * 1.5);
+        }
+
+        candidates.push({
+          key,
+          payType: m.name,
+          payInst: inst.name,
+          payProd: prod.name,
+          bType,
+          bTypeLabel,
+          isFixedMode,
+          rate,
+          fixedAmt,
+          actualBen,
+          rankBen,
+          effRate,
+          isSpecificMatch,
+          benStatusNote,
+          countsForPerf,
+          matchedPerfExcl,
+          curPerfAmt,
+          nextTier,
+          nextTierStep: nextTierIdx >= 0 ? nextTierIdx + 1 : 0,
+          tierGap,
+          willCrossTier,
+          progressPct,
+          perfScore,
+          hasTiers: posTiers.length > 0,
+          isAllTiersMet: posTiers.length > 0 && !nextTier
+        });
+      });
+    });
+  });
+
+  const picks = [];
+
+  // Pick 1: Maximum Immediate Benefit
+  const benSorted = candidates
+    .filter(c => c.rankBen > 0)
+    .slice()
+    .sort((a, b) =>
+      (b.rankBen - a.rankBen) ||
+      (Number(b.countsForPerf) - Number(a.countsForPerf)) ||
+      (b.perfScore - a.perfScore) ||
+      (Number(b.isSpecificMatch) - Number(a.isSpecificMatch))
+    );
+
+  if (benSorted.length > 0) {
+    picks.push({ role: 'benefit', roleLabel: '최대혜택', card: benSorted[0] });
+  }
+
+  // Pick 2: Optimal Performance Allocation (excluding Pick 1)
+  const usedKeys = new Set(picks.map(p => p.card.key));
+  const perfSorted = candidates
+    .filter(c => !usedKeys.has(c.key) && c.perfScore > 0)
+    .slice()
+    .sort((a, b) => b.perfScore - a.perfScore);
+
+  if (perfSorted.length > 0) {
+    picks.push({ role: 'perf', roleLabel: '실적배분', card: perfSorted[0] });
+    usedKeys.add(perfSorted[0].key);
+  }
+
+  // Fill up to 2 picks if one role had no eligible candidates
+  if (picks.length < 2) {
+    const fallbackBen = benSorted.find(c => !usedKeys.has(c.key));
+    if (fallbackBen) {
+      picks.push({ role: 'benefit_alt', roleLabel: '차선혜택', card: fallbackBen });
+      usedKeys.add(fallbackBen.key);
+    }
+  }
+  if (picks.length < 2) {
+    const fallbackPerf = perfSorted.find(c => !usedKeys.has(c.key));
+    if (fallbackPerf) {
+      picks.push({ role: 'perf', roleLabel: '실적배분', card: fallbackPerf });
+      usedKeys.add(fallbackPerf.key);
+    }
+  }
+
+  return { picks, totalCardCount, excludedCardCount, activeCardCount: candidates.length, targetYM };
+}
+
+function renderExpCardRecommendations(ctx) {
+  const box = document.getElementById('expCardRecBox');
+  if (!box) return;
+  const res = computeCardRecommendations(ctx);
+  if (res.totalCardCount === 0) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = '';
+
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const amtEntered = ctx.netAmt > 0;
+  const subTitle = res.excludedCardCount > 0
+    ? `추천대상 ${res.activeCardCount}/${res.totalCardCount}개`
+    : `카드 ${res.activeCardCount}개 분석`;
+
+  let cardsHtml = '';
+  if (!res.picks.length) {
+    cardsHtml = `<div class="exp-rec-empty">이 카테고리·시점에 추천 가능한 카드가 없습니다. (카드 설정에서 추천 포함 여부를 확인하세요)</div>`;
+  } else {
+    cardsHtml = `<div class="exp-rec-grid">${res.picks.map((p, idx) => {
+      const c = p.card;
+      const isSelected = c.payType === ctx.curPayType && c.payInst === ctx.curPayInst && c.payProd === ctx.curPayProd;
+      const roleCls = p.role === 'perf' ? 'perf' : 'ben';
+      const rankNum = idx === 0 ? '①' : '②';
+
+      let headline = '';
+      if (p.role === 'perf') {
+        const tgtMan = Math.round((Number(c.nextTier.amount) || 0) / 10000);
+        if (c.willCrossTier) {
+          headline = `<strong style="color:var(--col-teal);">${tgtMan}만 구간 달성!</strong>${c.actualBen > 0 ? ` · +${fmtNum(c.actualBen)}원 ${c.bTypeLabel}` : ''}`;
+        } else {
+          headline = `<strong>${tgtMan}만까지 ${fmtCompact(c.tierGap)} 남음</strong>${amtEntered && c.actualBen > 0 ? ` · +${fmtNum(c.actualBen)}원` : ''}`;
+        }
+      } else {
+        if (amtEntered) {
+          headline = `<strong style="color:${c.bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)'};">+${fmtNum(c.actualBen)}원 ${c.bTypeLabel}</strong> <span class="exp-rec-rate">(${c.effRate.toFixed(1)}%)</span>`;
+        } else {
+          const rStr = c.isFixedMode ? `정액 ${fmtNum(c.fixedAmt)}원` : `${c.rate.toFixed(1)}%`;
+          headline = `<strong style="color:${c.bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)'};">${rStr} ${c.bTypeLabel}</strong>`;
+        }
+      }
+
+      const subParts = [];
+      if (p.role !== 'perf' && c.benStatusNote) subParts.push(c.benStatusNote);
+      if (c.countsForPerf) {
+        if (c.nextTier) {
+          const tgtMan = Math.round((Number(c.nextTier.amount) || 0) / 10000);
+          subParts.push(p.role === 'perf'
+            ? `당월 ${fmtCompact(c.curPerfAmt)}/${tgtMan}만 (${c.progressPct.toFixed(0)}%)${Number(c.nextTier.totalLimit) > 0 ? ` · 한도 ${fmtCompact(c.nextTier.totalLimit)}` : ''}`
+            : `실적포함 · ${tgtMan}만까지 ${fmtCompact(c.tierGap)}`);
+        } else if (c.isAllTiersMet) {
+          subParts.push('당월 실적 충족');
+        } else {
+          subParts.push('무실적 카드');
+        }
+      } else {
+        subParts.push(`실적제외(${c.matchedPerfExcl})`);
+      }
+
+      return `
+        <button type="button" class="exp-rec-card ${roleCls} ${isSelected ? 'is-selected' : ''}" data-rec-pt="${esc(c.payType)}" data-rec-inst="${esc(c.payInst)}" data-rec-prod="${esc(c.payProd)}">
+          <div class="exp-rec-top">
+            <span class="exp-rec-tag ${roleCls}">${rankNum} ${p.roleLabel}</span>
+            <span class="exp-rec-name">${esc(c.payInst)} ${esc(c.payProd)}</span>
+            <span class="exp-rec-apply">${isSelected ? '✓ 적용됨' : '적용'}</span>
+          </div>
+          <div class="exp-rec-headline">${headline}</div>
+          <div class="exp-rec-sub">${esc(subParts.join(' · '))}</div>
+        </button>
+      `;
+    }).join('')}</div>`;
+  }
+
+  box.innerHTML = `
+    <div class="exp-rec-head">
+      <span>✨ 맞춤 카드 추천 <span class="exp-rec-meta">(${res.targetYM} · ${subTitle})</span></span>
+      <button type="button" class="btn-mini" id="expRecManageCardsBtn">추천카드 설정</button>
+    </div>
+    ${cardsHtml}
+  `;
+
+  box.querySelectorAll('.exp-rec-card').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pt = btn.dataset.recPt;
+      const inst = btn.dataset.recInst;
+      const prod = btn.dataset.recProd;
+      const ptSel = document.getElementById('expPayType');
+      if (ptSel && [...ptSel.options].some(o => o.value === pt)) {
+        ptSel.value = pt;
+        syncExpPayInst(inst, prod);
+        syncExpPerfAutoFromCard(true);
+        showToast(`'${inst} ${prod}' 결제수단이 적용되었습니다.`);
+      }
+    });
+  });
+
+  const cfgBtn = box.querySelector('#expRecManageCardsBtn');
+  if (cfgBtn) {
+    cfgBtn.addEventListener('click', () => {
+      if (typeof openSettingsModal === 'function' && typeof renderAccountSettingsModal === 'function') {
+        if (typeof acctModalInstId !== 'undefined') acctModalInstId = null;
+        if (typeof acctModalProdId !== 'undefined') acctModalProdId = null;
+        if (typeof resetAcctModalEditState === 'function') resetAcctModalEditState();
+        renderAccountSettingsModal();
+        openSettingsModal('acctSettingsModal');
+      }
+    });
+  }
 }
 
 function applyExpenseTransactionDelta(tx, sign) {

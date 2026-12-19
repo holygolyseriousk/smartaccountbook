@@ -551,6 +551,7 @@ function syncAccountRegistryToApp(targetState = state) {
           noPerfTotalLimit: Number(cp.noPerfTotalLimit) || 0,
           perfTiers: Array.isArray(cp.perfTiers) ? JSON.parse(JSON.stringify(cp.perfTiers)) : [],
           perfExcludedCats: Array.isArray(cp.perfExcludedCats) ? cp.perfExcludedCats.slice() : [],
+          excludeFromRecommend: typeof cp.excludeFromRecommend === 'boolean' ? cp.excludeFromRecommend : undefined,
           history: oldProd && oldProd.history ? JSON.parse(JSON.stringify(oldProd.history)) : { [curKey]: 0 },
           perfHistory: oldProd && oldProd.perfHistory ? JSON.parse(JSON.stringify(oldProd.perfHistory)) : { [curKey]: 0 },
           benefitCategories: nextBCs
@@ -967,7 +968,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v36.83'
+        appVersion: 'v36.84'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

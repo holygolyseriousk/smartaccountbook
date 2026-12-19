@@ -806,6 +806,15 @@ function setAcctCardPerfBasisUI(pBasis) {
   renderAcctCardTierLimitsEditor();
 }
 
+function setAcctCardRecUI(mode) {
+  const val = mode === 'exclude' ? 'exclude' : 'include';
+  const hidden = document.getElementById('acctCardRecVal');
+  if (hidden) hidden.value = val;
+  document.querySelectorAll('#acctCardRecSeg .svc-seg-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.cardRec === val);
+  });
+}
+
 function refreshAcctSvcLabels() {
   const bType = document.getElementById('acctSvcBenefitTypeVal').value === 'point' ? 'point' : 'discount';
   const cMode = document.getElementById('acctSvcCalcModeVal').value === 'fixed' ? 'fixed' : 'rate';
@@ -1117,6 +1126,7 @@ function resetAcctModalEditState() {
   setAcctCardCoToggleUI(false);
   setAcctCardBenefitTypeUI('discount');
   setAcctCardPerfBasisUI('prev_perf');
+  setAcctCardRecUI('include');
   setAcctSvcTierDiffUI(false);
 
   const inst = getActiveAcctInst();
@@ -1418,6 +1428,12 @@ function renderAccountSettingsModal() {
               <span class="auto-class-pill ${isPointCard ? 'point' : 'card'}">${isPointCard ? '적립형' : '할인형'}</span>
               ${(isCurBillCard && (item.perfTiers || []).length) ? `<span class="auto-class-pill sec">금월회수 기준</span>` : ''}
               <span class="cat-mgr-count">서비스 ${svcCnt}</span>
+              ${(() => {
+                const recOn = typeof isCardIncludedInRecommend === 'function'
+                  ? isCardIncludedInRecommend(item, inst.name, cType)
+                  : (item.excludeFromRecommend !== true);
+                return `<button type="button" class="card-rec-pill-btn ${recOn ? 'on' : 'off'}" data-acct-toggle-rec="${item.id}" title="클릭하여 지출 입력 카드 추천 포함/제외 전환">${recOn ? '★ 추천' : '추천제외'}</button>`;
+              })()}
             </div>
             <div class="cat-mgr-sub">${perfTxt}${svcPreview ? ` · ${svcPreview}` : ' · 혜택서비스 미등록'}</div>
             ${(Array.isArray(item.perfExcludedCats) && item.perfExcludedCats.length) ? `<div class="cat-mgr-sub" style="color:var(--col-debt); margin-top:1px;">실적제외(${item.perfExcludedCats.length}): ${item.perfExcludedCats.slice(0, 5).join(', ')}${item.perfExcludedCats.length > 5 ? ` 외 ${item.perfExcludedCats.length - 5}` : ''}</div>` : ''}
@@ -1545,6 +1561,25 @@ function renderAccountSettingsModal() {
     });
   });
 
+  // 1-click Card Recommend Include/Exclude toggle handler (v36.84)
+  listEl.querySelectorAll('[data-acct-toggle-rec]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = btn.dataset.acctToggleRec;
+      const target = items.find(x => x.id === id);
+      if (!target || !inst) return;
+      const curOn = typeof isCardIncludedInRecommend === 'function'
+        ? isCardIncludedInRecommend(target, inst.name, target.cardType || '신용카드')
+        : (target.excludeFromRecommend !== true);
+      target.excludeFromRecommend = curOn;
+      syncAccountRegistryToApp(state);
+      saveState();
+      renderAll();
+      renderAccountSettingsModal();
+      showToast(`'${target.name}' 카드가 지출 추천에서 ${curOn ? '제외' : '포함'}되었습니다.`);
+    });
+  });
+
   // Edit handler
   listEl.querySelectorAll('[data-acct-edit]').forEach(btn => {
     btn.addEventListener('click', e => {
@@ -1570,6 +1605,10 @@ function renderAccountSettingsModal() {
         document.getElementById('acctCardTypeSelect').value = target.cardType === '체크카드' ? '체크카드' : '신용카드';
         setAcctCardBenefitTypeUI(target.benefitType === 'point' ? 'point' : 'discount');
         setAcctCardPerfBasisUI(target.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf');
+        const curRecOn = typeof isCardIncludedInRecommend === 'function'
+          ? isCardIncludedInRecommend(target, inst.name, target.cardType || '신용카드')
+          : (target.excludeFromRecommend !== true);
+        setAcctCardRecUI(curRecOn ? 'include' : 'exclude');
         acctCardTierLimitsMap = {};
         (target.perfTiers || []).forEach(t => {
           if (Number(t.totalLimit) > 0) acctCardTierLimitsMap[Number(t.amount) || 0] = Number(t.totalLimit);
@@ -1679,6 +1718,9 @@ document.querySelectorAll('#acctCardBenefitTypeSeg .svc-seg-btn').forEach(btn =>
 document.querySelectorAll('#acctCardPerfBasisSeg .svc-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setAcctCardPerfBasisUI(btn.dataset.cardPbasis));
 });
+document.querySelectorAll('#acctCardRecSeg .svc-seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => setAcctCardRecUI(btn.dataset.cardRec));
+});
 document.querySelectorAll('#acctSvcBenefitTypeSeg .svc-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setAcctSvcBenefitTypeUI(btn.dataset.svcBtype));
 });
@@ -1779,6 +1821,7 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
     const perfTiers = parsePerfTiersInput(document.getElementById('acctCardPerfInput').value, acctCardTierLimitsMap);
     const noPerfTotalLimit = perfTiers.length === 0 ? (Number(acctCardNoPerfTotalLimit) || 0) : 0;
     const perfExcludedCats = [...acctCardPerfExcludedCats];
+    const excludeFromRecommend = (document.getElementById('acctCardRecVal') && document.getElementById('acctCardRecVal').value) === 'exclude';
 
     if (acctModalEditingId) {
       const target = inst.products.find(p => p.id === acctModalEditingId);
@@ -1791,6 +1834,7 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         target.perfTiers = perfTiers;
         target.noPerfTotalLimit = noPerfTotalLimit;
         target.perfExcludedCats = perfExcludedCats;
+        target.excludeFromRecommend = excludeFromRecommend;
         if (oldName !== name) {
           (state.expenseTransactions || []).forEach(t => { if (t.payInst === inst.name && t.payProd === oldName) t.payProd = name; });
         }
@@ -1806,6 +1850,7 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         noPerfTotalLimit,
         perfTiers,
         perfExcludedCats,
+        excludeFromRecommend,
         benefitCategories: []
       });
       const basisStr = perfBasis === 'cur_bill' ? '금월회수' : '전월실적';

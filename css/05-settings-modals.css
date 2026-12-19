@@ -3320,3 +3320,162 @@
   background: var(--border);
   color: var(--text);
 }
+
+/* ================= v36.84: 지출 입력 맞춤 카드 추천 Top 2 · 추천 포함/제외 토글 ================= */
+.exp-card-rec-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--col-asset);
+  border-radius: 11px;
+  padding: 8px 9px;
+  margin-bottom: 9px;
+}
+.exp-rec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--text);
+}
+.exp-rec-meta {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.exp-rec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+@media (max-width: 560px) {
+  .exp-rec-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.exp-rec-card {
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.1s ease;
+  color: var(--text);
+  font-family: inherit;
+  min-width: 0;
+}
+.exp-rec-card:hover {
+  border-color: var(--col-asset);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12);
+}
+.exp-rec-card:active {
+  transform: scale(0.99);
+}
+.exp-rec-card.perf:hover {
+  border-color: var(--col-teal);
+  box-shadow: 0 2px 8px rgba(13, 148, 136, 0.14);
+}
+.exp-rec-card.is-selected {
+  border-color: var(--col-income);
+  background: rgba(22, 163, 74, 0.06);
+}
+.exp-rec-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.exp-rec-tag {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+}
+.exp-rec-tag.ben {
+  background: rgba(37, 99, 235, 0.13);
+  color: var(--col-asset);
+}
+.exp-rec-tag.perf {
+  background: rgba(13, 148, 136, 0.14);
+  color: var(--col-teal);
+}
+.exp-rec-name {
+  flex: 1 1 auto;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.exp-rec-apply {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--col-asset);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.exp-rec-card.is-selected .exp-rec-apply {
+  color: var(--col-income);
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.1);
+}
+.exp-rec-headline {
+  font-size: 12px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.exp-rec-rate {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-sub);
+}
+.exp-rec-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.exp-rec-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 2px;
+}
+
+.card-rec-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+  font-family: inherit;
+  transition: opacity 0.12s ease;
+}
+.card-rec-pill-btn:hover {
+  opacity: 0.85;
+}
+.card-rec-pill-btn.on {
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--col-asset);
+  border: 1px solid rgba(37, 99, 235, 0.32);
+}
+.card-rec-pill-btn.off {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}

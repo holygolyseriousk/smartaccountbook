@@ -1001,6 +1001,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
           noPerfTotalLimit: Number(p.noPerfTotalLimit) || 0,
           perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
           perfExcludedCats: Array.isArray(p.perfExcludedCats) ? p.perfExcludedCats.slice() : [],
+          ...(typeof p.excludeFromRecommend === 'boolean' ? { excludeFromRecommend: p.excludeFromRecommend } : {}),
           benefitCategories: (p.benefitCategories || []).map(s => ({
             id: s.id,
             name: s.name,
@@ -1096,7 +1097,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.83',
+    appVersion: 'v36.84',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1181,6 +1182,7 @@ function applySettingsBackupPayload(parsed) {
             noPerfTotalLimit: Number(p.noPerfTotalLimit) || 0,
             perfTiers: Array.isArray(p.perfTiers) ? JSON.parse(JSON.stringify(p.perfTiers)) : [],
             perfExcludedCats: Array.isArray(p.perfExcludedCats) ? p.perfExcludedCats.slice() : [],
+            ...(typeof p.excludeFromRecommend === 'boolean' ? { excludeFromRecommend: p.excludeFromRecommend } : {}),
             benefitCategories: (p.benefitCategories || []).map(s => ({
               id: s.id || `svc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
               name: s.name,
@@ -1496,7 +1498,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.83',
+    appVersion: 'v36.84',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
