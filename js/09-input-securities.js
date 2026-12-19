@@ -1005,8 +1005,12 @@ function renderSecRecentLogs() {
 
   const fType = typeSel ? (typeSel.value || 'ALL') : 'ALL';
   const fDateMode = dateSel ? (dateSel.value || 'all') : 'all';
+  const fMemoEl = document.getElementById('secFilterMemo');
+  const fMemo = (fMemoEl && fMemoEl.value || '').trim();
+  const fMemoClr = document.getElementById('secFilterMemoClear');
+  if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
 
-  const hasFilter = fType !== 'ALL' || fInst !== 'ALL' || fProd !== 'ALL' || fDateMode !== 'all';
+  const hasFilter = fType !== 'ALL' || fInst !== 'ALL' || fProd !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   if (resetBtn) resetBtn.style.display = hasFilter ? '' : 'none';
 
   const curYM = ymKey(state.currentYear, state.currentMonth);
@@ -1032,6 +1036,7 @@ function renderSecRecentLogs() {
     if (fProd !== 'ALL' && resolveSecTxProductName(tx) !== fProd) return false;
     if (fDateMode === 'month' && !(tx.date || '').startsWith(curYM)) return false;
     if (fDateMode === 'year' && !(tx.date || '').startsWith(curYearPrefix)) return false;
+    if (fMemo && !matchesMemoKeyword(fMemo, [tx.memo, tx.itemName, tx.ticker, tx.institution, tx.productName, tx.account, tx.counterBank, tx.counterAccount])) return false;
     return true;
   }).sort((a, b) => {
     if (a.date !== b.date) return b.date.localeCompare(a.date);
@@ -1308,6 +1313,9 @@ document.getElementById('secCancelEditTopBtn').addEventListener('click', resetSe
   const fEl = document.getElementById(id);
   if (fEl) fEl.addEventListener('change', renderSecRecentLogs);
 });
+if (typeof bindRecentMemoSearchInput === 'function') {
+  bindRecentMemoSearchInput('secFilterMemo', 'secFilterMemoClear', 'sec', renderSecRecentLogs);
+}
 const secFilterResetBtnEl = document.getElementById('secFilterResetBtn');
 if (secFilterResetBtnEl) {
   secFilterResetBtnEl.addEventListener('click', () => {
@@ -1315,10 +1323,13 @@ if (secFilterResetBtnEl) {
     const iEl = document.getElementById('secFilterInst');
     const pEl = document.getElementById('secFilterProd');
     const dEl = document.getElementById('secFilterDateMode');
+    const mEl = document.getElementById('secFilterMemo');
     if (tEl) tEl.value = 'ALL';
     if (iEl) iEl.value = 'ALL';
     if (pEl) pEl.value = 'ALL';
     if (dEl) dEl.value = 'all';
+    if (mEl) mEl.value = '';
+    if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('sec');
     renderSecRecentLogs();
   });
 }

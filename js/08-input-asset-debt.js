@@ -762,7 +762,11 @@ function renderDebtRecentLogs() {
   const fCat = document.getElementById('debtFilterCat').value || 'ALL';
   const fBank = document.getElementById('debtFilterBank').value || 'ALL';
   const fRepay = document.getElementById('debtFilterRepay').value || 'ALL';
-  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || fRepay !== 'ALL';
+  const fMemoEl = document.getElementById('debtFilterMemo');
+  const fMemo = (fMemoEl && fMemoEl.value || '').trim();
+  const fMemoClr = document.getElementById('debtFilterMemoClear');
+  if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
+  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || fRepay !== 'ALL' || Boolean(fMemo);
   document.getElementById('debtFilterResetBtn').style.display = hasFilter ? '' : 'none';
 
   let list = (state.debtTransactions || []).slice();
@@ -770,6 +774,7 @@ function renderDebtRecentLogs() {
   if (fCat !== 'ALL') list = list.filter(tx => tx.category === fCat);
   if (fBank !== 'ALL') list = list.filter(tx => tx.bank === fBank);
   if (fRepay !== 'ALL') list = list.filter(tx => tx.repayType === fRepay);
+  if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.propertyName, tx.creditor, tx.category, tx.bank, tx.account, tx.collateralAsset]));
 
   list.sort((a, b) => (a.startDate !== b.startDate ? (b.startDate || '').localeCompare(a.startDate || '') : (b.createdAt || 0) - (a.createdAt || 0)));
 
@@ -1008,11 +1013,16 @@ document.getElementById('debtFilterAction').addEventListener('change', renderDeb
 document.getElementById('debtFilterCat').addEventListener('change', renderDebtRecentLogs);
 document.getElementById('debtFilterBank').addEventListener('change', renderDebtRecentLogs);
 document.getElementById('debtFilterRepay').addEventListener('change', renderDebtRecentLogs);
+if (typeof bindRecentMemoSearchInput === 'function') {
+  bindRecentMemoSearchInput('debtFilterMemo', 'debtFilterMemoClear', 'debt', renderDebtRecentLogs);
+}
 document.getElementById('debtFilterResetBtn').addEventListener('click', () => {
   document.getElementById('debtFilterAction').value = 'ALL';
   document.getElementById('debtFilterCat').value = 'ALL';
   document.getElementById('debtFilterBank').value = 'ALL';
   document.getElementById('debtFilterRepay').value = 'ALL';
+  if (document.getElementById('debtFilterMemo')) document.getElementById('debtFilterMemo').value = '';
+  if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('debt');
   renderDebtRecentLogs();
 });
 
@@ -1710,13 +1720,18 @@ function renderAssetRecentLogs() {
   const fAction = (document.getElementById('assetFilterAction') && document.getElementById('assetFilterAction').value) || 'ALL';
   const fCat = document.getElementById('assetFilterCat').value || 'ALL';
   const fBank = document.getElementById('assetFilterBank').value || 'ALL';
-  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL';
+  const fMemoEl = document.getElementById('assetFilterMemo');
+  const fMemo = (fMemoEl && fMemoEl.value || '').trim();
+  const fMemoClr = document.getElementById('assetFilterMemoClear');
+  if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
+  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || Boolean(fMemo);
   document.getElementById('assetFilterResetBtn').style.display = hasFilter ? '' : 'none';
 
   let list = (state.assetTransactions || []).slice();
   if (fAction !== 'ALL') list = list.filter(tx => (tx.action || 'acquire') === fAction);
   if (fCat !== 'ALL') list = list.filter(tx => tx.category === fCat);
   if (fBank !== 'ALL') list = list.filter(tx => tx.bank === fBank);
+  if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.itemName, tx.category, tx.bank, tx.account]));
 
   list.sort((a, b) => (a.date !== b.date ? (b.date || '').localeCompare(a.date || '') : (b.createdAt || 0) - (a.createdAt || 0)));
 
@@ -2000,10 +2015,15 @@ document.getElementById('assetCancelEditTopBtn').addEventListener('click', reset
 document.getElementById('assetFilterAction').addEventListener('change', renderAssetRecentLogs);
 document.getElementById('assetFilterCat').addEventListener('change', renderAssetRecentLogs);
 document.getElementById('assetFilterBank').addEventListener('change', renderAssetRecentLogs);
+if (typeof bindRecentMemoSearchInput === 'function') {
+  bindRecentMemoSearchInput('assetFilterMemo', 'assetFilterMemoClear', 'asset', renderAssetRecentLogs);
+}
 document.getElementById('assetFilterResetBtn').addEventListener('click', () => {
   document.getElementById('assetFilterAction').value = 'ALL';
   document.getElementById('assetFilterCat').value = 'ALL';
   document.getElementById('assetFilterBank').value = 'ALL';
+  if (document.getElementById('assetFilterMemo')) document.getElementById('assetFilterMemo').value = '';
+  if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('asset');
   renderAssetRecentLogs();
 });
 

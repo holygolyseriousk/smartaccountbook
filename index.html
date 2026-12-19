@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.82" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.82" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.82" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.82" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.82" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.82" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.83" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.83" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.83" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.83" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.83" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.83" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.82</span>
+      <span class="version-text">v36.83</span>
     </div>
   </header>
 
@@ -290,6 +290,10 @@
             <button type="button" id="expFilterDatePickBtn" class="date-wheel-btn filter-date-btn" style="display:none;">
               <span id="expFilterDateText">날짜 선택</span>
             </button>
+            <div class="filter-search-wrap">
+              <input type="search" id="expFilterMemo" class="filter-search-input" placeholder="메모·키워드 검색" autocomplete="off" />
+              <button type="button" id="expFilterMemoClear" class="filter-search-clear" title="검색어 지우기" style="display:none;">&times;</button>
+            </div>
             <button type="button" id="expFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
           </div>
 
@@ -425,6 +429,10 @@
             <button type="button" id="incFilterDatePickBtn" class="date-wheel-btn filter-date-btn" style="display:none;">
               <span id="incFilterDateText">날짜 선택</span>
             </button>
+            <div class="filter-search-wrap">
+              <input type="search" id="incFilterMemo" class="filter-search-input" placeholder="메모·키워드 검색" autocomplete="off" />
+              <button type="button" id="incFilterMemoClear" class="filter-search-clear" title="검색어 지우기" style="display:none;">&times;</button>
+            </div>
             <button type="button" id="incFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
           </div>
 
@@ -809,6 +817,10 @@
               <option value="month">당월</option>
               <option value="year">올해</option>
             </select>
+            <div class="filter-search-wrap">
+              <input type="search" id="secFilterMemo" class="filter-search-input" placeholder="종목·메모 검색" autocomplete="off" />
+              <button type="button" id="secFilterMemoClear" class="filter-search-clear" title="검색어 지우기" style="display:none;">&times;</button>
+            </div>
             <button type="button" id="secFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
           </div>
 
@@ -1056,6 +1068,10 @@
               <option value="principal">원금균등</option>
               <option value="credit_line">한도대출</option>
             </select>
+            <div class="filter-search-wrap">
+              <input type="search" id="debtFilterMemo" class="filter-search-input" placeholder="물건·채권자·메모 검색" autocomplete="off" />
+              <button type="button" id="debtFilterMemoClear" class="filter-search-clear" title="검색어 지우기" style="display:none;">&times;</button>
+            </div>
             <button type="button" id="debtFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
           </div>
 
@@ -1268,6 +1284,10 @@
             </select>
             <select id="assetFilterCat" title="자산종류별 필터"></select>
             <select id="assetFilterBank" title="금융사별 필터"></select>
+            <div class="filter-search-wrap">
+              <input type="search" id="assetFilterMemo" class="filter-search-input" placeholder="자산명·메모 검색" autocomplete="off" />
+              <button type="button" id="assetFilterMemoClear" class="filter-search-clear" title="검색어 지우기" style="display:none;">&times;</button>
+            </div>
             <button type="button" id="assetFilterResetBtn" class="btn-mini" style="display:none;">초기화</button>
           </div>
 
@@ -2251,17 +2271,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.82"></script>
-  <script src="js/02-ledger-utils.js?v=36.82"></script>
-  <script src="js/03-dashboard.js?v=36.82"></script>
-  <script src="js/04-analysis.js?v=36.82"></script>
-  <script src="js/05-invest.js?v=36.82"></script>
-  <script src="js/06-input-expense.js?v=36.82"></script>
-  <script src="js/07-input-income-payroll.js?v=36.82"></script>
-  <script src="js/08-input-asset-debt.js?v=36.82"></script>
-  <script src="js/09-input-securities.js?v=36.82"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.82"></script>
-  <script src="js/11-settings-user-data.js?v=36.82"></script>
-  <script src="js/12-app-init.js?v=36.82"></script>
+  <script src="js/01-state.js?v=36.83"></script>
+  <script src="js/02-ledger-utils.js?v=36.83"></script>
+  <script src="js/03-dashboard.js?v=36.83"></script>
+  <script src="js/04-analysis.js?v=36.83"></script>
+  <script src="js/05-invest.js?v=36.83"></script>
+  <script src="js/06-input-expense.js?v=36.83"></script>
+  <script src="js/07-input-income-payroll.js?v=36.83"></script>
+  <script src="js/08-input-asset-debt.js?v=36.83"></script>
+  <script src="js/09-input-securities.js?v=36.83"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.83"></script>
+  <script src="js/11-settings-user-data.js?v=36.83"></script>
+  <script src="js/12-app-init.js?v=36.83"></script>
 </body>
 </html>

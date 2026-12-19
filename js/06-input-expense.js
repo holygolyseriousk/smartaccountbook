@@ -1396,6 +1396,10 @@ function renderExpRecentLogs() {
   const fPay = document.getElementById('expFilterPay').value || 'ALL';
   const fUser = (document.getElementById('expFilterUser') && document.getElementById('expFilterUser').value) || 'ALL';
   const fDateMode = document.getElementById('expFilterDateMode').value || 'all';
+  const fMemoEl = document.getElementById('expFilterMemo');
+  const fMemo = (fMemoEl && fMemoEl.value || '').trim();
+  const fMemoClr = document.getElementById('expFilterMemoClear');
+  if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
 
   const pickBtn = document.getElementById('expFilterDatePickBtn');
   pickBtn.style.display = fDateMode === 'custom' ? '' : 'none';
@@ -1403,7 +1407,7 @@ function renderExpRecentLogs() {
     document.getElementById('expFilterDateText').textContent = expFilterCustomDate ? formatCompactDateDisplay(expFilterCustomDate) : '날짜 선택';
   }
 
-  const hasActiveFilter = fCat !== 'ALL' || fPayType !== 'ALL' || fPayInst !== 'ALL' || fPay !== 'ALL' || fUser !== 'ALL' || fDateMode !== 'all';
+  const hasActiveFilter = fCat !== 'ALL' || fPayType !== 'ALL' || fPayInst !== 'ALL' || fPay !== 'ALL' || fUser !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   document.getElementById('expFilterResetBtn').style.display = hasActiveFilter ? '' : 'none';
 
   const curYM = ymKey(state.currentYear, state.currentMonth);
@@ -1420,6 +1424,7 @@ function renderExpRecentLogs() {
   if (fDateMode === 'month') list = list.filter(tx => (tx.date || '').startsWith(curYM));
   else if (fDateMode === '7d') list = list.filter(tx => (tx.date || '') >= sevenIso);
   else if (fDateMode === 'custom' && expFilterCustomDate) list = list.filter(tx => tx.date === expFilterCustomDate);
+  if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.cat1, tx.cat2, tx.cat3, tx.payInst, tx.payProd]));
 
   list.sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
 
@@ -1684,6 +1689,9 @@ document.getElementById('expFilterDateMode').addEventListener('change', e => {
 document.getElementById('expFilterDatePickBtn').addEventListener('click', () => {
   openFullDatePicker(expFilterCustomDate || getTodayISO(), iso => { expFilterCustomDate = iso; renderExpRecentLogs(); });
 });
+if (typeof bindRecentMemoSearchInput === 'function') {
+  bindRecentMemoSearchInput('expFilterMemo', 'expFilterMemoClear', 'exp', renderExpRecentLogs);
+}
 document.getElementById('expFilterResetBtn').addEventListener('click', () => {
   document.getElementById('expFilterCat').value = 'ALL';
   if (document.getElementById('expFilterPayType')) document.getElementById('expFilterPayType').value = 'ALL';
@@ -1691,7 +1699,9 @@ document.getElementById('expFilterResetBtn').addEventListener('click', () => {
   document.getElementById('expFilterPay').value = 'ALL';
   if (document.getElementById('expFilterUser')) document.getElementById('expFilterUser').value = 'ALL';
   document.getElementById('expFilterDateMode').value = 'all';
+  if (document.getElementById('expFilterMemo')) document.getElementById('expFilterMemo').value = '';
   expFilterCustomDate = '';
+  if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('exp');
   renderExpRecentLogs();
 });
 if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {

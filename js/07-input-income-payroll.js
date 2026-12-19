@@ -177,6 +177,10 @@ function renderIncRecentLogs() {
   const fCat = document.getElementById('incFilterCat').value || 'ALL';
   const fAcct = document.getElementById('incFilterAcct').value || 'ALL';
   const fDateMode = document.getElementById('incFilterDateMode').value || 'all';
+  const fMemoEl = document.getElementById('incFilterMemo');
+  const fMemo = (fMemoEl && fMemoEl.value || '').trim();
+  const fMemoClr = document.getElementById('incFilterMemoClear');
+  if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
 
   const pickBtn = document.getElementById('incFilterDatePickBtn');
   pickBtn.style.display = fDateMode === 'custom' ? '' : 'none';
@@ -184,7 +188,7 @@ function renderIncRecentLogs() {
     document.getElementById('incFilterDateText').textContent = incFilterCustomDate ? formatCompactDateDisplay(incFilterCustomDate) : '날짜 선택';
   }
 
-  const hasActiveFilter = fKind !== 'ALL' || fCat !== 'ALL' || fAcct !== 'ALL' || fDateMode !== 'all';
+  const hasActiveFilter = fKind !== 'ALL' || fCat !== 'ALL' || fAcct !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   document.getElementById('incFilterResetBtn').style.display = hasActiveFilter ? '' : 'none';
 
   const curYM = ymKey(state.currentYear, state.currentMonth);
@@ -207,6 +211,7 @@ function renderIncRecentLogs() {
   if (fDateMode === 'month') list = list.filter(tx => (tx.date || '').startsWith(curYM));
   else if (fDateMode === '7d') list = list.filter(tx => (tx.date || '') >= sevenIso);
   else if (fDateMode === 'custom' && incFilterCustomDate) list = list.filter(tx => tx.date === incFilterCustomDate);
+  if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.propertyName, tx.cat1, tx.cat2, tx.bank, tx.account]));
 
   list.sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
 
@@ -367,12 +372,17 @@ document.getElementById('incFilterDateMode').addEventListener('change', e => {
 document.getElementById('incFilterDatePickBtn').addEventListener('click', () => {
   openFullDatePicker(incFilterCustomDate || getTodayISO(), iso => { incFilterCustomDate = iso; renderIncRecentLogs(); });
 });
+if (typeof bindRecentMemoSearchInput === 'function') {
+  bindRecentMemoSearchInput('incFilterMemo', 'incFilterMemoClear', 'inc', renderIncRecentLogs);
+}
 document.getElementById('incFilterResetBtn').addEventListener('click', () => {
   document.getElementById('incFilterKind').value = 'ALL';
   document.getElementById('incFilterCat').value = 'ALL';
   document.getElementById('incFilterAcct').value = 'ALL';
   document.getElementById('incFilterDateMode').value = 'all';
+  if (document.getElementById('incFilterMemo')) document.getElementById('incFilterMemo').value = '';
   incFilterCustomDate = '';
+  if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('inc');
   renderIncRecentLogs();
 });
 

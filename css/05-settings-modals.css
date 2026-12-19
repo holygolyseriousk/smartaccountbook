@@ -3264,3 +3264,59 @@
   color: var(--text-sub);
   line-height: 1.45;
 }
+
+/* ================= v36.83: 입력화면 최근 목록 메모 키워드 검색창 ================= */
+.exp-filter-bar .filter-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 156px;
+  min-width: 136px;
+}
+.exp-filter-bar .filter-search-input {
+  width: 100%;
+  padding: 6px 26px 6px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.exp-filter-bar .filter-search-input::placeholder {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.exp-filter-bar .filter-search-input:focus {
+  border-color: var(--col-asset);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+.exp-filter-bar .filter-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.exp-filter-bar .filter-search-clear {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text-sub);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.exp-filter-bar .filter-search-clear:hover {
+  background: var(--border);
+  color: var(--text);
+}

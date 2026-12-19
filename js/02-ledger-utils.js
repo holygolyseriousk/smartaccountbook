@@ -5872,6 +5872,66 @@ function resetRecentLogLimit(key) {
   st.limit = RECENT_LOGS_PAGE_SIZE;
 }
 
+/* ================= RECENT LOGS MEMO KEYWORD SEARCH (v36.83) ================= */
+function matchesMemoKeyword(rawQuery, fields) {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  if (!q) return true;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const hay = (Array.isArray(fields) ? fields : [fields])
+    .map(v => String(v ?? ''))
+    .join(' ')
+    .toLowerCase();
+  return tokens.every(tok => hay.includes(tok));
+}
+
+function bindRecentMemoSearchInput(inputId, clearBtnId, logKey, renderFn) {
+  const inp = document.getElementById(inputId);
+  if (!inp || inp._memoSearchBound) return;
+  inp._memoSearchBound = true;
+  const clr = document.getElementById(clearBtnId);
+  let timer = null;
+
+  const syncClear = () => {
+    if (clr) clr.style.display = inp.value ? '' : 'none';
+  };
+  const runNow = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    syncClear();
+    if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit(logKey);
+    if (typeof renderFn === 'function') renderFn();
+  };
+
+  inp.addEventListener('input', () => {
+    syncClear();
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit(logKey);
+      if (typeof renderFn === 'function') renderFn();
+    }, 160);
+  });
+  inp.addEventListener('compositionend', runNow);
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runNow();
+    } else if (e.key === 'Escape' && inp.value) {
+      e.preventDefault();
+      inp.value = '';
+      runNow();
+    }
+  });
+  if (clr) {
+    clr.addEventListener('click', () => {
+      inp.value = '';
+      runNow();
+      inp.focus();
+    });
+  }
+  syncClear();
+}
+
 function syncRecentLogBoxDOM(key) {
   const box = document.querySelector(`[data-recent-log-box="${key}"]`);
   if (!box) return true;
