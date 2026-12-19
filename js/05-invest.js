@@ -140,7 +140,7 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
     if (vBal > 0) tags.unshift(`상품권 ${fmtCompact(vBal)}`);
     if (pBal > 0) tags.unshift(`포인트 ${fmtCompact(pBal)}`);
     const combGain = gain + fxUnGain;
-    const combCost = cost + fxCost;
+    const combCost = costSum + fxCost;
     const combRate = combCost > 0 ? (combGain / combCost) * 100 : 0;
     const profitOut = (items.length > 0 || fxActive.length > 0)
       ? formatPnlBadgeHtml(combGain, combRate, true)
@@ -827,8 +827,8 @@ function renderAssetDetailModal() {
         : '';
       const evHtml = w.events.length ? `
         <div class="cash-flows-box" data-fx-flows="${escFx(w.key)}" style="display:none;">
-          <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">외화 거래 · 결제 내역 (최근 15건)</div>
-          ${w.events.slice(0, 15).map(ev => {
+          <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">외화 거래 · 결제 내역 (총 ${w.events.length}건 · 최신순)</div>
+          ${w.events.slice(0, 50).map(ev => {
             const isOut = ev.kind === 'sell' || ev.kind === 'spend';
             const sign = ev.kind === 'snapshot' ? '=' : (isOut ? '-' : '+');
             const fAmtDisp = typeof formatFxAmount === 'function' ? formatFxAmount(ev.currency, ev.foreignAmt) : `${ev.foreignAmt}`;
@@ -1398,7 +1398,7 @@ function renderAssetDetailModal() {
     body.querySelectorAll('[data-toggle-fx-flows]').forEach(btn => {
       btn.addEventListener('click', () => {
         const k = btn.dataset.toggleFxFlows;
-        const box = body.querySelector(`[data-fx-flows="${k.replace(/"/g, '\"')}"]`);
+        const box = [...body.querySelectorAll('[data-fx-flows]')].find(el => el.dataset.fxFlows === k);
         if (box) box.style.display = box.style.display === 'none' ? '' : 'none';
       });
     });
