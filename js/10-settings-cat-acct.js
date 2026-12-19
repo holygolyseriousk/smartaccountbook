@@ -284,6 +284,10 @@ function propagateCategoryRename(sec, level, oldName, newName, l1Name, l2Name) {
             svc.targetDailyCounts[newName] = svc.targetDailyCounts[oldName];
             delete svc.targetDailyCounts[oldName];
           }
+          if (svc.targetMonthlyCounts && typeof svc.targetMonthlyCounts === 'object' && Object.prototype.hasOwnProperty.call(svc.targetMonthlyCounts, oldName)) {
+            svc.targetMonthlyCounts[newName] = svc.targetMonthlyCounts[oldName];
+            delete svc.targetMonthlyCounts[oldName];
+          }
         });
       });
     });
@@ -453,6 +457,7 @@ let acctIncludeTaxCreditToggle = true;
 let acctSvcSelectedExpCats = new Set(); // selected expense category names for card discount service
 let acctSvcTargetLimits = {};          // { [expCatName]: perTxLimitInKRW }
 let acctSvcTargetDailyCounts = {};     // { [expCatName]: dailyCountLimit (0=여러번, 1=일1회...) }
+let acctSvcTargetMonthlyCounts = {};   // { [expCatName]: monthlyCountLimit (0=무제한, 10=월10회...) }
 let acctCardTierLimitsMap = {};        // { [amountInKRW]: totalCardMonthlyLimit }
 let acctCardNoPerfTotalLimit = 0;      // 무실적 카드 전체 월 통합한도 (선택)
 let acctSvcUseTierDiff = false;        // 혜택 서비스의 실적 구간별 차등 적용 여부
@@ -927,6 +932,7 @@ function renderAcctSvcTargetLimitsEditor() {
         <option value="3">일 3회</option>
         <option value="5">일 5회</option>
       </select>
+      <input type="number" min="0" max="99" inputmode="numeric" id="acctSvcBulkMonthlyInput" placeholder="월횟수(0=해제)" title="일괄 월 횟수제한 (예: 10 · 0=해제)" style="width:94px;" />
       <button type="button" class="btn-mini" id="acctSvcBulkApplyBtn">일괄적용</button>
     </div>
   ` : '';
@@ -935,6 +941,7 @@ function renderAcctSvcTargetLimitsEditor() {
     const val = Number(acctSvcTargetLimits[nm]) || 0;
     const valStr = val > 0 ? formatCommaInputStr(val, false) : '';
     const dCnt = Number(acctSvcTargetDailyCounts[nm]) || 0;
+    const mCnt = Number(acctSvcTargetMonthlyCounts[nm]) || 0;
     const optsHtml = dailyOpts.map(o => `<option value="${o.v}" ${dCnt === o.v ? 'selected' : ''}>${o.l}</option>`).join('');
     return `
       <div class="svc-target-limit-row">
@@ -946,6 +953,11 @@ function renderAcctSvcTargetLimitsEditor() {
         <select class="svc-tdaily-select ${dCnt > 0 ? 'limited' : ''}" data-tdaily-cat="${nm}" title="1일 혜택 가능 횟수 (여러번 또는 일 1~5회)">
           ${optsHtml}
         </select>
+        <div class="svc-tmonth-input-wrap ${mCnt > 0 ? 'limited' : ''}" title="월 혜택 가능 횟수 (0 또는 비움=무제한 · 예: 10)">
+          <span>월</span>
+          <input type="number" min="0" max="99" inputmode="numeric" data-tmonth-cat="${nm}" value="${mCnt > 0 ? mCnt : ''}" placeholder="무제한" />
+          <span>회</span>
+        </div>
         <button type="button" class="svc-tlim-remove" data-tlim-rm="${nm}" title="선택 해제">&times;</button>
       </div>
     `;
@@ -953,7 +965,7 @@ function renderAcctSvcTargetLimitsEditor() {
 
   box.innerHTML = `
     <div class="svc-target-limits-head">
-      <span>개별 카테고리별 1회 혜택한도(원) · 1일 횟수제한</span>
+      <span>개별 카테고리별 1회 혜택한도(원) · 1일/월 횟수제한</span>
       ${bulkHtml}
     </div>
     ${rowsHtml}
@@ -982,18 +994,31 @@ function renderAcctSvcTargetLimitsEditor() {
     });
   });
 
+  // Monthly count input live update (v36.85)
+  box.querySelectorAll('[data-tmonth-cat]').forEach(inp => {
+    inp.addEventListener('input', () => {
+      const nm = inp.dataset.tmonthCat;
+      const cnt = Math.max(0, Math.min(99, Math.floor(Number(inp.value) || 0)));
+      if (cnt > 0) acctSvcTargetMonthlyCounts[nm] = cnt;
+      else delete acctSvcTargetMonthlyCounts[nm];
+      if (inp.parentElement) inp.parentElement.classList.toggle('limited', cnt > 0);
+    });
+  });
+
   box.querySelectorAll('[data-tlim-rm]').forEach(btn => {
     btn.addEventListener('click', () => {
       const nm = btn.dataset.tlimRm;
       acctSvcSelectedExpCats.delete(nm);
       delete acctSvcTargetLimits[nm];
       delete acctSvcTargetDailyCounts[nm];
+      delete acctSvcTargetMonthlyCounts[nm];
       renderAcctExpCatPicker();
     });
   });
 
   const bulkInp = document.getElementById('acctSvcBulkLimitInput');
   const bulkDailySel = document.getElementById('acctSvcBulkDailySelect');
+  const bulkMonthlyInp = document.getElementById('acctSvcBulkMonthlyInput');
   const bulkBtn = document.getElementById('acctSvcBulkApplyBtn');
   if (bulkInp && bulkBtn) {
     bulkInp.addEventListener('input', () => {
@@ -1003,6 +1028,7 @@ function renderAcctSvcTargetLimitsEditor() {
     bulkBtn.addEventListener('click', () => {
       const rawAmt = bulkInp.value.trim();
       const dailyMode = bulkDailySel ? bulkDailySel.value : 'KEEP';
+      const rawMonthly = bulkMonthlyInp ? bulkMonthlyInp.value.trim() : '';
       const appliedParts = [];
 
       if (rawAmt !== '') {
@@ -1021,8 +1047,16 @@ function renderAcctSvcTargetLimitsEditor() {
         });
         appliedParts.push(cnt > 0 ? `일 ${cnt}회` : '일 여러번(무제한)');
       }
+      if (rawMonthly !== '') {
+        const mCnt = Math.max(0, Math.min(99, Math.floor(Number(rawMonthly) || 0)));
+        selectedArr.forEach(nm => {
+          if (mCnt > 0) acctSvcTargetMonthlyCounts[nm] = mCnt;
+          else delete acctSvcTargetMonthlyCounts[nm];
+        });
+        appliedParts.push(mCnt > 0 ? `월 ${mCnt}회` : '월횟수 해제');
+      }
       if (!appliedParts.length) {
-        showToast('일괄 적용할 1회 한도 또는 1일 횟수를 선택하세요.');
+        showToast('일괄 적용할 1회 한도, 1일 횟수 또는 월 횟수를 입력하세요.');
         return;
       }
       renderAcctSvcTargetLimitsEditor();
@@ -1088,6 +1122,7 @@ function renderAcctExpCatPicker() {
         acctSvcSelectedExpCats.delete(nm);
         delete acctSvcTargetLimits[nm];
         delete acctSvcTargetDailyCounts[nm];
+        delete acctSvcTargetMonthlyCounts[nm];
       } else {
         acctSvcSelectedExpCats.add(nm);
       }
@@ -1118,6 +1153,7 @@ function resetAcctModalEditState() {
   acctSvcSelectedExpCats.clear();
   acctSvcTargetLimits = {};
   acctSvcTargetDailyCounts = {};
+  acctSvcTargetMonthlyCounts = {};
   acctCardTierLimitsMap = {};
   acctCardNoPerfTotalLimit = 0;
   acctSvcTierRulesMap = {};
@@ -1499,14 +1535,17 @@ function renderAccountSettingsModal() {
     }
     const tLimits = (item.targetLimits && typeof item.targetLimits === 'object') ? item.targetLimits : {};
     const tDailyCounts = (item.targetDailyCounts && typeof item.targetDailyCounts === 'object') ? item.targetDailyCounts : {};
+    const tMonthlyCounts = (item.targetMonthlyCounts && typeof item.targetMonthlyCounts === 'object') ? item.targetMonthlyCounts : {};
     const chipColor = isPointSvc ? 'var(--col-purple)' : 'var(--col-expense)';
     const targetChips = (item.expenseTargets || []).map(t => {
       const cap = Number(tLimits[t]) || 0;
       const dCnt = Number(tDailyCounts[t]) || 0;
+      const mCnt = Number(tMonthlyCounts[t]) || 0;
       const meta = [];
       if (cap > 0) meta.push(`1회 ${fmtNum(cap)}원`);
       if (dCnt > 0) meta.push(`일 ${dCnt}회`);
-      else if (cap > 0) meta.push('여러번');
+      if (mCnt > 0) meta.push(`월 ${mCnt}회`);
+      else if (cap > 0 && dCnt === 0) meta.push('여러번');
       return `<span class="inline-htag" style="color:${chipColor};">${t}${meta.length ? ` (${meta.join(' · ')})` : ''}</span>`;
     }).join(' ');
     return `
@@ -1646,6 +1685,7 @@ function renderAccountSettingsModal() {
         acctSvcSelectedExpCats = new Set(Array.isArray(target.expenseTargets) ? target.expenseTargets : []);
         acctSvcTargetLimits = (target.targetLimits && typeof target.targetLimits === 'object') ? JSON.parse(JSON.stringify(target.targetLimits)) : {};
         acctSvcTargetDailyCounts = (target.targetDailyCounts && typeof target.targetDailyCounts === 'object') ? JSON.parse(JSON.stringify(target.targetDailyCounts)) : {};
+        acctSvcTargetMonthlyCounts = (target.targetMonthlyCounts && typeof target.targetMonthlyCounts === 'object') ? JSON.parse(JSON.stringify(target.targetMonthlyCounts)) : {};
         renderAcctExpCatPicker();
       }
       renderAccountSettingsModal();
@@ -1933,11 +1973,14 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
     const expTargets = [...acctSvcSelectedExpCats];
     const cleanTargetLimits = {};
     const cleanTargetDailyCounts = {};
+    const cleanTargetMonthlyCounts = {};
     expTargets.forEach(nm => {
       const cap = Number(acctSvcTargetLimits[nm]) || 0;
       if (cap > 0) cleanTargetLimits[nm] = cap;
       const dCnt = Number(acctSvcTargetDailyCounts[nm]) || 0;
       if (dCnt > 0) cleanTargetDailyCounts[nm] = dCnt;
+      const mCnt = Number(acctSvcTargetMonthlyCounts[nm]) || 0;
+      if (mCnt > 0) cleanTargetMonthlyCounts[nm] = mCnt;
     });
     const bWord = svcBType === 'point' ? '적립' : '할인';
 
@@ -1955,6 +1998,7 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         target.expenseTargets = expTargets;
         target.targetLimits = cleanTargetLimits;
         target.targetDailyCounts = cleanTargetDailyCounts;
+        target.targetMonthlyCounts = cleanTargetMonthlyCounts;
         showToast(`'${name}' ${bWord} 서비스가 수정되었습니다.`);
       }
     } else {
@@ -1970,7 +2014,8 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         tierRules,
         expenseTargets: expTargets,
         targetLimits: cleanTargetLimits,
-        targetDailyCounts: cleanTargetDailyCounts
+        targetDailyCounts: cleanTargetDailyCounts,
+        targetMonthlyCounts: cleanTargetMonthlyCounts
       });
       showToast(`'${name}' ${bWord} 서비스가 등록되었습니다.`);
     }

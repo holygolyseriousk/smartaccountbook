@@ -508,6 +508,7 @@ function syncAccountRegistryToApp(targetState = state) {
           const targets = Array.isArray(svc.expenseTargets) ? svc.expenseTargets : [];
           const tLimits = (svc.targetLimits && typeof svc.targetLimits === 'object') ? JSON.parse(JSON.stringify(svc.targetLimits)) : {};
           const tDailyCounts = (svc.targetDailyCounts && typeof svc.targetDailyCounts === 'object') ? JSON.parse(JSON.stringify(svc.targetDailyCounts)) : {};
+          const tMonthlyCounts = (svc.targetMonthlyCounts && typeof svc.targetMonthlyCounts === 'object') ? JSON.parse(JSON.stringify(svc.targetMonthlyCounts)) : {};
           let areas = [];
           if (targets.length) {
             areas = targets.map(tName => {
@@ -517,13 +518,14 @@ function syncAccountRegistryToApp(targetState = state) {
                 amount: oldArea ? (Number(oldArea.amount) || 0) : 0,
                 count: oldArea ? (Number(oldArea.count) || 0) : 0,
                 perTxLimit: Number(tLimits[tName]) || 0,
-                dailyCountLimit: Number(tDailyCounts[tName]) || 0
+                dailyCountLimit: Number(tDailyCounts[tName]) || 0,
+                monthlyCountLimit: Number(tMonthlyCounts[tName]) || 0
               };
             });
           } else if (oldBC && Array.isArray(oldBC.areas) && oldBC.areas.length) {
             areas = JSON.parse(JSON.stringify(oldBC.areas));
           } else {
-            areas = [{ name: '전가맹점/기타', amount: 0, count: 0, perTxLimit: 0, dailyCountLimit: 0 }];
+            areas = [{ name: '전가맹점/기타', amount: 0, count: 0, perTxLimit: 0, dailyCountLimit: 0, monthlyCountLimit: 0 }];
           }
           return {
             id: svc.id || `svc_${Date.now()}`,
@@ -538,6 +540,7 @@ function syncAccountRegistryToApp(targetState = state) {
             expenseTargets: targets.slice(),
             targetLimits: tLimits,
             targetDailyCounts: tDailyCounts,
+            targetMonthlyCounts: tMonthlyCounts,
             areas
           };
         });
@@ -968,7 +971,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v36.84'
+        appVersion: 'v36.85'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

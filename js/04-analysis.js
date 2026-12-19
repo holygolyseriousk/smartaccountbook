@@ -1448,10 +1448,15 @@ function renderExpenseSubAnalysis() {
               <div class="scat-areas">
                 ${areas.map(a => {
                   const capParts = [];
+                  const mLim = Number(a.monthlyCountLimit) || 0;
+                  const usedCnt = Number(a.count) || 0;
                   if (Number(a.perTxLimit) > 0) capParts.push(`1회 ${fmtNum(a.perTxLimit)}`);
                   if (Number(a.dailyCountLimit) > 0) capParts.push(`일 ${Number(a.dailyCountLimit)}회`);
+                  if (mLim > 0) capParts.push(`월 ${mLim}회`);
                   const dispAmt = tierStatus.missed ? 0 : (Number(a.amount) || 0);
-                  return `<span class="area-chip"><span class="a-name">${a.name}</span><span class="a-amt">${fmtNum(dispAmt)}원</span><span class="a-cnt">${Number(a.count) || 0}회</span>${capParts.length ? `<span class="a-cap" title="혜택 제한 조건">${capParts.join(' · ')}</span>` : ''}</span>`;
+                  const isMonthCntMaxed = !tierStatus.missed && mLim > 0 && usedCnt >= mLim;
+                  const cntLabel = mLim > 0 ? `${usedCnt}/${mLim}회` : `${usedCnt}회`;
+                  return `<span class="area-chip"><span class="a-name">${a.name}</span><span class="a-amt">${fmtNum(dispAmt)}원</span><span class="a-cnt${isMonthCntMaxed ? ' maxed' : ''}">${cntLabel}</span>${capParts.length ? `<span class="a-cap" title="혜택 제한 조건">${capParts.join(' · ')}</span>` : ''}</span>`;
                 }).join('')}
               </div>
             </div>

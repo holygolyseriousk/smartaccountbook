@@ -770,7 +770,7 @@
 
   .svc-target-limit-row {
     display: grid;
-    grid-template-columns: minmax(58px, 1fr) auto auto auto;
+    grid-template-columns: minmax(52px, 1fr) auto auto auto auto;
     align-items: center;
     gap: 5px;
     padding: 5px 7px;
@@ -3478,4 +3478,60 @@
   background: var(--surface-2);
   color: var(--text-muted);
   border: 1px solid var(--border);
+}
+
+/* ================= v36.85: 카테고리별 월 횟수 제한 입력 & 소비분석 소진 표시 ================= */
+.svc-tmonth-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 5px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--text-muted);
+}
+.svc-tmonth-input-wrap input {
+  width: 40px !important;
+  height: 24px !important;
+  padding: 0 2px !important;
+  border: none !important;
+  background: transparent !important;
+  text-align: center;
+  font-size: 11px !important;
+  font-weight: 800 !important;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.svc-tmonth-input-wrap input::-webkit-inner-spin-button,
+.svc-tmonth-input-wrap input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.svc-tmonth-input-wrap.limited {
+  color: var(--col-expense);
+  border-color: rgba(240, 68, 82, 0.45);
+  background: rgba(240, 68, 82, 0.08);
+}
+.svc-tmonth-input-wrap.limited input {
+  color: var(--col-expense);
+}
+@media (max-width: 480px) {
+  .svc-target-limit-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .svc-target-limit-row .svc-tlim-name {
+    flex: 1 1 100%;
+    margin-bottom: 2px;
+  }
+}
+.area-chip .a-cnt.maxed {
+  color: var(--col-expense);
+  font-weight: 800;
 }

@@ -1014,7 +1014,8 @@ function buildSettingsBackupPayload(selectedSet = null) {
             tierRules: Array.isArray(s.tierRules) ? JSON.parse(JSON.stringify(s.tierRules)) : [],
             expenseTargets: Array.isArray(s.expenseTargets) ? s.expenseTargets.slice() : [],
             targetLimits: (s.targetLimits && typeof s.targetLimits === 'object') ? JSON.parse(JSON.stringify(s.targetLimits)) : {},
-            targetDailyCounts: (s.targetDailyCounts && typeof s.targetDailyCounts === 'object') ? JSON.parse(JSON.stringify(s.targetDailyCounts)) : {}
+            targetDailyCounts: (s.targetDailyCounts && typeof s.targetDailyCounts === 'object') ? JSON.parse(JSON.stringify(s.targetDailyCounts)) : {},
+            targetMonthlyCounts: (s.targetMonthlyCounts && typeof s.targetMonthlyCounts === 'object') ? JSON.parse(JSON.stringify(s.targetMonthlyCounts)) : {}
           }))
         }))
       };
@@ -1060,7 +1061,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
         benefitCategories: (p.benefitCategories || []).map(bc => ({
           name: bc.name,
           limit: Number(bc.limit) || 0,
-          areas: (bc.areas || []).map(ar => ({ name: ar.name, perTxLimit: Number(ar.perTxLimit) || 0, dailyCountLimit: Number(ar.dailyCountLimit) || 0 }))
+          areas: (bc.areas || []).map(ar => ({ name: ar.name, perTxLimit: Number(ar.perTxLimit) || 0, dailyCountLimit: Number(ar.dailyCountLimit) || 0, monthlyCountLimit: Number(ar.monthlyCountLimit) || 0 }))
         }))
       }))
     }))
@@ -1097,7 +1098,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.84',
+    appVersion: 'v36.85',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1195,7 +1196,8 @@ function applySettingsBackupPayload(parsed) {
               tierRules: Array.isArray(s.tierRules) ? JSON.parse(JSON.stringify(s.tierRules)) : [],
               expenseTargets: Array.isArray(s.expenseTargets) ? s.expenseTargets.slice() : [],
               targetLimits: (s.targetLimits && typeof s.targetLimits === 'object') ? JSON.parse(JSON.stringify(s.targetLimits)) : {},
-              targetDailyCounts: (s.targetDailyCounts && typeof s.targetDailyCounts === 'object') ? JSON.parse(JSON.stringify(s.targetDailyCounts)) : {}
+              targetDailyCounts: (s.targetDailyCounts && typeof s.targetDailyCounts === 'object') ? JSON.parse(JSON.stringify(s.targetDailyCounts)) : {},
+              targetMonthlyCounts: (s.targetMonthlyCounts && typeof s.targetMonthlyCounts === 'object') ? JSON.parse(JSON.stringify(s.targetMonthlyCounts)) : {}
             }))
           }))
         };
@@ -1273,7 +1275,8 @@ function applySettingsBackupPayload(parsed) {
                       amount: oldAr ? (Number(oldAr.amount) || 0) : 0,
                       count: oldAr ? (Number(oldAr.count) || 0) : 0,
                       perTxLimit: Number(ar.perTxLimit) || (oldAr ? (Number(oldAr.perTxLimit) || 0) : 0),
-                      dailyCountLimit: Number(ar.dailyCountLimit) || (oldAr ? (Number(oldAr.dailyCountLimit) || 0) : 0)
+                      dailyCountLimit: Number(ar.dailyCountLimit) || (oldAr ? (Number(oldAr.dailyCountLimit) || 0) : 0),
+                      monthlyCountLimit: Number(ar.monthlyCountLimit) || (oldAr ? (Number(oldAr.monthlyCountLimit) || 0) : 0)
                     };
                   })
                 };
@@ -1498,7 +1501,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.84',
+    appVersion: 'v36.85',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
