@@ -180,7 +180,7 @@ function getPayMethodTypes() {
   (state.paymentHierarchy || []).forEach(inst => {
     (inst.methods || []).forEach(m => types.add(m.name));
   });
-  const priority = ['신용카드', '체크카드', '계좌이체', '상품권/선불', '포인트', '현금'];
+  const priority = ['신용카드', '체크카드', '계좌이체', '외화계좌', '상품권/선불', '포인트', '현금'];
   const list = [...types].sort((a, b) => {
     const ia = priority.indexOf(a);
     const ib = priority.indexOf(b);
@@ -423,6 +423,18 @@ function syncExpPayProd(preserveProd = null) {
   const target = preserveProd || prodSel.value || (prods[0] ? prods[0].name : '');
   prodSel.innerHTML = prods.map(p => `<option value="${p.name}">${p.name}</option>`).join('');
   if (prods.some(p => p.name === target)) prodSel.value = target;
+  if (pt === '외화계좌' && preserveProd === null) {
+    if (!expOverseas && typeof setExpOverseasUI === 'function') setExpOverseasUI(true, true);
+    const liveFx = typeof getLiveFxWallet === 'function' ? getLiveFxWallet(inst, prodSel.value) : null;
+    const rInp = document.getElementById('expFxRateInput');
+    if (liveFx && rInp) {
+      const avgR = Number(liveFx.avgRatePerUnit) || Number(liveFx.curRatePerUnit) || 0;
+      if (avgR > 0) {
+        rInp.value = Number(avgR.toFixed(4)).toLocaleString('ko-KR', { maximumFractionDigits: 4 });
+        recalcKrwFromForeign();
+      }
+    }
+  }
   updateExpInstallmentLock();
   if (preserveProd === null) syncExpPerfAutoFromCard(true);
   else updateExpBenefitAndPreview();
@@ -849,6 +861,18 @@ function updateExpBenefitAndPreview() {
   if (!isCardPay) {
     if (!expSyncAccountBalance) {
       nonCardBalTxt = '즉시결제 · 잔고미연동';
+    } else if (pt === '외화계좌' && typeof getLiveFxWallet === 'function') {
+      const liveFx = getLiveFxWallet(inst, prod);
+      const fAmtNow = parseNum(document.getElementById('expForeignAmtInput') && document.getElementById('expForeignAmtInput').value) || 0;
+      if (liveFx) {
+        const nextFx = liveFx.foreignQty - fAmtNow;
+        const curDisp = formatFxAmount(liveFx.currency, liveFx.foreignQty);
+        const nxtDisp = formatFxAmount(liveFx.currency, nextFx);
+        const avgDisp = formatFxRateDisplay(liveFx.currency, liveFx.avgRatePerUnit);
+        nonCardBalTxt = `외화 잔고 ${curDisp} → <strong style="color:${nextFx < 0 ? 'var(--col-expense)' : '#0891b2'};">${nxtDisp}</strong> (평균 ${avgDisp})`;
+      } else {
+        nonCardBalTxt = '외화계좌 연동 (잔액 미등록)';
+      }
     } else if ((pt === '상품권/선불' || pt === '포인트') && typeof getLivePrepaidBalance === 'function') {
       const livePP = getLivePrepaidBalance(inst, prod);
       const u = pt === '포인트' ? 'P' : '원';
@@ -2182,9 +2206,13 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
     voucherGroup: expVoucherCharge ? ((document.getElementById('expVoucherGroupSel') && document.getElementById('expVoucherGroupSel').value) || '') : '',
     voucherItem: expVoucherCharge ? ((document.getElementById('expVoucherItemSel') && document.getElementById('expVoucherItemSel').value) || '') : '',
     voucherFaceValue: expVoucherCharge ? (() => { const f = parseNum(document.getElementById('expVoucherFaceInput') && document.getElementById('expVoucherFaceInput').value); return f > 0 ? f : netAmount; })() : 0,
-    isOverseas: expOverseas,
-    foreignAmt: expOverseas ? (parseNum(document.getElementById('expForeignAmtInput') && document.getElementById('expForeignAmtInput').value) || 0) : 0,
-    fxRate: expOverseas ? (parseNum(document.getElementById('expFxRateInput') && document.getElementById('expFxRateInput').value) || 0) : 0,
+    isOverseas: expOverseas || document.getElementById('expPayType').value === '외화계좌',
+    foreignAmt: (expOverseas || document.getElementById('expPayType').value === '외화계좌') ? (parseNum(document.getElementById('expForeignAmtInput') && document.getElementById('expForeignAmtInput').value) || 0) : 0,
+    fxRate: (expOverseas || document.getElementById('expPayType').value === '외화계좌') ? (parseNum(document.getElementById('expFxRateInput') && document.getElementById('expFxRateInput').value) || 0) : 0,
+    fxCurrency: document.getElementById('expPayType').value === '외화계좌'
+      ? ((typeof getLiveFxWallet === 'function' && getLiveFxWallet(document.getElementById('expPayInst').value, document.getElementById('expPayProd').value)?.currency)
+        || (typeof inferCurrencyFromAccountName === 'function' ? inferCurrencyFromAccountName(document.getElementById('expPayProd').value) : 'USD'))
+      : '',
     memo: document.getElementById('expMemoInput').value.trim(),
     createdAt: Date.now()
   };

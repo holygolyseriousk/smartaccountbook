@@ -128,19 +128,32 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
   if (group.type === 'etc') {
     const ppTs = group.prepaidTotalStats || {};
     const ppItems = (group.prepaidItems || []).filter(p => p.balance > 0);
+    const fxTs = group.fxTotalStats || {};
+    const fxActive = (group.fxItems || []).filter(f => (Number(f.evalKrw) || 0) > 0);
+    const fxEval = Number(fxTs.evalKrw) || 0;
+    const fxUnGain = Number(fxTs.unrealizedGain) || 0;
+    const fxCost = Number(fxTs.costKrw) || 0;
     const vBal = Number(ppTs.voucherBalance) || 0;
     const pBal = Number(ppTs.pointBalance) || 0;
     const nGain = Number(ppTs.netVoucherGain) || 0;
+    if (fxEval > 0) tags.unshift(`외화 ${fmtCompact(fxEval)}`);
     if (vBal > 0) tags.unshift(`상품권 ${fmtCompact(vBal)}`);
     if (pBal > 0) tags.unshift(`포인트 ${fmtCompact(pBal)}`);
-    const profitOut = items.length > 0
-      ? formatPnlBadgeHtml(gain, rate, true)
+    const combGain = gain + fxUnGain;
+    const combCost = cost + fxCost;
+    const combRate = combCost > 0 ? (combGain / combCost) * 100 : 0;
+    const profitOut = (items.length > 0 || fxActive.length > 0)
+      ? formatPnlBadgeHtml(combGain, combRate, true)
       : (nGain !== 0 ? `<span class="${pnlToneClass(nGain)}">차익 ${profitSign(nGain)}${fmtCompact(Math.abs(nGain))}원</span>` : ((Number(ppTs.earnedPoints) || 0) > 0 ? `<span style="color:var(--col-purple);">적립 +${fmtCompact(ppTs.earnedPoints)}P</span>` : '<span style="color:var(--text-muted);">잔액 관리</span>'));
+    const cntParts = [];
+    if (fxActive.length) cntParts.push(`외화 ${fxActive.length}`);
+    if (items.length) cntParts.push(`${items.length}종목`);
+    if (ppItems.length) cntParts.push(`선불 ${ppItems.length}`);
     return {
-      countText: `${items.length ? `${items.length}종목 · ` : ''}${ppItems.length ? `선불 ${ppItems.length}건` : `${(group.prepaidItems || []).length}개`}`,
+      countText: cntParts.length ? cntParts.join(' · ') : `${(group.prepaidItems || []).length}개`,
       profitHtml: profitOut,
       tags: tags.slice(0, 3),
-      taxChip: nGain > 0 ? `누적차익 +${fmtCompact(nGain)}` : '',
+      taxChip: (Number(fxTs.realizedGain) || 0) > 0 ? `환차익 +${fmtCompact(fxTs.realizedGain)}` : (nGain > 0 ? `누적차익 +${fmtCompact(nGain)}` : ''),
       subNote: ''
     };
   }
@@ -704,7 +717,16 @@ function renderAssetDetailModal() {
     const sumCost = filtered.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0);
     const sumEval = filtered.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0);
     const sumGain = sumEval - sumCost, sumRate = sumCost > 0 ? (sumGain / sumCost) * 100 : 0;
-    const grandTotal = Math.round(sumEval) + Math.round(Number(ppTotal.balance) || 0);
+    const fxData = typeof computeFxWalletsAsOf === 'function'
+      ? computeFxWalletsAsOf(cutoffIso, null)
+      : { rowsMap: new Map(), totalEvalKrw: 0, totalCostKrw: 0, totalUnrealizedGain: 0, totalRealizedGain: 0, hasAny: false };
+    const fxAll = [...fxData.rowsMap.values()];
+    const fxEvalTotal = Math.round(Number(fxData.totalEvalKrw) || 0);
+    const fxCostTotal = Math.round(Number(fxData.totalCostKrw) || 0);
+    const fxUnGain = Math.round(Number(fxData.totalUnrealizedGain) || 0);
+    const fxRealGain = Math.round(Number(fxData.totalRealizedGain) || 0);
+    const fxUnRate = fxCostTotal > 0 ? (fxUnGain / fxCostTotal) * 100 : 0;
+    const grandTotal = Math.round(sumEval) + Math.round(Number(ppTotal.balance) || 0) + fxEvalTotal;
 
     // Subcategory cumulative discount cards
     const discCardsHtml = ppStats.map(gs => {
@@ -794,16 +816,91 @@ function renderAssetDetailModal() {
       <div class="detail-table-wrap" style="border:1px solid var(--border);"><table class="detail-table"><thead><tr><th>종목명 / 구분</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액</th><th>수익</th><th>수익률</th></tr></thead><tbody>${buildHoldingsRowsHtml(filtered, group)}</tbody></table></div>
     ` : '';
 
+    const escFx = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const fxCardsHtml = fxAll.length ? fxAll.map(w => {
+      const fBalTxt = typeof formatFxAmount === 'function' ? formatFxAmount(w.currency, w.foreignQty) : `${fmtNum(w.foreignQty)} ${w.currency}`;
+      const avgRateTxt = typeof formatFxRateDisplay === 'function' ? formatFxRateDisplay(w.currency, w.avgRatePerUnit) : fmtNum(w.avgRatePerUnit);
+      const curRateTxt = typeof formatFxRateDisplay === 'function' ? formatFxRateDisplay(w.currency, w.curRatePerUnit) : fmtNum(w.curRatePerUnit);
+      const unCol = pnlToneClass(w.unrealizedGain);
+      const realTxt = w.realizedGain !== 0
+        ? ` · 실현환차손익 <strong class="${pnlToneClass(w.realizedGain)}">${profitSign(w.realizedGain)}${fmtNum(Math.abs(w.realizedGain))}원</strong>`
+        : '';
+      const evHtml = w.events.length ? `
+        <div class="cash-flows-box" data-fx-flows="${escFx(w.key)}" style="display:none;">
+          <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">외화 거래 · 결제 내역 (최근 15건)</div>
+          ${w.events.slice(0, 15).map(ev => {
+            const isOut = ev.kind === 'sell' || ev.kind === 'spend';
+            const sign = ev.kind === 'snapshot' ? '=' : (isOut ? '-' : '+');
+            const fAmtDisp = typeof formatFxAmount === 'function' ? formatFxAmount(ev.currency, ev.foreignAmt) : `${ev.foreignAmt}`;
+            const gainChip = ev.kind === 'sell' && ev.realizedGain !== 0
+              ? ` <span class="${pnlToneClass(ev.realizedGain)}" style="font-weight:800;">(환차손익 ${profitSign(ev.realizedGain)}${fmtNum(Math.abs(ev.realizedGain))}원)</span>`
+              : '';
+            const delBtn = (ev.kind === 'buy' || ev.kind === 'sell' || ev.kind === 'snapshot')
+              ? `<button type="button" class="btn-mini" data-del-fx-tx="${escFx(ev.id)}" style="padding:1px 5px; font-size:10px; color:var(--col-expense);">삭제</button>`
+              : '';
+            return `<div class="cash-flow-row">
+              <span><strong style="color:var(--text-muted); margin-right:5px;">${ev.date}</strong>${escFx(ev.label)}${gainChip}</span>
+              <span style="display:inline-flex; align-items:center; gap:5px; white-space:nowrap;">
+                <strong style="color:${ev.kind === 'snapshot' ? 'var(--col-teal)' : (isOut ? 'var(--col-expense)' : 'var(--col-income)')};">${sign}${fAmtDisp}</strong>
+                <span style="font-size:10.5px; color:var(--text-muted);">(${fmtNum(ev.krwAmt)}원)</span>
+                ${delBtn}
+              </span>
+            </div>`;
+          }).join('')}
+        </div>
+      ` : '';
+      return `
+        <div class="fx-wallet-card">
+          <div class="fx-wallet-top">
+            <div class="fx-wallet-title">
+              <span class="fx-cur-badge">${escFx(w.currency)}</span>
+              <strong>${escFx(w.bank)} · ${escFx(w.account)}</strong>
+              ${w.events.length ? `<button type="button" class="btn-mini" data-toggle-fx-flows="${escFx(w.key)}" style="padding:1px 6px; font-size:10px;">내역 ${w.events.length}건 ▾</button>` : ''}
+            </div>
+            <div class="fx-wallet-actions">
+              <button type="button" class="btn-mini accent" data-open-fx-trade="buy|${escFx(w.key)}">+ 매수</button>
+              <button type="button" class="btn-mini" data-open-fx-trade="sell|${escFx(w.key)}" ${w.foreignQty > 0 ? '' : 'disabled'}>- 매도</button>
+              <button type="button" class="btn-mini" data-open-fx-trade="snapshot|${escFx(w.key)}">기준점</button>
+            </div>
+          </div>
+          <div class="fx-wallet-nums">
+            <div><span class="fx-lbl">보유 외화</span><strong class="fx-big">${fBalTxt}</strong></div>
+            <div><span class="fx-lbl">원화 평가액</span><strong>${fmtNum(w.evalKrw)}원</strong></div>
+            <div><span class="fx-lbl">평가손익</span><strong class="${unCol}">${profitSign(w.unrealizedGain)}${fmtNum(Math.abs(w.unrealizedGain))}원 (${profitSign(w.unrealizedRate)}${Math.abs(w.unrealizedRate).toFixed(2)}%)</strong></div>
+          </div>
+          <div class="fx-wallet-sub">평균 매수환율 <strong>${avgRateTxt}</strong> · 현재환율 <strong>${curRateTxt}</strong>${realTxt}</div>
+          ${evHtml}
+        </div>
+      `;
+    }).join('') : `<div style="padding:10px 8px; text-align:center; font-size:11.5px; color:var(--text-muted);">등록된 외화계좌가 없습니다. [+ 외화 매수/매도]로 바로 시작하거나 설정에서 외화예금 계좌를 등록하세요.</div>`;
+
     body.innerHTML = `
       <div class="detail-summary-strip">
         <div class="detail-stat"><div class="detail-stat-label">총 대체/기타자산</div><div class="detail-stat-val">${fmtNum(grandTotal)}원</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">보유 외화 평가</div><div class="detail-stat-val" style="color:#0891b2;">${fmtNum(fxEvalTotal)}원</div></div>
         <div class="detail-stat"><div class="detail-stat-label">선불 · 상품권 잔액</div><div class="detail-stat-val" style="color:var(--col-teal);">${fmtNum(ppTotal.voucherBalance || 0)}원</div></div>
         <div class="detail-stat"><div class="detail-stat-label">카드 포인트 잔액</div><div class="detail-stat-val" style="color:var(--col-purple);">${fmtNum(ppTotal.pointBalance || 0)}P</div></div>
-        <div class="detail-stat"><div class="detail-stat-label">누적 순차익 (할인+환매)</div><div class="detail-stat-val ${profitClass(ppTotal.netVoucherGain || 0)}">${profitSign(ppTotal.netVoucherGain || 0)}${fmtNum(Math.abs(ppTotal.netVoucherGain || 0))}원</div></div>
       </div>
 
       <div class="etc-section-head">
-        <span>■ 중분류별 누적 할인 · 환매차익 · 적립 요약 <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(소득 미포함)</span></span>
+        <span>■ 외화 지갑 (USD · JPY · EUR) <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">${state.fxRatesSyncedAt ? `환율 ${state.fxRatesSyncedAt}` : '매도 환차익 → 양도·기타소득 자동반영'}</span></span>
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <button type="button" class="btn-mini" id="etcSyncFxRatesBtn">↻ 환율 동기화</button>
+          <button type="button" class="btn-mini accent" id="openNewFxTradeBtn">+ 외화 매수/매도</button>
+        </div>
+      </div>
+      ${(fxEvalTotal > 0 || fxRealGain !== 0) ? `
+        <div class="fx-summary-strip">
+          <span>평가손익 <strong class="${pnlToneClass(fxUnGain)}">${profitSign(fxUnGain)}${fmtNum(Math.abs(fxUnGain))}원 (${profitSign(fxUnRate)}${Math.abs(fxUnRate).toFixed(2)}%)</strong></span>
+          <span>누적 실현 환차손익 <strong class="${pnlToneClass(fxRealGain)}">${profitSign(fxRealGain)}${fmtNum(Math.abs(fxRealGain))}원</strong></span>
+          <span style="color:var(--text-muted);">현지결제는 <strong>입력→지출 [외화계좌]</strong></span>
+        </div>
+      ` : ''}
+      <div id="inlineFxEditorSlot"></div>
+      <div class="fx-wallets-wrap">${fxCardsHtml}</div>
+
+      <div class="etc-section-head" style="margin-top:12px;">
+        <span>■ 중분류별 누적 할인 · 환매차익 · 적립 요약 <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(소득 미포함 · 누적 순차익 ${profitSign(ppTotal.netVoucherGain || 0)}${fmtNum(Math.abs(ppTotal.netVoucherGain || 0))}원)</span></span>
       </div>
       <div class="etc-discount-grid">${discCardsHtml || '<div style="font-size:12px; color:var(--text-muted);">등록된 항목이 없습니다.</div>'}</div>
 
@@ -1040,6 +1137,284 @@ function renderAssetDetailModal() {
       });
     });
 
+    // FX Wallet Drawer & Events (v36.86)
+    const openFxTradeDrawer = (mode = 'buy', presetKey = '') => {
+      const slot = body.querySelector('#inlineFxEditorSlot');
+      if (!slot) return;
+      const curList = Object.values(typeof FX_CURRENCY_META !== 'undefined' ? FX_CURRENCY_META : {});
+      const targetW = fxAll.find(w => w.key === presetKey) || fxAll[0] || null;
+      const curCode = (targetW && targetW.currency) || 'USD';
+      const curMeta = typeof getFxCurrencyMeta === 'function' ? getFxCurrencyMeta(curCode) : { code: 'USD', unit: 1, defaultPerUnit: 1420 };
+      const initPerUnit = (targetW && targetW.curRatePerUnit > 0) ? targetW.curRatePerUnit : (Number(state.fxRatesCache && state.fxRatesCache[curCode]) || curMeta.defaultPerUnit);
+      const initDispRate = (initPerUnit * curMeta.unit).toFixed(2);
+
+      // Build KRW counter-account options (liquid bank accounts + CMA)
+      const krwOpts = [{ val: '', label: '원화 통장 미연동 (외화만 기록)' }];
+      if (typeof getRegisteredLiquidAccounts === 'function') {
+        getRegisteredLiquidAccounts(true).forEach(a => {
+          const val = `${a.bank}|${a.account}`;
+          if (!krwOpts.some(o => o.val === val)) krwOpts.push({ val, label: `${a.bank} · ${a.account}` });
+        });
+      }
+
+      const acctOptsHtml = fxAll.map(w => `<option value="${escFx(w.key)}" ${targetW && w.key === targetW.key ? 'selected' : ''}>${escFx(w.bank)} · ${escFx(w.account)} (${w.currency})</option>`).join('')
+        + `<option value="__CUSTOM__">+ 새 외화계좌 직접 입력</option>`;
+
+      const modeTitle = mode === 'sell' ? '외화 매도 · 재환전 (외화 → 원화)' : (mode === 'snapshot' ? '보유 외화 기준점 설정' : '외화 매수 · 환전 (원화 → 외화)');
+      slot.innerHTML = `
+        <div class="etc-inline-drawer" style="border-left:3.5px solid #0891b2; margin-bottom:9px;">
+          <div class="card-bill-pay-drawer-head">
+            <span>💱 ${modeTitle}</span>
+            <button type="button" class="btn-mini" id="closeFxDrawerBtn">닫기 ✕</button>
+          </div>
+          <div class="svc-seg" id="fxModeSeg" style="margin-bottom:8px;">
+            <button type="button" class="svc-seg-btn ${mode === 'buy' ? 'active' : ''}" data-fx-mode="buy">매수 (원화→외화)</button>
+            <button type="button" class="svc-seg-btn ${mode === 'sell' ? 'active' : ''}" data-fx-mode="sell">매도/재환전 (외화→원화)</button>
+            <button type="button" class="svc-seg-btn ${mode === 'snapshot' ? 'active' : ''}" data-fx-mode="snapshot">보유 기준점</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field" style="grid-column: span 2;">
+              <label>대상 외화계좌</label>
+              <select id="fxAcctSel">${acctOptsHtml}</select>
+            </div>
+            <div class="tax-extra-field">
+              <label>통화</label>
+              <select id="fxCurSel">
+                ${curList.map(c => `<option value="${c.code}" ${c.code === curCode ? 'selected' : ''}>${c.code} (${c.name}${c.unit === 100 ? '·100단위' : ''})</option>`).join('')}
+              </select>
+            </div>
+            <div class="tax-extra-field">
+              <label>거래일</label>
+              <input type="date" id="fxDateInp" value="${getTodayISO()}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field" id="fxCustomBankWrap" style="${fxAll.length ? 'display:none;' : ''}">
+              <label>은행명</label>
+              <input type="text" id="fxCustomBankInp" placeholder="예: 신한은행" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field" id="fxCustomAcctWrap" style="${fxAll.length ? 'display:none;' : ''}">
+              <label>외화계좌명</label>
+              <input type="text" id="fxCustomAcctInp" placeholder="예: 유로계좌" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field">
+              <label id="fxForeignLbl">외화 금액 (${curCode})</label>
+              <input type="text" inputmode="decimal" id="fxForeignInp" placeholder="0" />
+            </div>
+            <div class="tax-extra-field">
+              <label id="fxRateLbl">적용 환율 (${curMeta.unit === 100 ? `원/100${curCode}` : '원'})</label>
+              <input type="text" inputmode="decimal" id="fxRateInp" value="${initDispRate}" />
+            </div>
+            <div class="tax-extra-field">
+              <label id="fxKrwLbl">${mode === 'sell' ? '입금 원화 (원)' : (mode === 'snapshot' ? '매입 원가 (원)' : '결제 원화 (원)')}</label>
+              <input type="text" inputmode="numeric" id="fxKrwInp" placeholder="0" />
+            </div>
+            <div class="tax-extra-field" id="fxCounterWrap" style="${mode === 'snapshot' ? 'display:none;' : ''}">
+              <label>${mode === 'sell' ? '원화 입금통장 (연동)' : '원화 출금통장 (연동)'}</label>
+              <select id="fxCounterSel">${krwOpts.map(o => `<option value="${escFx(o.val)}">${escFx(o.label)}</option>`).join('')}</select>
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 2;">
+              <label>메모 (선택)</label>
+              <input type="text" id="fxMemoInp" placeholder="예: 여행 환전, 환율 우대 90% 등" style="text-align:left;" />
+            </div>
+          </div>
+          <div id="fxTradePreview" style="margin-top:6px; font-size:11px; font-weight:700; color:var(--col-teal);"></div>
+          <div class="tax-extra-actions" style="margin-top:8px;">
+            <span style="font-size:10.5px; color:var(--text-muted);">매도 시 평균 매수환율 대비 실현 환차익이 <strong>양도·기타소득 › 외화 환차익</strong>에 자동 합산됩니다.</span>
+            <button type="button" class="btn-mini accent" id="fxSaveTradeBtn" style="padding:5px 14px;">저장하기</button>
+          </div>
+        </div>
+      `;
+
+      let activeMode = mode;
+      const acctSel = slot.querySelector('#fxAcctSel');
+      const curSel = slot.querySelector('#fxCurSel');
+      const fInp = slot.querySelector('#fxForeignInp');
+      const rInp = slot.querySelector('#fxRateInp');
+      const kInp = slot.querySelector('#fxKrwInp');
+      const prevEl = slot.querySelector('#fxTradePreview');
+
+      const getActiveWallet = () => fxAll.find(w => w.key === acctSel.value) || null;
+      const syncLabelsAndPreview = () => {
+        const c = curSel.value || 'USD';
+        const cm = getFxCurrencyMeta(c);
+        slot.querySelector('#fxForeignLbl').textContent = `외화 금액 (${c})`;
+        slot.querySelector('#fxRateLbl').textContent = `적용 환율 (${cm.unit === 100 ? `원/100${c}` : '원'})`;
+        const isCust = acctSel.value === '__CUSTOM__';
+        slot.querySelector('#fxCustomBankWrap').style.display = isCust ? '' : 'none';
+        slot.querySelector('#fxCustomAcctWrap').style.display = isCust ? '' : 'none';
+
+        const fAmt = parseNum(fInp.value) || 0;
+        const krwAmt = parseNum(kInp.value) || 0;
+        const w = getActiveWallet();
+        if (activeMode === 'sell' && w && fAmt > 0 && krwAmt > 0) {
+          const estCost = Math.round(fAmt * (w.avgRatePerUnit || 0));
+          const estGain = krwAmt - estCost;
+          prevEl.innerHTML = `보유 ${formatFxAmount(w.currency, w.foreignQty)} (평균 ${formatFxRateDisplay(w.currency, w.avgRatePerUnit)}) → 매도 원가 ${fmtNum(estCost)}원 · <span class="${pnlToneClass(estGain)}">예상 실현 환차손익 ${profitSign(estGain)}${fmtNum(Math.abs(estGain))}원</span>${estGain > 0 ? ' (외화 환차익 자동반영)' : ''}`;
+        } else if (w) {
+          prevEl.textContent = `현재 보유: ${formatFxAmount(w.currency, w.foreignQty)} · 평균환율 ${formatFxRateDisplay(w.currency, w.avgRatePerUnit)}`;
+        } else {
+          prevEl.textContent = '';
+        }
+      };
+
+      const recalcKrw = () => {
+        const cm = getFxCurrencyMeta(curSel.value);
+        const fAmt = parseNum(fInp.value) || 0;
+        const dispR = parseNum(rInp.value) || 0;
+        if (fAmt > 0 && dispR > 0) {
+          kInp.value = fmtNum(Math.round(fAmt * (dispR / cm.unit)));
+        }
+        syncLabelsAndPreview();
+      };
+      const recalcRate = () => {
+        const cm = getFxCurrencyMeta(curSel.value);
+        const fAmt = parseNum(fInp.value) || 0;
+        const krw = parseNum(kInp.value) || 0;
+        if (fAmt > 0 && krw > 0) {
+          rInp.value = ((krw / fAmt) * cm.unit).toFixed(2);
+        }
+        syncLabelsAndPreview();
+      };
+
+      slot.querySelectorAll('#fxModeSeg .svc-seg-btn').forEach(b => {
+        b.addEventListener('click', () => openFxTradeDrawer(b.dataset.fxMode, acctSel.value === '__CUSTOM__' ? '' : acctSel.value));
+      });
+      slot.querySelector('#closeFxDrawerBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+      acctSel.addEventListener('change', () => {
+        const w = getActiveWallet();
+        if (w) {
+          curSel.value = w.currency;
+          const cm = getFxCurrencyMeta(w.currency);
+          const pr = w.curRatePerUnit > 0 ? w.curRatePerUnit : cm.defaultPerUnit;
+          rInp.value = (pr * cm.unit).toFixed(2);
+        }
+        recalcKrw();
+      });
+      curSel.addEventListener('change', () => {
+        const cm = getFxCurrencyMeta(curSel.value);
+        const pr = Number(state.fxRatesCache && state.fxRatesCache[cm.code]) || cm.defaultPerUnit;
+        rInp.value = (pr * cm.unit).toFixed(2);
+        recalcKrw();
+      });
+      fInp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(fInp.value, true);
+        if (fInp.value !== fmt) fInp.value = fmt;
+        recalcKrw();
+      });
+      rInp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(rInp.value, true);
+        if (rInp.value !== fmt) rInp.value = fmt;
+        recalcKrw();
+      });
+      kInp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(kInp.value, false);
+        if (kInp.value !== fmt) kInp.value = fmt;
+        recalcRate();
+      });
+      syncLabelsAndPreview();
+
+      slot.querySelector('#fxSaveTradeBtn').addEventListener('click', () => {
+        let bank = '', account = '';
+        if (acctSel.value === '__CUSTOM__') {
+          bank = (slot.querySelector('#fxCustomBankInp').value || '').trim();
+          account = (slot.querySelector('#fxCustomAcctInp').value || '').trim();
+        } else {
+          [bank, account] = (acctSel.value || '').split('|');
+        }
+        if (!bank || !account) { showToast('외화 은행명과 계좌명을 입력하세요.'); return; }
+        const currency = curSel.value || 'USD';
+        const cm = getFxCurrencyMeta(currency);
+        const foreignAmt = parseNum(fInp.value) || 0;
+        const krwAmt = parseNum(kInp.value) || 0;
+        const dispRate = parseNum(rInp.value) || 0;
+        const ratePerUnit = (foreignAmt > 0 && krwAmt > 0) ? (krwAmt / foreignAmt) : (dispRate / cm.unit);
+        if (activeMode !== 'snapshot' && !(foreignAmt > 0 && krwAmt > 0)) {
+          showToast('외화 금액과 원화 금액을 입력하세요.');
+          return;
+        }
+        if (activeMode === 'snapshot' && foreignAmt < 0) {
+          showToast('올바른 보유 외화 수량을 입력하세요.');
+          return;
+        }
+        const [cBank, cAcct] = (activeMode !== 'snapshot' ? (slot.querySelector('#fxCounterSel').value || '') : '').split('|');
+        const dt = (slot.querySelector('#fxDateInp').value || '').trim() || getTodayISO();
+        const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+        if (!Array.isArray(state.fxTransactions)) state.fxTransactions = [];
+
+        state.fxTransactions.push({
+          id: `fx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          action: activeMode,
+          date: dt,
+          user: primaryUser,
+          bank,
+          account,
+          currency,
+          foreignAmt,
+          krwAmt: krwAmt || Math.round(foreignAmt * ratePerUnit),
+          ratePerUnit,
+          counterBank: cBank || '',
+          counterAccount: cAcct || '',
+          memo: (slot.querySelector('#fxMemoInp').value || '').trim(),
+          createdAt: Date.now()
+        });
+
+        recomputeAllDerivedLedgers();
+        saveState();
+        renderAssetDetailModal();
+        renderAll();
+        showToast(activeMode === 'sell'
+          ? `${formatFxAmount(currency, foreignAmt)} 매도 완료! 실현 환차익이 반영되었습니다.`
+          : (activeMode === 'snapshot' ? `${bank} ${account} 외화 기준점이 저장되었습니다.` : `${formatFxAmount(currency, foreignAmt)} 외화 매수가 반영되었습니다.`));
+      });
+    };
+
+    const syncFxBtn = body.querySelector('#etcSyncFxRatesBtn');
+    if (syncFxBtn) {
+      syncFxBtn.addEventListener('click', async () => {
+        syncFxBtn.disabled = true;
+        const prev = syncFxBtn.textContent;
+        syncFxBtn.textContent = '동기화중…';
+        try {
+          await fetchAllFxRates();
+          renderAssetDetailModal();
+          renderAll();
+          showToast('최신 외화 환율(USD·JPY·EUR 등)이 동기화되었습니다.');
+        } catch (e) {
+          showToast(`환율 조회 실패: ${e.message || e}`, { type: 'warn' });
+        } finally {
+          syncFxBtn.disabled = false;
+          syncFxBtn.textContent = prev;
+        }
+      });
+    }
+    const newFxBtn = body.querySelector('#openNewFxTradeBtn');
+    if (newFxBtn) newFxBtn.addEventListener('click', () => openFxTradeDrawer('buy', ''));
+    body.querySelectorAll('[data-open-fx-trade]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const raw = btn.dataset.openFxTrade || '';
+        const idx = raw.indexOf('|');
+        openFxTradeDrawer(raw.slice(0, idx), raw.slice(idx + 1));
+      });
+    });
+    body.querySelectorAll('[data-toggle-fx-flows]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.toggleFxFlows;
+        const box = body.querySelector(`[data-fx-flows="${k.replace(/"/g, '\"')}"]`);
+        if (box) box.style.display = box.style.display === 'none' ? '' : 'none';
+      });
+    });
+    body.querySelectorAll('[data-del-fx-tx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.delFxTx;
+        if (!confirm('이 외화 환전 내역을 삭제하시겠습니까?')) return;
+        state.fxTransactions = (state.fxTransactions || []).filter(t => t && t.id !== id);
+        recomputeAllDerivedLedgers();
+        saveState();
+        renderAssetDetailModal();
+        renderAll();
+        showToast('외화 거래 내역이 삭제되었습니다.');
+      });
+    });
+
     if (items.length) {
       bindHashtagButtons(body);
       bindStockTagEditors(body, group);
@@ -1112,7 +1487,11 @@ function renderAssetDetailModal() {
           acctTaxBadge = `<span class="acct-tax-pill done">${mInfo.taxType}</span>`;
         }
       }
-      const cashPill = (activeHashtagFilter === 'ALL' && mInfo) ? `<span class="acct-cash-pill">예수금 ${fmtNum(acctCash)}원</span>` : '';
+      const isCmaAcct = /CMA|RP/i.test(`${acctName} ${(mInfo && mInfo.productName) || ''}`);
+      const cmaSyncBtn = (activeHashtagFilter === 'ALL' && mInfo && isCmaAcct)
+        ? `<button type="button" class="btn-mini accent cma-sync-trigger" data-cma-sync="${instName.replace(/"/g, '&quot;')}|${acctName.replace(/"/g, '&quot;')}|${Math.round(acctCash)}" style="padding:1.5px 7px; font-size:10px;" title="실제 CMA 잔고 입력 시 차액을 RP/CMA 이자로 자동 정산">잔고맞춤·이자</button>`
+        : '';
+      const cashPill = (activeHashtagFilter === 'ALL' && mInfo) ? `<span class="acct-cash-pill">예수금 ${fmtNum(acctCash)}원</span>${cmaSyncBtn}` : '';
       const cntBadge = `<span class="cat-mgr-count">${acctItems.length}종목</span>`;
 
       const allowedNames = activeHashtagFilter === 'ALL' ? null : new Set(acctItems.map(it => it.name));
@@ -1182,6 +1561,7 @@ function renderAssetDetailModal() {
         <button type="button" class="btn-mini accent" id="modalSyncTickerBtn">↻ 티커 시세 웹 동기화</button>
       </div>
     </div>
+    <div id="inlineCmaSyncSlot"></div>
     ${pensionBannerHtml}
     <div class="hashtag-filter-bar">
       <span class="hashtag-filter-label">테마 해시태그</span>
@@ -1233,6 +1613,77 @@ function renderAssetDetailModal() {
     });
   }
   document.getElementById('modalSyncTickerBtn').addEventListener('click', () => syncAllTickerPrices(group.catId));
+  body.querySelectorAll('[data-cma-sync]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const [cInst, cAcct, curCashStr] = (btn.dataset.cmaSync || '').split('|');
+      const curCash = Number(curCashStr) || 0;
+      const slot = body.querySelector('#inlineCmaSyncSlot');
+      if (!slot) return;
+      const escC = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      slot.innerHTML = `
+        <div class="etc-inline-drawer" style="border-left:3.5px solid var(--col-asset); margin-bottom:10px;">
+          <div class="card-bill-pay-drawer-head">
+            <span>🏦 CMA 잔고 맞춤 · 월간 이자 자동정산 (${escC(cInst)} · ${escC(cAcct)})</span>
+            <button type="button" class="btn-mini" id="closeCmaSyncBtn">닫기 ✕</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>현재 앱 계산 잔고</label>
+              <input type="text" value="${fmtNum(curCash)}원" readonly style="background:var(--surface-2); color:var(--text-muted);" />
+            </div>
+            <div class="tax-extra-field">
+              <label>실제 증권사 CMA 잔고 (원)</label>
+              <input type="text" inputmode="numeric" id="cmaTargetBalInp" value="${fmtNum(curCash)}" />
+            </div>
+            <div class="tax-extra-field">
+              <label>이자 정산일</label>
+              <input type="date" id="cmaSyncDateInp" value="${getTodayISO()}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field">
+              <label>메모 (선택)</label>
+              <input type="text" id="cmaSyncMemoInp" placeholder="예: 12월 CMA 일복리 이자" style="text-align:left;" />
+            </div>
+          </div>
+          <div id="cmaSyncDiffPreview" style="margin-top:6px; font-size:11.5px; font-weight:700; color:var(--text-muted);">실제 잔고를 입력하면 차액이 당월 RP/CMA 이자로 자동 계산됩니다.</div>
+          <div class="tax-extra-actions" style="margin-top:7px;">
+            <span style="font-size:10.5px; color:var(--text-muted);">금융소득 › CMA/RP 이자 + 종합과세 집계 + 예수금이 동시에 맞춰집니다.</span>
+            <button type="button" class="btn-mini accent" id="cmaSyncSaveBtn" style="padding:5px 13px;">이자 정산 반영</button>
+          </div>
+        </div>
+      `;
+      slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const tgtInp = slot.querySelector('#cmaTargetBalInp');
+      const diffEl = slot.querySelector('#cmaSyncDiffPreview');
+      const updDiff = () => {
+        const v = parseNum(tgtInp.value) || 0;
+        const d = v - curCash;
+        if (d > 0) {
+          diffEl.innerHTML = `자동 반영될 세후 RP/CMA 이자: <strong style="color:var(--col-income);">+${fmtNum(d)}원</strong> (예수금 ${fmtNum(curCash)} → ${fmtNum(v)}원)`;
+        } else if (d < 0) {
+          diffEl.innerHTML = `<span style="color:var(--col-expense);">실제 잔고가 앱 잔고보다 ${fmtNum(Math.abs(d))}원 적습니다. 출금/이체 누락을 먼저 확인하세요.</span>`;
+        } else {
+          diffEl.textContent = '현재 앱 잔고와 동일합니다. (차액 0원)';
+        }
+      };
+      tgtInp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(tgtInp.value, false);
+        if (tgtInp.value !== fmt) tgtInp.value = fmt;
+        updDiff();
+      });
+      slot.querySelector('#closeCmaSyncBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+      slot.querySelector('#cmaSyncSaveBtn').addEventListener('click', () => {
+        const res = reconcileCmaBalanceWithInterest(cInst, cAcct, parseNum(tgtInp.value), slot.querySelector('#cmaSyncDateInp').value, slot.querySelector('#cmaSyncMemoInp').value);
+        if (res && res.ok) {
+          renderAssetDetailModal();
+          renderAll();
+          showToast(`${cInst} ${cAcct} 이자 +${fmtNum(res.interestAmt)}원이 정산되어 잔고가 맞춰졌습니다.`);
+        } else {
+          showToast((res && res.error) || '잔고 맞춤 실패', { type: 'warn' });
+        }
+      });
+    });
+  });
   bindHashtagButtons(body);
   bindStockTagEditors(body, group);
   bindManualEvalEditors(body, group);

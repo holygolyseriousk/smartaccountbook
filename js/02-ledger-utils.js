@@ -421,7 +421,7 @@ function recomputeSecuritiesFromLedger() {
     applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
   });
   (state.expenseTransactions || []).forEach(tx => {
-    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트') return;
+    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
     if (tx.syncAccountBalance === false) return;
     const inst = (tx.payInst || '').trim();
     const acct = (tx.payProd || '').trim();
@@ -438,6 +438,13 @@ function recomputeSecuritiesFromLedger() {
   (state.assetTransactions || []).forEach(tx => {
     if (!tx || !tx.isCardBillPayment || !tx.date || tx.date > cutoffIso) return;
     applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+  });
+  (state.fxTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || tx.date > cutoffIso || tx.action === 'snapshot') return;
+    if (!tx.counterBank || !tx.counterAccount) return;
+    const krw = Math.max(0, Number(tx.krwAmt) || 0);
+    if (krw <= 0) return;
+    applyExternalFlowToSecCash(tx.counterBank.trim(), tx.counterAccount.trim(), tx.action === 'sell' ? krw : -krw);
   });
   if (typeof collectDepositCashPayoutsAsOf === 'function') {
     collectDepositCashPayoutsAsOf(cutoffIso, null).forEach(p => {
@@ -1947,6 +1954,7 @@ function recomputeSecuritiesCapitalGainIncome() {
   if (!capCat) return;
 
   const capByYM = getSecuritiesCapitalGainMapByYM(null);
+  const fxByYM = typeof getFxRealizedGainMapByYM === 'function' ? getFxRealizedGainMapByYM(null) : {};
   const manualCapByYM = {};
   (state.incomeTransactions || []).forEach(tx => {
     if (tx.cat1 !== '양도·기타소득') return;
@@ -1959,6 +1967,7 @@ function recomputeSecuritiesCapitalGainIncome() {
   const allKeys = new Set([
     ...Object.keys(baseMap),
     ...Object.keys(capByYM),
+    ...Object.keys(fxByYM),
     ...Object.keys(manualCapByYM),
     ...Object.keys(capCat.history || {}),
     ymKey(state.currentYear, state.currentMonth)
@@ -1968,15 +1977,21 @@ function recomputeSecuritiesCapitalGainIncome() {
   allKeys.forEach(k => {
     const baseVal = Number(baseMap[k]) || 0;
     const capVal = Math.max(0, Number(capByYM[k]) || 0);
+    const fxVal = Math.max(0, Number(fxByYM[k]) || 0);
     const manVal = Number(manualCapByYM[k]) || 0;
-    nextHistory[k] = baseVal + capVal + manVal;
+    nextHistory[k] = baseVal + capVal + fxVal + manVal;
   });
   capCat.history = nextHistory;
 
   const curKey = ymKey(state.currentYear, state.currentMonth);
   const curCap = Number(capByYM[curKey]) || 0;
-  if (curCap > 0) {
+  const curFx = Math.max(0, Number(fxByYM[curKey]) || 0);
+  if (curCap > 0 && curFx > 0) {
+    capCat.reason = `증권 매매차익(+${fmtNum(curCap)}원)과 외화 환차익(+${fmtNum(curFx)}원)이 자동 합산되었습니다.`;
+  } else if (curCap > 0) {
     capCat.reason = `일반 주식계좌 매도 양도차익(+${fmtNum(curCap)}원)이 양도·기타소득에 자동 합산되었습니다.`;
+  } else if (curFx > 0) {
+    capCat.reason = `외화 매도 실현 환차익(+${fmtNum(curFx)}원, 비과세)이 양도·기타소득에 자동 합산되었습니다.`;
   }
 }
 
@@ -2319,7 +2334,7 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
     // B) Non-card (계좌이체 / 현금) expense transactions (-) + cancellations (+)
     (state.expenseTransactions || []).forEach(tx => {
       if (!tx || !passUser(tx.user)) return;
-      if (tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트') return;
+      if (tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
       if (tx.syncAccountBalance === false) return;
       if ((tx.payInst || '').trim() !== bank || (tx.payProd || '').trim() !== acct) return;
       const net = Number(tx.netAmount) || 0;
@@ -2344,6 +2359,23 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
           });
         }
       }
+    });
+
+    // B-2) Foreign currency buy/sell KRW counter-account flows (- on buy, + on sell)
+    (state.fxTransactions || []).forEach(tx => {
+      if (!tx || !passUser(tx.user) || tx.action === 'snapshot') return;
+      if ((tx.counterBank || '').trim() !== bank || (tx.counterAccount || '').trim() !== acct) return;
+      if (!isAfterAnchor(tx.date, tx.createdAt)) return;
+      const krw = Math.max(0, Number(tx.krwAmt) || 0);
+      if (krw <= 0) return;
+      const isSell = tx.action === 'sell';
+      events.push({
+        date: tx.date,
+        createdAt: Number(tx.createdAt) || 0,
+        delta: isSell ? krw : -krw,
+        kind: isSell ? 'fx_sell' : 'fx_buy',
+        label: `외화 ${isSell ? '매도(재환전)' : '매수'} · ${tx.currency || ''} ${tx.account || ''}${tx.memo ? ` (${tx.memo})` : ''}`
+      });
     });
 
     // C) Securities deposit/withdraw counter-bank transfers (±)
@@ -3206,11 +3238,20 @@ function recomputeNonSecAssetDetails() {
   }
   if (etcGrp) {
     const prepaid = computePrepaidAssetAccountsAsOf(cutoffIso, null);
+    const fxData = typeof computeFxWalletsAsOf === 'function' ? computeFxWalletsAsOf(cutoffIso, null) : { rowsMap: new Map(), totalEvalKrw: 0, totalCostKrw: 0, totalUnrealizedGain: 0, totalRealizedGain: 0, hasAny: false };
     etcGrp.items = [...etcMap.values()].filter(it => !it.isDisposed && it.curPrice > 0);
     etcGrp.disposedItems = [...etcMap.values()].filter(it => it.isDisposed);
     etcGrp.prepaidItems = [...prepaid.rowsMap.values()];
     etcGrp.prepaidStats = prepaid.statsByGroup;
     etcGrp.prepaidTotalStats = prepaid.totalStats;
+    etcGrp.fxItems = [...fxData.rowsMap.values()];
+    etcGrp.fxTotalStats = {
+      evalKrw: fxData.totalEvalKrw,
+      costKrw: fxData.totalCostKrw,
+      unrealizedGain: fxData.totalUnrealizedGain,
+      realizedGain: fxData.totalRealizedGain,
+      hasAny: fxData.hasAny
+    };
   }
 
   // Sync active deposit/cash/etc totals to Dashboard for current YM
@@ -3219,7 +3260,8 @@ function recomputeNonSecAssetDetails() {
     if (!grp) return;
     const cat = (state.categories.asset || []).find(c => c.id === catId);
     const hasPrepaid = grp.type === 'etc' && ((grp.prepaidItems && grp.prepaidItems.length > 0) || (grp.prepaidTotalStats && grp.prepaidTotalStats.balance > 0));
-    if (cat && (grp.items.length || (grp.disposedItems && grp.disposedItems.length) || hasPrepaid)) {
+    const hasFx = grp.type === 'etc' && ((grp.fxItems && grp.fxItems.length > 0) || (grp.fxTotalStats && grp.fxTotalStats.hasAny));
+    if (cat && (grp.items.length || (grp.disposedItems && grp.disposedItems.length) || hasPrepaid || hasFx)) {
       cat.history = cat.history || {};
       cat.history[curKey] = calcAssetGroupTotal(grp);
     }
@@ -4183,7 +4225,7 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
     addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
   });
   (state.expenseTransactions || []).forEach(tx => {
-    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트') return;
+    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
     if (tx.syncAccountBalance === false) return;
     const inst = (tx.payInst || '').trim(), acct = (tx.payProd || '').trim();
     if (tx.date <= cutoffIso) addSecCashAsOf(inst, acct, -(Number(tx.netAmount) || 0));
@@ -4197,6 +4239,13 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
   (state.assetTransactions || []).forEach(tx => {
     if (!tx || !tx.isCardBillPayment || !tx.date || tx.date > cutoffIso) return;
     addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+  });
+  (state.fxTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || tx.date > cutoffIso || tx.action === 'snapshot') return;
+    if (!tx.counterBank || !tx.counterAccount) return;
+    const krw = Math.max(0, Number(tx.krwAmt) || 0);
+    if (krw <= 0) return;
+    addSecCashAsOf(tx.counterBank.trim(), tx.counterAccount.trim(), tx.action === 'sell' ? krw : -krw);
   });
   if (typeof collectDepositCashPayoutsAsOf === 'function') {
     collectDepositCashPayoutsAsOf(cutoffIso, null).forEach(p => {
@@ -4318,10 +4367,11 @@ function computeNonSecAssetTotalsAsOf(cutoffIso) {
   };
   const linkedCashAsOf = computeLinkedCashAccountsAsOf(cutoffIso, null);
   const prepaidAsOf = computePrepaidAssetAccountsAsOf(cutoffIso, null);
+  const fxAsOf = typeof computeFxWalletsAsOf === 'function' ? computeFxWalletsAsOf(cutoffIso, null) : { totalEvalKrw: 0, hasAny: false };
   return {
     ast_dep: { val: sumMap(depMap), has: hasDep },
     ast_cash: { val: linkedCashAsOf.total, has: linkedCashAsOf.hasAny },
-    ast_etc: { val: sumMap(etcMap) + prepaidAsOf.total, has: hasEtc || prepaidAsOf.hasAny }
+    ast_etc: { val: sumMap(etcMap) + prepaidAsOf.total + (fxAsOf.totalEvalKrw || 0), has: hasEtc || prepaidAsOf.hasAny || fxAsOf.hasAny }
   };
 }
 
@@ -6583,4 +6633,418 @@ if (typeof document !== 'undefined') {
   } else {
     setTimeout(bindDeleteConfirmModalEvents, 0);
   }
+}
+
+
+/* ================= FOREIGN CURRENCY WALLET & CMA INTEREST RECONCILER (v36.86) ================= */
+const FX_CURRENCY_META = {
+  USD: { code: 'USD', name: '미국 달러', symbol: '$', unit: 1, decimals: 2, defaultPerUnit: 1420 },
+  JPY: { code: 'JPY', name: '일본 엔', symbol: '¥', unit: 100, decimals: 0, defaultPerUnit: 9.2 },
+  EUR: { code: 'EUR', name: '유로', symbol: '€', unit: 1, decimals: 2, defaultPerUnit: 1520 },
+  GBP: { code: 'GBP', name: '영국 파운드', symbol: '£', unit: 1, decimals: 2, defaultPerUnit: 1780 },
+  CNY: { code: 'CNY', name: '중국 위안', symbol: '¥', unit: 1, decimals: 2, defaultPerUnit: 196 },
+  HKD: { code: 'HKD', name: '홍콩 달러', symbol: 'HK$', unit: 1, decimals: 2, defaultPerUnit: 182 },
+  SGD: { code: 'SGD', name: '싱가포르 달러', symbol: 'S$', unit: 1, decimals: 2, defaultPerUnit: 1050 },
+  THB: { code: 'THB', name: '태국 바트', symbol: '฿', unit: 1, decimals: 2, defaultPerUnit: 41 },
+  AUD: { code: 'AUD', name: '호주 달러', symbol: 'A$', unit: 1, decimals: 2, defaultPerUnit: 910 },
+  TWD: { code: 'TWD', name: '대만 달러', symbol: 'NT$', unit: 1, decimals: 0, defaultPerUnit: 43 },
+  VND: { code: 'VND', name: '베트남 동', symbol: '₫', unit: 100, decimals: 0, defaultPerUnit: 0.056 }
+};
+
+function getFxCurrencyMeta(code) {
+  const c = String(code || 'USD').trim().toUpperCase();
+  return FX_CURRENCY_META[c] || { code: c, name: c, symbol: c + ' ', unit: 1, decimals: 2, defaultPerUnit: 1400 };
+}
+
+function inferCurrencyFromAccountName(name) {
+  const s = String(name || '').trim();
+  if (/엔|JPY/i.test(s)) return 'JPY';
+  if (/유로|EUR/i.test(s)) return 'EUR';
+  if (/파운드|GBP/i.test(s)) return 'GBP';
+  if (/위안|CNY|RMB/i.test(s)) return 'CNY';
+  if (/홍콩|HKD/i.test(s)) return 'HKD';
+  if (/싱가포르|SGD/i.test(s)) return 'SGD';
+  if (/바트|THB/i.test(s)) return 'THB';
+  if (/호주|AUD/i.test(s)) return 'AUD';
+  if (/대만|TWD/i.test(s)) return 'TWD';
+  if (/베트남|동|VND/i.test(s)) return 'VND';
+  return 'USD';
+}
+
+function formatFxAmount(cur, amt) {
+  const meta = getFxCurrencyMeta(cur);
+  const n = Number(amt) || 0;
+  const dec = meta.decimals === 0 ? 0 : (Math.abs(n % 1) < 1e-6 ? 0 : 2);
+  return `${meta.symbol}${n.toLocaleString('ko-KR', { minimumFractionDigits: dec, maximumFractionDigits: meta.decimals })} ${meta.code}`;
+}
+
+function formatFxRateDisplay(cur, perUnitRate) {
+  const meta = getFxCurrencyMeta(cur);
+  const disp = (Number(perUnitRate) || 0) * meta.unit;
+  const suffix = meta.unit === 100 ? `원/100${meta.code}` : '원';
+  return `${disp.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${suffix}`;
+}
+
+function getRegisteredFxAccounts() {
+  const list = [];
+  const seen = new Set();
+  const fxAcctRe = /외화|달러|엔화|유로|파운드|위안|바트|USD|JPY|EUR|GBP|CNY|HKD|SGD|THB|AUD|TWD|VND/i;
+  const add = (bank, account, currency = null) => {
+    const b = String(bank || '').trim();
+    const a = String(account || '').trim();
+    if (!b || !a) return;
+    const k = `${b}|${a}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    list.push({ key: k, bank: b, account: a, currency: currency || inferCurrencyFromAccountName(a) });
+  };
+  (state.accountHierarchy || []).forEach(inst => {
+    if (inst.isCardCompany) return;
+    (inst.products || []).forEach(prod => {
+      const pText = `${prod.name || ''} ${(prod.hashtags || []).join(' ')}`;
+      const prodIsFx = fxAcctRe.test(pText);
+      (prod.accounts || []).forEach(acc => {
+        if (acc.isSecurities) return;
+        const aName = String(acc.name || '').trim();
+        if (aName && (prodIsFx || fxAcctRe.test(aName))) {
+          add(inst.name, aName);
+        }
+      });
+    });
+  });
+  (state.fxTransactions || []).forEach(tx => {
+    if (tx && tx.bank && tx.account) add(tx.bank, tx.account, tx.currency);
+  });
+  (state.expenseTransactions || []).forEach(tx => {
+    if (tx && tx.payType === '외화계좌' && tx.payInst && tx.payProd) add(tx.payInst, tx.payProd, tx.fxCurrency);
+  });
+  return list;
+}
+
+async function fetchAllFxRates() {
+  const data = await fetchJsonWithTimeout('https://open.er-api.com/v6/latest/USD', 5000, false);
+  if (!data || !data.rates || !(Number(data.rates.KRW) > 500)) {
+    throw new Error('환율 API 응답이 올바르지 않습니다.');
+  }
+  const krwPerUsd = Number(data.rates.KRW);
+  if (!state.fxRatesCache || typeof state.fxRatesCache !== 'object') state.fxRatesCache = {};
+  Object.keys(FX_CURRENCY_META).forEach(code => {
+    if (code === 'USD') {
+      state.fxRatesCache.USD = krwPerUsd;
+    } else if (Number(data.rates[code]) > 0) {
+      state.fxRatesCache[code] = krwPerUsd / Number(data.rates[code]);
+    }
+  });
+  cachedUsdKrwRate = Math.round(krwPerUsd);
+  cachedUsdKrwAt = Date.now();
+  const now = new Date();
+  state.fxRatesSyncedAt = `${now.getFullYear()}.${pad2(now.getMonth() + 1)}.${pad2(now.getDate())} ${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  recomputeAllDerivedLedgers();
+  saveState();
+  return state.fxRatesCache;
+}
+
+function computeFxWalletsAsOf(cutoffIso, filterUserFn = null) {
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const regAccts = getRegisteredFxAccounts();
+  const rowsMap = new Map();
+
+  regAccts.forEach(a => {
+    rowsMap.set(a.key, {
+      key: a.key,
+      bank: a.bank,
+      account: a.account,
+      currency: a.currency,
+      foreignQty: 0,
+      costKrw: 0,
+      avgRatePerUnit: 0,
+      curRatePerUnit: 0,
+      evalKrw: 0,
+      unrealizedGain: 0,
+      unrealizedRate: 0,
+      realizedGain: 0,
+      buyCount: 0,
+      sellCount: 0,
+      spendCount: 0,
+      hasTx: false,
+      events: []
+    });
+  });
+
+  // Collect all chronological events per wallet
+  const eventsByKey = new Map();
+  const pushEvt = (key, bank, account, currency, ev) => {
+    if (!rowsMap.has(key)) {
+      rowsMap.set(key, {
+        key, bank, account, currency: currency || inferCurrencyFromAccountName(account),
+        foreignQty: 0, costKrw: 0, avgRatePerUnit: 0, curRatePerUnit: 0, evalKrw: 0,
+        unrealizedGain: 0, unrealizedRate: 0, realizedGain: 0,
+        buyCount: 0, sellCount: 0, spendCount: 0, hasTx: false, events: []
+      });
+    }
+    if (!eventsByKey.has(key)) eventsByKey.set(key, []);
+    eventsByKey.get(key).push(ev);
+  };
+
+  (state.fxTransactions || []).forEach(tx => {
+    if (!tx || !tx.bank || !tx.account) return;
+    if (cutoffIso && tx.date && tx.date > cutoffIso) return;
+    if (!passUser(tx.user)) return;
+    const b = String(tx.bank).trim();
+    const a = String(tx.account).trim();
+    const k = `${b}|${a}`;
+    const cur = tx.currency || inferCurrencyFromAccountName(a);
+    if (rowsMap.has(k) && tx.currency) rowsMap.get(k).currency = tx.currency;
+    pushEvt(k, b, a, cur, {
+      kind: tx.action || 'buy',
+      id: tx.id,
+      date: tx.date || '',
+      createdAt: Number(tx.createdAt) || 0,
+      user: tx.user || primaryUser,
+      currency: cur,
+      foreignAmt: Math.max(0, Number(tx.foreignAmt) || 0),
+      krwAmt: Math.max(0, Number(tx.krwAmt) || 0),
+      ratePerUnit: Number(tx.ratePerUnit) || 0,
+      counterBank: tx.counterBank || '',
+      counterAccount: tx.counterAccount || '',
+      memo: tx.memo || ''
+    });
+  });
+
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || tx.payType !== '외화계좌' || !tx.payInst || !tx.payProd) return;
+    if (tx.syncAccountBalance === false) return;
+    if (!passUser(tx.user)) return;
+    const b = String(tx.payInst).trim();
+    const a = String(tx.payProd).trim();
+    const k = `${b}|${a}`;
+    const fAmt = Number(tx.foreignAmt) || 0;
+    const netKrw = Number(tx.netAmount) || 0;
+    const cur = tx.fxCurrency || (rowsMap.has(k) ? rowsMap.get(k).currency : inferCurrencyFromAccountName(a));
+    if (fAmt > 0 && (!cutoffIso || !tx.date || tx.date <= cutoffIso)) {
+      pushEvt(k, b, a, cur, {
+        kind: 'spend',
+        id: tx.id,
+        date: tx.date || '',
+        createdAt: Number(tx.createdAt) || 0,
+        user: tx.user || primaryUser,
+        currency: cur,
+        foreignAmt: fAmt,
+        krwAmt: netKrw,
+        ratePerUnit: Number(tx.fxRate) || (fAmt > 0 ? netKrw / fAmt : 0),
+        memo: `${tx.cat3 || tx.cat2 || tx.cat1}${tx.memo ? ` (${tx.memo})` : ''}`
+      });
+    }
+    if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+      const cInfo = getExpenseCancellationInfo(tx);
+      if (cInfo.isCancelled && cInfo.cancelAmount > 0 && (!cutoffIso || !cInfo.cancelDate || cInfo.cancelDate <= cutoffIso)) {
+        const ratio = netKrw > 0 ? Math.min(1, cInfo.cancelAmount / netKrw) : 1;
+        const restoreForeign = fAmt * ratio;
+        if (restoreForeign > 0) {
+          pushEvt(k, b, a, cur, {
+            kind: 'spend_cancel',
+            id: `${tx.id}_cancel`,
+            date: cInfo.cancelDate || tx.date || '',
+            createdAt: (Number(tx.createdAt) || 0) + 1,
+            user: tx.user || primaryUser,
+            currency: cur,
+            foreignAmt: restoreForeign,
+            krwAmt: cInfo.cancelAmount,
+            ratePerUnit: Number(tx.fxRate) || (fAmt > 0 ? netKrw / fAmt : 0),
+            memo: `결제취소 환급 · ${tx.cat3 || tx.cat1}`
+          });
+        }
+      }
+    }
+  });
+
+  const realizedByYM = {};
+  const realizedEvents = [];
+  let totalEvalKrw = 0;
+  let totalCostKrw = 0;
+  let totalUnrealizedGain = 0;
+  let totalRealizedGain = 0;
+  let hasAny = false;
+
+  rowsMap.forEach((row, key) => {
+    const evs = (eventsByKey.get(key) || []).slice().sort((a, b) =>
+      (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : a.createdAt - b.createdAt)
+    );
+    let qty = 0;
+    let cost = 0;
+    let lastRate = 0;
+    let realizedSum = 0;
+    const displayLog = [];
+
+    evs.forEach(ev => {
+      row.hasTx = true;
+      const effRate = ev.ratePerUnit > 0 ? ev.ratePerUnit : (ev.foreignAmt > 0 && ev.krwAmt > 0 ? ev.krwAmt / ev.foreignAmt : 0);
+      if (effRate > 0) lastRate = effRate;
+
+      if (ev.kind === 'snapshot') {
+        qty = ev.foreignAmt;
+        cost = ev.krwAmt > 0 ? ev.krwAmt : Math.round(qty * effRate);
+        displayLog.push({ ...ev, realizedGain: 0, label: `기준점 설정${ev.memo ? ` (${ev.memo})` : ''}` });
+      } else if (ev.kind === 'buy') {
+        qty += ev.foreignAmt;
+        cost += ev.krwAmt;
+        row.buyCount++;
+        displayLog.push({ ...ev, realizedGain: 0, label: `외화 매수${ev.counterBank ? ` ← ${ev.counterBank}` : ''}${ev.memo ? ` (${ev.memo})` : ''}` });
+      } else if (ev.kind === 'sell') {
+        const avgR = qty > 0 ? (cost / qty) : effRate;
+        const sellQty = ev.foreignAmt;
+        const costOut = Math.round(sellQty * avgR);
+        const rGain = Math.round(ev.krwAmt - costOut);
+        qty = Math.max(0, qty - sellQty);
+        cost = qty > 1e-6 ? Math.max(0, cost - costOut) : 0;
+        realizedSum += rGain;
+        row.sellCount++;
+        const ym = (ev.date || '').slice(0, 7);
+        if (ym) realizedByYM[ym] = (realizedByYM[ym] || 0) + rGain;
+        realizedEvents.push({
+          id: ev.id,
+          date: ev.date,
+          ym,
+          user: ev.user,
+          bank: row.bank,
+          account: row.account,
+          currency: row.currency,
+          foreignAmt: sellQty,
+          krwAmt: ev.krwAmt,
+          costOut,
+          realizedGain: rGain,
+          memo: ev.memo
+        });
+        displayLog.push({ ...ev, realizedGain: rGain, label: `외화 매도${ev.counterBank ? ` → ${ev.counterBank}` : ''}${ev.memo ? ` (${ev.memo})` : ''}` });
+      } else if (ev.kind === 'spend') {
+        const avgR = qty > 0 ? (cost / qty) : effRate;
+        const spendQty = ev.foreignAmt;
+        const costOut = Math.round(spendQty * avgR);
+        qty = Math.max(0, qty - spendQty);
+        cost = qty > 1e-6 ? Math.max(0, cost - costOut) : 0;
+        row.spendCount++;
+        displayLog.push({ ...ev, realizedGain: 0, label: `현지결제 · ${ev.memo}` });
+      } else if (ev.kind === 'spend_cancel') {
+        qty += ev.foreignAmt;
+        cost += ev.krwAmt;
+        displayLog.push({ ...ev, realizedGain: 0, label: ev.memo });
+      }
+    });
+
+    const meta = getFxCurrencyMeta(row.currency);
+    const cachedR = Number(state.fxRatesCache && state.fxRatesCache[row.currency]) || 0;
+    const avgR = qty > 1e-6 ? (cost / qty) : (lastRate || cachedR || meta.defaultPerUnit);
+    const curR = cachedR > 0 ? cachedR : (lastRate > 0 ? lastRate : meta.defaultPerUnit);
+    const evalKrw = qty > 1e-6 ? Math.round(qty * curR) : 0;
+    const costRounded = qty > 1e-6 ? Math.round(cost) : 0;
+    const unGain = evalKrw - costRounded;
+    const unRate = costRounded > 0 ? (unGain / costRounded) * 100 : 0;
+
+    row.foreignQty = qty;
+    row.costKrw = costRounded;
+    row.avgRatePerUnit = avgR;
+    row.curRatePerUnit = curR;
+    row.evalKrw = evalKrw;
+    row.unrealizedGain = unGain;
+    row.unrealizedRate = unRate;
+    row.realizedGain = realizedSum;
+    row.events = displayLog.reverse();
+
+    if (row.hasTx || evalKrw > 0) hasAny = true;
+    totalEvalKrw += evalKrw;
+    totalCostKrw += costRounded;
+    totalUnrealizedGain += unGain;
+    totalRealizedGain += realizedSum;
+  });
+
+  return {
+    rowsMap,
+    totalEvalKrw,
+    totalCostKrw,
+    totalUnrealizedGain,
+    totalRealizedGain,
+    realizedByYM,
+    realizedEvents,
+    hasAny
+  };
+}
+
+function getLiveFxWallet(bank, account) {
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO();
+  const data = computeFxWalletsAsOf(cutoffIso, null);
+  return data.rowsMap.get(`${String(bank || '').trim()}|${String(account || '').trim()}`) || null;
+}
+
+function getFxRealizedGainMapByYM(filterUserFn = null) {
+  const data = computeFxWalletsAsOf('9999-12-31', filterUserFn);
+  const out = {};
+  (data.realizedEvents || []).forEach(ev => {
+    if (!ev.ym || !(ev.realizedGain > 0)) return;
+    out[ev.ym] = (out[ev.ym] || 0) + ev.realizedGain;
+  });
+  return out;
+}
+
+function getFxRealizedGainEvents(filterUserFn = null) {
+  const data = computeFxWalletsAsOf('9999-12-31', filterUserFn);
+  return (data.realizedEvents || []).filter(ev => ev.realizedGain > 0);
+}
+
+function reconcileCmaBalanceWithInterest(institution, account, targetBalance, dateIso = null, memo = '') {
+  const inst = String(institution || '').trim();
+  const acct = String(account || '').trim();
+  const tgt = Math.round(Number(targetBalance) || 0);
+  if (!inst || !acct) return { ok: false, error: 'CMA 계좌 정보가 올바르지 않습니다.' };
+  if (tgt < 0) return { ok: false, error: '올바른 실제 잔고를 입력하세요.' };
+
+  recomputeSecuritiesFromLedger();
+  const secGroup = (state.assetDetails || []).find(g => g.catId === 'ast_sec' || g.type === 'securities');
+  const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen' || g.type === 'pension');
+  const acctKey = `${inst}|${acct}`;
+  const meta = (secGroup && secGroup.accountMeta && secGroup.accountMeta[acctKey])
+    || (penGroup && penGroup.accountMeta && penGroup.accountMeta[acctKey])
+    || null;
+  const curCash = meta ? Math.round(Number(meta.cash) || 0) : 0;
+  const diff = tgt - curCash;
+
+  if (diff === 0) {
+    return { ok: false, error: '현재 앱 계산 잔고와 이미 정확히 일치합니다.' };
+  }
+  if (diff < 0) {
+    return { ok: false, error: `실제 잔고가 앱 잔고(${fmtNum(curCash)}원)보다 ${fmtNum(Math.abs(diff))}원 적습니다. 누락된 출금/지출 내역을 먼저 확인하세요.` };
+  }
+
+  const dt = dateIso || getTodayISO();
+  const accInfo = (state.investAccounts || []).find(a => a.institution === inst && a.account === acct);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  if (!Array.isArray(state.secTransactions)) state.secTransactions = [];
+
+  state.secTransactions.push({
+    id: `stx_cma_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    txType: 'dividend',
+    incomeKind: 'rp_interest',
+    date: dt,
+    user: primaryUser,
+    institution: inst,
+    productName: (accInfo && accInfo.productName) || acct,
+    account: acct,
+    itemName: 'CMA이자',
+    ticker: '',
+    qty: 0,
+    price: 0,
+    rawPrice: 0,
+    amount: diff,
+    rawAmount: diff,
+    isForeign: false,
+    fxRate: 0,
+    fee: 0,
+    tax: 0,
+    memo: String(memo || '').trim() || `${dt.slice(0, 7)} CMA 잔고 맞춤 이자정산 (${fmtNum(curCash)} → ${fmtNum(tgt)}원)`,
+    createdAt: Date.now()
+  });
+
+  recomputeAllDerivedLedgers();
+  saveState();
+  return { ok: true, interestAmt: diff, prevCash: curCash, nextCash: tgt };
 }

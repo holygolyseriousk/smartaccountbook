@@ -165,12 +165,25 @@ function renderIncomeSubAnalysis() {
       isSecPensionPayout: true
     }));
 
+  const fxCapGainIncTxs = (typeof getFxRealizedGainEvents === 'function' ? getFxRealizedGainEvents(null) : [])
+    .map(ev => ({
+      id: `fxcap_${ev.id}`,
+      date: ev.date,
+      user: ev.user || primaryUser,
+      cat1: '양도·기타소득',
+      cat2: '외화 환차익',
+      amount: Number(ev.realizedGain) || 0,
+      isVirtual: false,
+      isFxCapGain: true
+    }));
+
   const allIncTxs = [
     ...(state.incomeTransactions || []).map(t => ({ ...t, isVirtual: false })),
     ...(state.virtualIncomeTransactions || []).map(t => ({ ...t, isVirtual: true })),
     ...secDivIncTxs,
     ...depIntIncTxs,
     ...secCapGainIncTxs,
+    ...fxCapGainIncTxs,
     ...secPenPayoutIncTxs
   ].filter(t => isUserSelected(t.user || primaryUser));
 

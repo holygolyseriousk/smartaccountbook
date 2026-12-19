@@ -40,6 +40,7 @@ function propagateUserRename(oldName, newName) {
   (state.incomeTransactions || []).forEach(tx => { if (tx.user === oldName) tx.user = newName; });
   (state.virtualIncomeTransactions || []).forEach(tx => { if (tx.user === oldName) tx.user = newName; });
   (state.leaseContracts || []).forEach(l => { if (l.user === oldName) l.user = newName; });
+  (state.fxTransactions || []).forEach(f => { if (f.user === oldName) f.user = newName; });
   (state.debtTransactions || []).forEach(tx => { if (tx.debtor === oldName) tx.debtor = newName; });
   (state.assetTransactions || []).forEach(tx => { if (tx.owner === oldName) tx.owner = newName; });
   (state.payrollRecords || []).forEach(p => { if (p.user === oldName) p.user = newName; });
@@ -695,6 +696,7 @@ function zeroAllDataOnly(targetState) {
   targetState.debtTransactions = [];
   targetState.assetTransactions = [];
   targetState.leaseContracts = [];
+  targetState.fxTransactions = [];
   targetState.virtualIncomeTransactions = [];
   targetState.autoDepositInterestTxs = [];
   targetState.payrollRecords = [];
@@ -867,9 +869,10 @@ const DATA_TX_META = {
   asset:      { label: '자산', key: 'assetTransactions',   dateField: 'date' },
   debt:       { label: '부채', key: 'debtTransactions',    dateField: 'startDate' },
   payroll:    { label: '급여명세서', key: 'payrollRecords', dateField: 'payDate' },
-  lease:      { label: '임대계약', key: 'leaseContracts',   dateField: 'startDate' }
+  lease:      { label: '임대계약', key: 'leaseContracts',   dateField: 'startDate' },
+  fx:         { label: '외화환전', key: 'fxTransactions',   dateField: 'date' }
 };
-const ALL_TX_TYPES = ['expense', 'income', 'securities', 'asset', 'debt', 'payroll', 'lease'];
+const ALL_TX_TYPES = ['expense', 'income', 'securities', 'asset', 'debt', 'payroll', 'lease', 'fx'];
 
 let selectedExportCats = new Set(ALL_TX_TYPES);
 let dataExpStartIso = '';
@@ -1098,7 +1101,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.85',
+    appVersion: 'v36.86',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1474,6 +1477,12 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
       }));
     }
   }
+  if (selectedExportCats.has('fx') || selectedExportCats.has('asset')) {
+    if (state.fxRatesCache && typeof state.fxRatesCache === 'object' && Object.keys(state.fxRatesCache).length) {
+      extraMeta.fxRatesCache = JSON.parse(JSON.stringify(state.fxRatesCache));
+    }
+    if (state.fxRatesSyncedAt) extraMeta.fxRatesSyncedAt = state.fxRatesSyncedAt;
+  }
   if (selectedExportCats.has('securities')) {
     const secCurPrices = {};
     (state.assetDetails || []).forEach(grp => {
@@ -1501,7 +1510,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.85',
+    appVersion: 'v36.86',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1644,6 +1653,24 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
       return;
     }
 
+    if (typeKey === 'fx') {
+      if (mode === 'replace') {
+        state.fxTransactions = incoming;
+        addedTotal += incoming.length;
+      } else {
+        const existingIds = new Set(state.fxTransactions.map(f => f.id));
+        incoming.forEach(f => {
+          if (!f.id || !existingIds.has(f.id)) {
+            if (!f.id) f.id = `fx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            state.fxTransactions.push(f);
+            existingIds.add(f.id);
+            addedTotal++;
+          }
+        });
+      }
+      return;
+    }
+
     if (typeKey === 'lease') {
       if (mode === 'replace') {
         state.leaseContracts = incoming;
@@ -1720,6 +1747,10 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     if (typeof meta.annualSalaryOverride === 'number' && meta.annualSalaryOverride > 0) {
       state.annualSalaryOverride = meta.annualSalaryOverride;
     }
+    if (meta.fxRatesCache && typeof meta.fxRatesCache === 'object') {
+      state.fxRatesCache = Object.assign({}, state.fxRatesCache || {}, JSON.parse(JSON.stringify(meta.fxRatesCache)));
+    }
+    if (meta.fxRatesSyncedAt) state.fxRatesSyncedAt = meta.fxRatesSyncedAt;
     if (meta.lastPriceSync) {
       state.lastPriceSync = meta.lastPriceSync;
     }

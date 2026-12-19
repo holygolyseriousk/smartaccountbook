@@ -64,7 +64,7 @@ const INCOME_CAT_TREE = {
   '근로소득': ['정기급여', '상여/성과급', '초과/수당', '기타근로'],
   '금융소득': ['배당금', '채권이자', '예적금 이자', 'CMA/RP 이자'],
   '사업소득': ['임대월세', '전월세전환 가상수익', '부업/프리랜서', '관리비정산'],
-  '양도·기타소득': ['증권 매매차익', '부동산 양도차익', '세금환급', '기타/중고거래'],
+  '양도·기타소득': ['증권 매매차익', '부동산 양도차익', '외화 환차익', '세금환급', '기타/중고거래'],
   '연금소득': ['국민연금(공적연금)', '연금저축', 'IRP/퇴직연금']
 };
 
@@ -132,7 +132,10 @@ function calcAssetGroupTotal(group) {
   const prepaidSum = group.type === 'etc'
     ? (group.prepaidItems || []).reduce((s, it) => s + Math.max(0, Number(it.balance) || 0), 0)
     : 0;
-  return stockSum + cashSum + npsSum + prepaidSum;
+  const fxSum = group.type === 'etc'
+    ? (group.fxItems || []).reduce((s, it) => s + Math.max(0, Number(it.evalKrw) || 0), 0)
+    : 0;
+  return stockSum + cashSum + npsSum + prepaidSum + fxSum;
 }
 
 function getDefaultTaxCategoryRules() {
@@ -198,6 +201,9 @@ function getDefaultState() {
     debtTransactions: [],
     assetTransactions: [],
     leaseContracts: [],
+    fxTransactions: [],
+    fxRatesCache: {},
+    fxRatesSyncedAt: '',
     logs: [],
     categories: {
       income: [
@@ -246,6 +252,9 @@ function normalizeLoadedState(parsed) {
   if (!Array.isArray(parsed.virtualIncomeTransactions)) parsed.virtualIncomeTransactions = [];
   if (!Array.isArray(parsed.assetTransactions)) parsed.assetTransactions = [];
   if (!Array.isArray(parsed.leaseContracts)) parsed.leaseContracts = [];
+  if (!Array.isArray(parsed.fxTransactions)) parsed.fxTransactions = [];
+  if (!parsed.fxRatesCache || typeof parsed.fxRatesCache !== 'object') parsed.fxRatesCache = {};
+  if (typeof parsed.fxRatesSyncedAt !== 'string') parsed.fxRatesSyncedAt = '';
   if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0;
   if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = [];
   if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers();
@@ -329,6 +338,16 @@ function ensureCategoryHierarchy(targetState) {
       }
     });
   });
+  // v36.86: Ensure '외화 환차익' subcategory exists under '양도·기타소득' (inc_4)
+  const capIncCat = (targetState.categories.income || []).find(c => c.id === 'inc_4' || c.name === '양도·기타소득');
+  if (capIncCat && Array.isArray(capIncCat.subcategories)) {
+    if (!capIncCat.subcategories.some(m => m && m.name === '외화 환차익')) {
+      const insertAt = capIncCat.subcategories.findIndex(m => m && m.name === '세금환급');
+      const fxSub = { id: mkId('mid'), name: '외화 환차익', items: [] };
+      if (insertAt >= 0) capIncCat.subcategories.splice(insertAt, 0, fxSub);
+      else capIncCat.subcategories.push(fxSub);
+    }
+  }
   ensureTaxCategoryRules(targetState);
 }
 
@@ -758,6 +777,30 @@ function ensureCashAndTransferPaymentMethods(targetState = state) {
     });
   }
 
+  // 3-C) Auto-sync '외화계좌' from foreign currency deposit accounts in accountHierarchy & fxTransactions (v36.86)
+  const fxAcctRe = /외화|달러|엔화|유로|파운드|위안|바트|USD|JPY|EUR|GBP|CNY|HKD|SGD|THB|AUD|TWD|VND/i;
+  (targetState.accountHierarchy || []).forEach(inst => {
+    if (inst.isCardCompany) return;
+    (inst.products || []).forEach(prod => {
+      const tagsStr = normalizeHashtags(prod.hashtags).join(' ');
+      const pName = String(prod.name || '');
+      const prodIsFx = fxAcctRe.test(tagsStr) || fxAcctRe.test(pName);
+      (prod.accounts || []).forEach(acc => {
+        if (acc.isSecurities) return;
+        const aName = String(acc.name || '').trim();
+        if (!aName) return;
+        if (prodIsFx || fxAcctRe.test(aName)) {
+          addNonCardEntry(inst.name, '외화계좌', aName, `pay_fx_${inst.id || inst.name}`);
+        }
+      });
+    });
+  });
+  (targetState.fxTransactions || []).forEach(tx => {
+    if (tx && tx.bank && tx.account) {
+      addNonCardEntry(String(tx.bank).trim(), '외화계좌', String(tx.account).trim(), `pay_fx_${tx.bank}`);
+    }
+  });
+
   // 4) Preserve any custom non-card payment instruments from prevPayInsts or historical expenseTransactions
   prevPayInsts.forEach(pi => {
     if (cardInstNames.has(pi.name) || pi.isCardCompany) return;
@@ -971,7 +1014,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v36.85'
+        appVersion: 'v36.86'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
@@ -1245,7 +1288,8 @@ function getStorageStatusSnapshot() {
     ((state && state.assetTransactions) ? state.assetTransactions.length : 0) +
     ((state && state.debtTransactions) ? state.debtTransactions.length : 0) +
     ((state && state.payrollRecords) ? state.payrollRecords.length : 0) +
-    ((state && state.leaseContracts) ? state.leaseContracts.length : 0);
+    ((state && state.leaseContracts) ? state.leaseContracts.length : 0) +
+    ((state && state.fxTransactions) ? state.fxTransactions.length : 0);
 
   let bytes = storageRuntime.lastSavedBytes;
   if (!bytes && state) {
