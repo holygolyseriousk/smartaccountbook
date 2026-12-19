@@ -1218,7 +1218,7 @@ function recomputeVirtualRentIncome() {
     while ((cy < ey || (cy === ey && cm <= em)) && guard < 240) {
       const day = Math.min(sd, daysInMonth(cy, cm));
       const iso = `${cy}-${pad2(cm)}-${pad2(day)}`;
-      if (iso >= tx.startDate && iso <= effEndDate) {
+      if (iso >= tx.startDate && (tx.startDate === effEndDate ? iso <= effEndDate : iso < effEndDate)) {
         const repaidSoFar = linkedRepays.reduce((s, r) => (r.startDate <= iso ? s + (Number(r.amount) || 0) : s), 0);
         const remDep = Math.max(0, (Number(tx.amount) || 0) - repaidSoFar);
         if (remDep <= 0) break;
@@ -1529,6 +1529,32 @@ function syncLeaseDepositDebt(lease) {
   }
 }
 
+function addMonthsToIso(iso, addMo) {
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m || !d) return iso;
+  const total = (y * 12 + (m - 1)) + addMo;
+  const ny = Math.floor(total / 12);
+  const nm = (total % 12) + 1;
+  const nd = Math.min(d, daysInMonth(ny, nm));
+  return `${ny}-${pad2(nm)}-${pad2(nd)}`;
+}
+
+function addDaysToIso(iso, addDays) {
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m || !d) return iso;
+  const dt = new Date(Date.UTC(y, m - 1, d + addDays));
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
+function diffDaysIso(isoA, isoB) {
+  if (!isoA || !isoB) return 0;
+  const [y1, m1, d1] = isoA.split('-').map(Number);
+  const [y2, m2, d2] = isoB.split('-').map(Number);
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+}
+
 function getLeaseScheduleItems(lease, upToYM = null) {
   if (!lease || !lease.id || !lease.startDate) return [];
   const bill = calcLeaseBillingAmounts(lease);
@@ -1537,10 +1563,15 @@ function getLeaseScheduleItems(lease, upToYM = null) {
   const cutoffYM = upToYM || ymKey(state.currentYear, state.currentMonth);
   const incList = state.incomeTransactions || [];
   const findPaid = (tKey) => incList.find(t => t && t.sourceLeaseId === lease.id && t.leaseTargetKey === tKey) || null;
+  const payTiming = lease.payTiming === 'postpaid' ? 'postpaid' : 'prepaid';
+  const timingLabel = payTiming === 'postpaid' ? '후불' : '선불';
 
   if (lease.rentCycle === 'lump_sum') {
-    const ym = (lease.startDate || '').slice(0, 7);
-    if (ym > cutoffYM) return [];
+    const dueDate = payTiming === 'postpaid'
+      ? (lease.depositReturnDate || lease.endDate || lease.startDate)
+      : lease.startDate;
+    const ym = (dueDate || '').slice(0, 7);
+    if (!ym || ym > cutoffYM) return [];
     const paidTx = findPaid('lump');
     return [{
       leaseId: lease.id,
@@ -1548,9 +1579,11 @@ function getLeaseScheduleItems(lease, upToYM = null) {
       tenantName: lease.tenantName || '',
       leaseType: lease.leaseType || '단기임대',
       platform: lease.platform || '',
+      payTiming,
       targetKey: 'lump',
-      label: `${lease.startDate} ~ ${lease.endDate || ''} (일시정산)`,
-      dueDate: lease.startDate,
+      periodRange: `${lease.startDate.slice(2)}~${(lease.endDate || '').slice(2)}`,
+      label: `${dueDate} (${timingLabel} · 일시정산)`,
+      dueDate,
       ym,
       ...bill,
       paid: !!paidTx,
@@ -1559,38 +1592,68 @@ function getLeaseScheduleItems(lease, upToYM = null) {
   }
 
   const endLim = lease.depositReturnDate || lease.endDate || `${cutoffYM}-31`;
-  const [sy, sm] = lease.startDate.split('-').map(Number);
-  const [ey, em] = endLim.split('-').map(Number);
-  if (!sy || !sm || !ey || !em) return [];
+  const [sy, sm, sd] = lease.startDate.split('-').map(Number);
+  if (!sy || !sm || !sd) return [];
 
-  const payDay = Math.max(1, Math.min(31, Number(lease.payDay) || Number(lease.startDate.slice(8, 10)) || 1));
+  const payDay = Math.max(1, Math.min(31, Number(lease.payDay) || sd || 1));
   const items = [];
-  let cy = sy, cm = sm, guard = 0;
-  while ((cy < ey || (cy === ey && cm <= em)) && guard < 120) {
-    const ym = ymKey(cy, cm);
-    if (ym > cutoffYM) break;
-    const d = Math.min(payDay, daysInMonth(cy, cm));
-    const dueDate = `${cy}-${pad2(cm)}-${pad2(d)}`;
-    if (dueDate >= lease.startDate.slice(0, 7) + '-01' && ym <= endLim.slice(0, 7)) {
-      const paidTx = findPaid(ym);
-      items.push({
-        leaseId: lease.id,
-        propertyName: lease.propertyName,
-        tenantName: lease.tenantName || '',
-        leaseType: lease.leaseType || '월세',
-        platform: lease.platform || '',
-        targetKey: ym,
-        label: `${cy}.${pad2(cm)} (${payDay}일)`,
-        dueDate,
-        ym,
-        ...bill,
-        paid: !!paidTx,
-        paidTx
-      });
+  const seenKeys = new Set();
+
+  for (let k = 0; k < 120; k++) {
+    const periodStart = addMonthsToIso(lease.startDate, k);
+    if (lease.startDate === endLim ? periodStart > endLim : periodStart >= endLim) break;
+
+    const nextStart = addMonthsToIso(lease.startDate, k + 1);
+    const rawPeriodEnd = addDaysToIso(nextStart, -1);
+    const periodEnd = rawPeriodEnd <= endLim ? rawPeriodEnd : endLim;
+
+    let dueY, dueM, dueDate;
+    if (payTiming === 'prepaid') {
+      [dueY, dueM] = periodStart.split('-').map(Number);
+      const d = Math.min(payDay, daysInMonth(dueY, dueM));
+      dueDate = `${dueY}-${pad2(dueM)}-${pad2(d)}`;
+      if (k === 0 && dueDate < lease.startDate) {
+        dueDate = lease.startDate;
+      }
+    } else {
+      // 후불: 해당 이용기간 종료월 기준 납입일 (단, 익월 초 납입인 경우 다음달로 이월)
+      [dueY, dueM] = rawPeriodEnd.split('-').map(Number);
+      let d = Math.min(payDay, daysInMonth(dueY, dueM));
+      dueDate = `${dueY}-${pad2(dueM)}-${pad2(d)}`;
+      if (diffDaysIso(dueDate, rawPeriodEnd) > 15) {
+        dueM += 1;
+        if (dueM > 12) { dueM = 1; dueY += 1; }
+        d = Math.min(payDay, daysInMonth(dueY, dueM));
+        dueDate = `${dueY}-${pad2(dueM)}-${pad2(d)}`;
+      }
     }
-    cm += 1;
-    if (cm > 12) { cm = 1; cy += 1; }
-    guard += 1;
+
+    const ym = dueDate.slice(0, 7);
+    if (ym > cutoffYM) break;
+
+    let tKey = ym;
+    if (seenKeys.has(tKey)) tKey = `${ym}#${k + 1}`;
+    seenKeys.add(tKey);
+
+    const paidTx = findPaid(tKey);
+    const pShort = `${periodStart.slice(5).replace('-', '/') }~${periodEnd.slice(5).replace('-', '/')}`;
+    const dueDayNum = Number(dueDate.slice(8, 10));
+    items.push({
+      leaseId: lease.id,
+      propertyName: lease.propertyName,
+      tenantName: lease.tenantName || '',
+      leaseType: lease.leaseType || '월세',
+      platform: lease.platform || '',
+      payTiming,
+      targetKey: tKey,
+      periodRange: pShort,
+      label: `${dueY}.${pad2(dueM)} (${dueDayNum}일 ${timingLabel} · ${pShort}분)`,
+      dueDate,
+      ym,
+      ...bill,
+      paid: !!paidTx,
+      paidTx
+    });
   }
   return items;
 }
@@ -1626,17 +1689,24 @@ function confirmLeaseRentCollection(leaseId, targetKey, collectDateIso = null) {
   const bill = calcLeaseBillingAmounts(lease);
   if (bill.totalCollect <= 0) return { ok: false, error: '수납할 임대료/관리비가 없습니다.' };
 
-  const payDay = Math.max(1, Math.min(31, Number(lease.payDay) || 1));
+  const schedItem = getLeaseScheduleItems(lease, '9999-12').find(s => s.targetKey === targetKey) || null;
+  const payTiming = lease.payTiming === 'postpaid' ? 'postpaid' : 'prepaid';
+  const timingLabel = payTiming === 'postpaid' ? '후불' : '선불';
+  const payDay = Math.max(1, Math.min(31, Number(lease.payDay) || Number((lease.startDate || '').slice(8, 10)) || 1));
   let dt = collectDateIso;
   if (!dt) {
-    if (targetKey === 'lump') dt = lease.startDate || getTodayISO();
+    if (schedItem && schedItem.dueDate) dt = schedItem.dueDate;
+    else if (targetKey === 'lump') dt = (payTiming === 'postpaid' ? (lease.endDate || lease.startDate) : lease.startDate) || getTodayISO();
     else {
-      const [yy, mm] = targetKey.split('-').map(Number);
+      const cleanYM = String(targetKey).split('#')[0];
+      const [yy, mm] = cleanYM.split('-').map(Number);
       dt = `${yy}-${pad2(mm)}-${pad2(Math.min(payDay, daysInMonth(yy, mm)))}`;
     }
   }
 
-  const periodTag = targetKey === 'lump' ? `${lease.startDate}~${lease.endDate || ''}` : targetKey;
+  const periodTag = targetKey === 'lump'
+    ? `${lease.startDate}~${lease.endDate || ''} ${timingLabel}`
+    : `${String(targetKey).split('#')[0]} ${timingLabel}${schedItem && schedItem.periodRange ? `(${schedItem.periodRange}분)` : ''}`;
   const vatTag = bill.vat > 0 ? ` (공급 ${fmtCompact(bill.supply)} + VAT ${fmtCompact(bill.vat)})` : '';
   const platformTag = lease.platform ? `[${lease.platform}] ` : '';
   const bank = lease.depositBank || '현금';

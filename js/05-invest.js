@@ -2516,11 +2516,12 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
       ? (dDay < 0 ? `<span class="lease-dday-pill overdue">만기경과 D+${Math.abs(dDay)}</span>`
         : (dDay <= 180 ? `<span class="lease-dday-pill warn">갱신통지 구간 · D-${dDay}</span>` : `<span class="lease-dday-pill">만기 D-${dDay}</span>`))
       : '';
+    const lTiming = l.payTiming === 'postpaid' ? '후불' : '선불';
     const rentDesc = l.leaseType === '전세'
       ? `전세 보증금 ${fmtNum(l.deposit)}원 (전환율 ${Number(l.conversionRate || 0).toFixed(2)}%)`
       : (l.rentCycle === 'lump_sum'
-        ? `일시정산 ${fmtNum(bill.totalRent)}원${bill.vat > 0 ? ` (VAT ${fmtNum(bill.vat)}원)` : ''}${l.deposit > 0 ? ` · 보증금 ${fmtNum(l.deposit)}원` : ''}`
-        : `보증금 ${fmtNum(l.deposit)}원 / 월 ${fmtNum(bill.totalRent)}원${bill.vat > 0 ? ` (공급 ${fmtCompact(bill.supply)}+VAT ${fmtCompact(bill.vat)})` : ''}${bill.mgmt > 0 ? ` + 관리비 ${fmtCompact(bill.mgmt)}` : ''} · 매월 ${l.payDay || 1}일`);
+        ? `일시정산(${lTiming}) ${fmtNum(bill.totalRent)}원${bill.vat > 0 ? ` (VAT ${fmtNum(bill.vat)}원)` : ''}${l.deposit > 0 ? ` · 보증금 ${fmtNum(l.deposit)}원` : ''}`
+        : `보증금 ${fmtNum(l.deposit)}원 / 월 ${fmtNum(bill.totalRent)}원${bill.vat > 0 ? ` (공급 ${fmtCompact(bill.supply)}+VAT ${fmtCompact(bill.vat)})` : ''}${bill.mgmt > 0 ? ` + 관리비 ${fmtCompact(bill.mgmt)}` : ''} · 매월 ${l.payDay || Number((l.startDate || '').slice(8, 10)) || 1}일 (${lTiming})`);
     const feeParts = [];
     if (Number(l.brokerageFee) > 0) feeParts.push(`중개 ${fmtNum(l.brokerageFee)}원`);
     if (Number(l.platformFee) > 0) feeParts.push(`플랫폼 ${fmtNum(l.platformFee)}원`);
@@ -2569,6 +2570,12 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
     const formTitle = isRenew ? '재계약 (갱신) 등록' : (isEdit ? '임대차 계약 수정' : '신규 임대차 계약 등록');
     const curLType = f.leaseType || '월세';
     const curCycle = f.rentCycle || (curLType === '단기임대' ? 'lump_sum' : 'monthly');
+    const curPayTiming = f.payTiming === 'postpaid' ? 'postpaid' : 'prepaid';
+    const defStartDate = f.startDate || todayIso;
+    const defEndDate = f.endDate || (typeof addDaysToIso === 'function' && typeof addMonthsToIso === 'function'
+      ? addDaysToIso(addMonthsToIso(defStartDate, 12), -1)
+      : (typeof getOneYearLaterISO === 'function' ? getOneYearLaterISO(defStartDate) : todayIso));
+    const defPayDay = Number(f.payDay) || Number(defStartDate.slice(8, 10)) || 1;
     const curContractBiz = isEdit ? resolveLeaseBizTaxType(f, propBizType) : ((f.bizTaxType !== undefined && f.bizTaxType !== '') ? f.bizTaxType : propBizType);
     const curContractVatAllowed = curContractBiz === 'general' || curContractBiz === 'simplified';
     const curVat = curContractVatAllowed ? (f.vatMode || (curContractBiz === 'general' ? 'excluded' : 'none')) : 'none';
@@ -2616,11 +2623,11 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
           </div>
           <div class="field">
             <label>계약 시작일</label>
-            <input type="date" id="lfStartDate" value="${esc(f.startDate || todayIso)}" />
+            <input type="date" id="lfStartDate" value="${esc(defStartDate)}" />
           </div>
           <div class="field">
             <label>계약 만기일</label>
-            <input type="date" id="lfEndDate" value="${esc(f.endDate || (typeof getOneYearLaterISO === 'function' ? getOneYearLaterISO(todayIso) : todayIso))}" />
+            <input type="date" id="lfEndDate" value="${esc(defEndDate)}" />
           </div>
           <div class="field">
             <label>보증금 (원 · 부채 자동연동)</label>
@@ -2657,9 +2664,16 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
               <option value="none" ${curVat === 'none' ? 'selected' : ''}>부가세 미적용</option>
             </select>
           </div>
+          <div class="field" id="lfTimingWrap" style="${curLType === '전세' ? 'display:none;' : ''}">
+            <label>납입 방식</label>
+            <select id="lfPayTiming">
+              <option value="prepaid" ${curPayTiming === 'prepaid' ? 'selected' : ''}>선불 (계약 시작일 기준 · 기본)</option>
+              <option value="postpaid" ${curPayTiming === 'postpaid' ? 'selected' : ''}>후불 (1개월 이용 후 납입)</option>
+            </select>
+          </div>
           <div class="field" id="lfPayDayWrap" style="${(curLType === '전세' || curCycle === 'lump_sum') ? 'display:none;' : ''}">
             <label>매월 납입일 (1~31)</label>
-            <input type="number" min="1" max="31" id="lfPayDay" value="${Number(f.payDay) || 13}" style="text-align:right;" />
+            <input type="number" min="1" max="31" id="lfPayDay" value="${defPayDay}" style="text-align:right;" />
           </div>
           <div class="field" id="lfMgmtWrap" style="${curLType === '전세' ? 'display:none;' : ''}">
             <label>고정 관리비 정산 (원 · 선택)</label>
@@ -2822,12 +2836,18 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
     btn.addEventListener('click', () => {
       const prev = (state.leaseContracts || []).find(l => l && l.id === btn.dataset.leaseRenew);
       if (!prev) return;
-      const nextStart = prev.endDate || todayIso;
-      let nextEnd = nextStart;
-      if (nextStart) {
-        const [yy, mm, dd] = nextStart.split('-').map(Number);
-        nextEnd = `${yy + 2}-${pad2(mm)}-${pad2(Math.min(dd, daysInMonth(yy + 2, mm)))}`;
+      let nextStart = prev.endDate || todayIso;
+      if (prev.startDate && prev.endDate && typeof addDaysToIso === 'function') {
+        const prevStartDay = Number(prev.startDate.slice(8, 10));
+        const prevEndDay = Number(prev.endDate.slice(8, 10));
+        // If previous contract ended on day-before (e.g. 3/13 ~ 3/12), start renewed contract on next day (3/13)
+        if (prevEndDay !== prevStartDay) {
+          nextStart = addDaysToIso(prev.endDate, 1);
+        }
       }
+      const nextEnd = (typeof addDaysToIso === 'function' && typeof addMonthsToIso === 'function')
+        ? addDaysToIso(addMonthsToIso(nextStart, 24), -1)
+        : nextStart;
       openInlineLeaseManager(container, reGroup, itemIdx, {
         mode: 'renew',
         parentId: prev.id,
@@ -2900,6 +2920,10 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
   if (editorState) {
     const typeSel = slot.querySelector('#lfLeaseType');
     const cycleSel = slot.querySelector('#lfRentCycle');
+    const timingSel = slot.querySelector('#lfPayTiming');
+    const startInp = slot.querySelector('#lfStartDate');
+    const endInp = slot.querySelector('#lfEndDate');
+    const payDayInp = slot.querySelector('#lfPayDay');
     const bizTaxSel = slot.querySelector('#lfBizTaxType');
     const vatSel = slot.querySelector('#lfVatMode');
     const depInp = slot.querySelector('#lfDeposit');
@@ -2908,6 +2932,7 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
     const brkInp = slot.querySelector('#lfBrokerageFee');
     const pltInp = slot.querySelector('#lfPlatformFee');
     const othInp = slot.querySelector('#lfOtherFee');
+    let payDayManuallyEdited = editorState.mode === 'edit';
 
     [depInp, rentInp, mgmtInp, brkInp, pltInp, othInp].forEach(inp => {
       if (!inp) return;
@@ -2917,6 +2942,24 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
         updateLeaseFormPreview();
       });
     });
+
+    if (payDayInp) {
+      payDayInp.addEventListener('input', () => {
+        payDayManuallyEdited = true;
+        updateLeaseFormPreview();
+      });
+    }
+    if (startInp) {
+      startInp.addEventListener('change', () => {
+        const sd = (startInp.value || '').trim();
+        if (sd && !payDayManuallyEdited && payDayInp) {
+          const dayNum = Number(sd.slice(8, 10));
+          if (dayNum >= 1 && dayNum <= 31) payDayInp.value = dayNum;
+        }
+        updateLeaseFormPreview();
+      });
+    }
+    if (endInp) endInp.addEventListener('change', updateLeaseFormPreview);
 
     const syncLeaseFormVis = () => {
       const lt = typeSel.value;
@@ -2928,6 +2971,8 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
       slot.querySelector('#lfCycleWrap').style.display = isJeonse ? 'none' : '';
       slot.querySelector('#lfRentWrap').style.display = isJeonse ? 'none' : '';
       slot.querySelector('#lfVatWrap').style.display = (cVatAllowed && !isJeonse) ? '' : 'none';
+      const tWrap = slot.querySelector('#lfTimingWrap');
+      if (tWrap) tWrap.style.display = isJeonse ? 'none' : '';
       slot.querySelector('#lfPayDayWrap').style.display = (isJeonse || cy === 'lump_sum') ? 'none' : '';
       slot.querySelector('#lfMgmtWrap').style.display = isJeonse ? 'none' : '';
       slot.querySelector('#lfRentLabel').textContent = cy === 'lump_sum' ? '임대료 총액 (원)' : '월세 (원)';
@@ -2938,17 +2983,34 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
       const prevEl = slot.querySelector('#lfVatPreview');
       if (!prevEl) return;
       const cBiz = bizTaxSel ? bizTaxSel.value : 'none';
-      const bill = calcLeaseBillingAmounts({
+      const isJeonse = typeSel.value === '전세';
+      const curTiming = timingSel ? timingSel.value : 'prepaid';
+      const draftLease = {
+        id: '__preview__',
         propertyName: propName,
+        leaseType: typeSel.value,
+        startDate: (startInp && startInp.value) || '',
+        endDate: (endInp && endInp.value) || '',
+        rentCycle: isJeonse ? 'monthly' : (cycleSel.value || 'monthly'),
+        payTiming: curTiming,
+        payDay: Math.max(1, Math.min(31, Number(payDayInp && payDayInp.value) || 1)),
         bizTaxType: cBiz,
-        monthlyRent: typeSel.value === '전세' ? 0 : (parseNum(rentInp.value) || 0),
-        fixedMgmtFee: typeSel.value === '전세' ? 0 : (parseNum(mgmtInp.value) || 0),
+        monthlyRent: isJeonse ? 0 : (parseNum(rentInp.value) || 0),
+        fixedMgmtFee: isJeonse ? 0 : (parseNum(mgmtInp.value) || 0),
         vatMode: vatSel ? vatSel.value : 'none'
-      }, cBiz);
+      };
+      const bill = calcLeaseBillingAmounts(draftLease, cBiz);
       const fees = (parseNum(brkInp.value) || 0) + (parseNum(pltInp.value) || 0) + (parseNum(othInp.value) || 0);
       const parts = [];
       if (bill.totalCollect > 0) {
-        parts.push(`수납 청구액 ${fmtNum(bill.totalCollect)}원${bill.vat > 0 ? ` (공급 ${fmtNum(bill.supply)} + 부가세 ${fmtNum(bill.vat)})` : ''}`);
+        const sched = getLeaseScheduleItems(draftLease, '9999-12');
+        const tLbl = curTiming === 'postpaid' ? '후불' : '선불';
+        if (sched.length) {
+          const firstDt = sched[0].dueDate;
+          const lastDt = sched[sched.length - 1].dueDate;
+          parts.push(`${tLbl} 총 ${sched.length}회 (${firstDt}${sched.length > 1 ? ` ~ ${lastDt}` : ''})`);
+        }
+        parts.push(`회당 수납액 ${fmtNum(bill.totalCollect)}원${bill.vat > 0 ? ` (공급 ${fmtNum(bill.supply)} + 부가세 ${fmtNum(bill.vat)})` : ''}`);
       }
       if (fees > 0) parts.push(`계약 부대비용 합계 ${fmtNum(fees)}원`);
       prevEl.textContent = parts.join(' · ');
@@ -2960,6 +3022,7 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
       syncLeaseFormVis();
     });
     cycleSel.addEventListener('change', syncLeaseFormVis);
+    if (timingSel) timingSel.addEventListener('change', updateLeaseFormPreview);
     if (bizTaxSel) {
       bizTaxSel.addEventListener('change', () => {
         if (vatSel) {
@@ -3006,11 +3069,12 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
         deposit: depAmt,
         conversionRate: convRate,
         rentCycle: isJeonse ? 'monthly' : (cycleSel.value || 'monthly'),
+        payTiming: (timingSel && timingSel.value === 'postpaid') ? 'postpaid' : 'prepaid',
         monthlyRent: rentAmt,
         bizTaxType: bizTaxSel ? bizTaxSel.value : propBizType,
         vatMode: ((bizTaxSel ? (bizTaxSel.value === 'general' || bizTaxSel.value === 'simplified') : false) && !isJeonse && vatSel) ? vatSel.value : 'none',
         fixedMgmtFee: isJeonse ? 0 : (parseNum(mgmtInp.value) || 0),
-        payDay: Math.max(1, Math.min(31, Number(slot.querySelector('#lfPayDay').value) || 13)),
+        payDay: Math.max(1, Math.min(31, Number(slot.querySelector('#lfPayDay').value) || Number(startDate.slice(8, 10)) || 1)),
         depositBank: depBank || '현금',
         depositAcct: depAcct || '현금',
         renewalType: slot.querySelector('#lfRenewalType').value || '신규',
