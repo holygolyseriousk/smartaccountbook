@@ -18,6 +18,8 @@ function getAllKnownUserEntries() {
   (state.debtTransactions || []).forEach(t => scanName(t.debtor));
   (state.assetTransactions || []).forEach(t => scanName(t.owner));
   (state.payrollRecords || []).forEach(p => scanName(p.user));
+  (state.leaseContracts || []).forEach(l => scanName(l.user));
+  (state.fxTransactions || []).forEach(f => scanName(f.user));
   return [...map.values()];
 }
 
@@ -150,6 +152,9 @@ function getFilteredCatValue(secKey, cat, y, m) {
           return sum + (Number(tx._realizedGain) || 0);
         }, 0))
       : 0;
+    const fxGainSum = (cat.id === 'inc_4' || cat.name === '양도·기타소득') && typeof getFxRealizedGainMapByYM === 'function'
+      ? Math.max(0, Number(getFxRealizedGainMapByYM(isUserSelected)[key]) || 0)
+      : 0;
     const penPayoutSum = (cat.id === 'inc_5' || cat.name === '연금소득')
       ? (state.secTransactions || []).reduce((sum, tx) => {
           if (!(typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx))) return sum;
@@ -158,7 +163,7 @@ function getFilteredCatValue(secKey, cat, y, m) {
           return sum + (Number(tx.amount) || 0);
         }, 0)
       : 0;
-    return cashSum + virtSum + divSum + depIntSum + capGainSum + penPayoutSum;
+    return cashSum + virtSum + divSum + depIntSum + capGainSum + fxGainSum + penPayoutSum;
   }
 
   if (secKey === 'asset') {
@@ -188,7 +193,8 @@ function getFilteredCatValue(secKey, cat, y, m) {
         return sum + dir * (Number(tx.amount) || 0);
       }, 0);
       const ppRes = computePrepaidAssetAccountsAsOf(cutoff, isUserSelected);
-      return Math.max(0, invBal) + ppRes.total;
+      const fxRes = typeof computeFxWalletsAsOf === 'function' ? computeFxWalletsAsOf(cutoff, isUserSelected) : { totalEvalKrw: 0 };
+      return Math.max(0, invBal) + ppRes.total + (Number(fxRes.totalEvalKrw) || 0);
     }
     const txBal = (state.assetTransactions || []).reduce((sum, tx) => {
       if (tx.category !== cat.name) return sum;
@@ -852,6 +858,17 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
       amount: Number(tx.amount) || 0
     });
   });
+  if (typeof getFxRealizedGainEvents === 'function') {
+    getFxRealizedGainEvents(isUserSelected).forEach(ev => {
+      if (ev.ym !== ym) return;
+      incItems.push({
+        date: (ev.date || '').slice(5),
+        cat: '양도·기타소득',
+        title: `${ev.currency || '외화'} 환차익 (${ev.bank || ''} ${ev.account || ''})`.trim(),
+        amount: Number(ev.realizedGain) || 0
+      });
+    });
+  }
   incItems.sort((a, b) => b.amount - a.amount);
 
   const expItems = [];
@@ -1957,6 +1974,11 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
         const gain = Number(tx._realizedGain) || 0;
         if (gain !== 0) pushInc(tx.date, '증권 매매차익', `${tx.itemName || '증권'} 매도`, gain);
       });
+      if (typeof getFxRealizedGainEvents === 'function') {
+        getFxRealizedGainEvents(isUserSelected).forEach(ev => {
+          pushInc(ev.date, '외화 환차익', `${ev.currency || '외화'} 매도 환차익`, Number(ev.realizedGain) || 0);
+        });
+      }
     }
     if (cat.id === 'inc_5' || cat.name === '연금소득') {
       (state.secTransactions || []).forEach(tx => {
@@ -2026,6 +2048,15 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
           return `${t.action === 'dispose' ? '처분 -' : '취득 +'}${fmtNum(t.amount)}원`;
         };
         bullets.push(`당월 주요 거래: ${curAstTxs.slice(0, 3).map(t => `${t.itemName || t.account || t.category}(${fmtAstTag(t)})`).join(', ')}`);
+      }
+      if (cat.id === 'ast_etc' || cat.name === '대체/기타자산') {
+        const curFxTxs = (state.fxTransactions || []).filter(tx =>
+          tx && (tx.date || '').startsWith(curKey) && isUserSelected(tx.user || primaryUser)
+        ).sort((a, b) => (Number(b.krwAmt) || 0) - (Number(a.krwAmt) || 0));
+        if (curFxTxs.length) {
+          const fxActLbl = a => a === 'sell' ? '매도' : (a === 'snapshot' ? '기준점' : '매수');
+          bullets.push(`당월 외화 환전: ${curFxTxs.slice(0, 3).map(t => `${t.bank} ${t.account} ${fxActLbl(t.action)}(${fmtNum(t.krwAmt || 0)}원)`).join(', ')}`);
+        }
       }
     }
   } else {
@@ -2334,6 +2365,72 @@ function renderEtcAssetDetailSection(cat, catId) {
   const ts = pp.totalStats || {};
   const stats = (pp.statsByGroup || []).slice();
 
+  // Foreign currency wallets summary for Dashboard 대체/기타자산 modal (v36.88)
+  const fxData = typeof computeFxWalletsAsOf === 'function'
+    ? computeFxWalletsAsOf(cutoffIso, ufFn)
+    : { rowsMap: new Map(), totalEvalKrw: 0, totalCostKrw: 0, totalUnrealizedGain: 0, totalRealizedGain: 0 };
+  const fxWallets = [...(fxData.rowsMap ? fxData.rowsMap.values() : [])];
+  const escHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const fxEvalSum = Math.round(Number(fxData.totalEvalKrw) || 0);
+  const fxCostSum = Math.round(Number(fxData.totalCostKrw) || 0);
+  const fxUnSum = Math.round(Number(fxData.totalUnrealizedGain) || 0);
+  const fxRealSum = Math.round(Number(fxData.totalRealizedGain) || 0);
+  const fxUnRate = fxCostSum > 0 ? (fxUnSum / fxCostSum) * 100 : 0;
+
+  const fxRowsHtml = fxWallets.map(w => {
+    const fDisp = typeof formatFxAmount === 'function' ? formatFxAmount(w.currency, w.foreignQty) : `${fmtNum(w.foreignQty)} ${w.currency}`;
+    const avgDisp = typeof formatFxRateDisplay === 'function' ? formatFxRateDisplay(w.currency, w.avgRatePerUnit) : fmtNum(w.avgRatePerUnit);
+    const curDisp = typeof formatFxRateDisplay === 'function' ? formatFxRateDisplay(w.currency, w.curRatePerUnit) : fmtNum(w.curRatePerUnit);
+    const unCol = w.unrealizedGain > 0 ? 'var(--col-income)' : (w.unrealizedGain < 0 ? 'var(--col-expense)' : 'var(--text-muted)');
+    const unSgn = w.unrealizedGain > 0 ? '+' : (w.unrealizedGain < 0 ? '-' : '');
+    const rlCol = w.realizedGain > 0 ? 'var(--col-income)' : (w.realizedGain < 0 ? 'var(--col-expense)' : 'var(--text-muted)');
+    const rlSgn = w.realizedGain > 0 ? '+' : (w.realizedGain < 0 ? '-' : '');
+    return `
+      <tr>
+        <td class="td-main"><span class="fx-cur-badge" style="margin-right:4px;">${escHtml(w.currency)}</span>${escHtml(w.bank)} · ${escHtml(w.account)}</td>
+        <td style="color:#0891b2; font-weight:800;">${escHtml(fDisp)}</td>
+        <td style="font-size:11px; color:var(--text-sub);">${escHtml(avgDisp)}<div style="font-size:10px; color:var(--text-muted);">현재 ${escHtml(curDisp)}</div></td>
+        <td class="td-main">${fmtNum(w.evalKrw)}원</td>
+        <td style="color:${unCol}; font-weight:800;">${unSgn}${fmtNum(Math.abs(w.unrealizedGain))}원${w.costKrw > 0 ? `<div style="font-size:10px;">(${unSgn}${Math.abs(w.unrealizedRate).toFixed(2)}%)</div>` : ''}</td>
+        <td style="color:${rlCol}; font-weight:700;">${w.realizedGain !== 0 ? `${rlSgn}${fmtNum(Math.abs(w.realizedGain))}원` : '-'}</td>
+      </tr>
+    `;
+  }).join('');
+
+  const fxSectionHtml = fxWallets.length ? `
+    <div class="cl-dash-section" style="margin-bottom:12px;">
+      <div class="cl-dash-head">
+        <span>■ 보유 외화 지갑 현황 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(${state.fxRatesSyncedAt ? `환율 ${state.fxRatesSyncedAt}` : '매도 환차익 → 양도·기타소득 반영'})</span></span>
+        <button type="button" class="btn-mini accent" id="jumpFxInvestModalBtn">외화 매수·매도 관리 ▸</button>
+      </div>
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+        <table class="detail-table" style="min-width:520px;">
+          <thead>
+            <tr>
+              <th>외화 계좌</th>
+              <th>보유 외화</th>
+              <th>평균 / 현재환율</th>
+              <th>원화 평가액</th>
+              <th>평가손익</th>
+              <th>실현 환차손익</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${fxRowsHtml}
+            <tr style="background:var(--surface-2); font-weight:800;">
+              <td class="td-main">외화 합계 (${fxWallets.length}개 계좌)</td>
+              <td style="color:var(--text-muted); font-size:11px;">원가 ${fmtNum(fxCostSum)}원</td>
+              <td style="color:var(--text-muted);">-</td>
+              <td class="td-main" style="color:#0891b2;">${fmtNum(fxEvalSum)}원</td>
+              <td style="color:${fxUnSum > 0 ? 'var(--col-income)' : (fxUnSum < 0 ? 'var(--col-expense)' : 'var(--text-muted)')}; font-weight:800;">${fxUnSum >= 0 ? '+' : '-'}${fmtNum(Math.abs(fxUnSum))}원 (${fxUnSum >= 0 ? '+' : '-'}${Math.abs(fxUnRate).toFixed(2)}%)</td>
+              <td style="color:${fxRealSum > 0 ? 'var(--col-income)' : (fxRealSum < 0 ? 'var(--col-expense)' : 'var(--text-muted)')}; font-weight:800;">${fxRealSum !== 0 ? `${fxRealSum >= 0 ? '+' : '-'}${fmtNum(Math.abs(fxRealSum))}원` : '-'}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  ` : '';
+
   const cardsHtml = stats.map(gs => {
     if (gs.isPoint) {
       return `
@@ -2387,6 +2484,7 @@ function renderEtcAssetDetailSection(cat, catId) {
   }).join('');
 
   extraEl.innerHTML = `
+    ${fxSectionHtml}
     <div class="cl-dash-section">
       <div class="cl-dash-head">
         <span>■ 상품권 · 선불 · 포인트 누적 할인/차익 현황 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(소득 미포함 · 별도 누적)</span></span>
@@ -2421,11 +2519,13 @@ function renderEtcAssetDetailSection(cat, catId) {
     </div>
   `;
 
-  const jBtn = document.getElementById('jumpEtcInvestModalBtn');
-  if (jBtn) {
-    jBtn.addEventListener('click', () => {
-      document.getElementById('detailModal').classList.remove('open');
-      if (typeof openAssetDetailModal === 'function') openAssetDetailModal(catId || 'ast_etc');
-    });
-  }
+  ['jumpFxInvestModalBtn', 'jumpEtcInvestModalBtn'].forEach(btnId => {
+    const jBtn = document.getElementById(btnId);
+    if (jBtn) {
+      jBtn.addEventListener('click', () => {
+        document.getElementById('detailModal').classList.remove('open');
+        if (typeof openAssetDetailModal === 'function') openAssetDetailModal(catId || 'ast_etc');
+      });
+    }
+  });
 }
