@@ -1096,7 +1096,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.80',
+    appVersion: 'v36.81',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1455,6 +1455,9 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
         location: it.location || '',
         propType: it.propType || '부동산',
         bizTaxType: it.bizTaxType || 'none',
+        bizClosedDate: it.bizClosedDate || '',
+        vatClawbackAmt: Number(it.vatClawbackAmt) || 0,
+        bizHistoryNote: it.bizHistoryNote || '',
         currentValue: Number(it.currentValue) || 0,
         deposit: Number(it.deposit) || 0,
         monthlyRent: Number(it.monthlyRent) || 0,
@@ -1493,7 +1496,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.80',
+    appVersion: 'v36.81',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1743,6 +1746,9 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
             if (rm.location) target.location = rm.location;
             if (rm.propType) target.propType = rm.propType;
             if (rm.bizTaxType) target.bizTaxType = rm.bizTaxType;
+            if (rm.bizClosedDate) target.bizClosedDate = rm.bizClosedDate;
+            if (Number(rm.vatClawbackAmt) > 0) target.vatClawbackAmt = Number(rm.vatClawbackAmt);
+            if (rm.bizHistoryNote) target.bizHistoryNote = rm.bizHistoryNote;
             if (Number(rm.currentValue) > 0) target.currentValue = Number(rm.currentValue);
             if (Number(rm.deposit) > 0) target.deposit = Number(rm.deposit);
             if (Number(rm.monthlyRent) > 0) target.monthlyRent = Number(rm.monthlyRent);

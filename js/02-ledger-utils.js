@@ -1381,10 +1381,21 @@ function getBizTaxLabel(bizTaxType) {
   return '비사업자(면세)';
 }
 
+function resolveLeaseBizTaxType(lease, fallbackPropBizTax = null) {
+  if (lease && (lease.bizTaxType === 'none' || lease.bizTaxType === 'general' || lease.bizTaxType === 'simplified')) {
+    return lease.bizTaxType;
+  }
+  // v36.80 legacy fallback: if a saved contract already used VAT, preserve 'general' even if property later closed business
+  if (lease && (lease.vatMode === 'excluded' || lease.vatMode === 'included')) {
+    return 'general';
+  }
+  return fallbackPropBizTax !== null ? fallbackPropBizTax : getPropertyBizTaxType(lease && lease.propertyName);
+}
+
 function calcLeaseBillingAmounts(lease, overrideBizTax = null) {
   const rent = Math.max(0, Number(lease && lease.monthlyRent) || 0);
   const mgmt = Math.max(0, Number(lease && lease.fixedMgmtFee) || 0);
-  const bizType = overrideBizTax !== null ? overrideBizTax : getPropertyBizTaxType(lease && lease.propertyName);
+  const bizType = overrideBizTax !== null ? overrideBizTax : resolveLeaseBizTaxType(lease);
   const vatAllowed = bizType === 'general' || bizType === 'simplified';
   const vMode = vatAllowed ? ((lease && lease.vatMode) || 'none') : 'none';
 
@@ -1729,6 +1740,43 @@ function recordLeaseFeeAsExpense(leaseId) {
   return { ok: true, amount: totalFees };
 }
 
+function recordPropertyVatClawbackAsExpense(propertyName) {
+  const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+  const item = reGrp && Array.isArray(reGrp.items) ? reGrp.items.find(it => it && it.name === propertyName) : null;
+  if (!item) return { ok: false, error: '물건 정보를 찾을 수 없습니다.' };
+  const amt = Math.max(0, Number(item.vatClawbackAmt) || 0);
+  if (amt <= 0) return { ok: false, error: '등록된 부가세 환입 납부액이 없습니다.' };
+  if (!Array.isArray(state.expenseTransactions)) state.expenseTransactions = [];
+  const exists = state.expenseTransactions.some(t => t && t.sourceReVatClawbackProp === propertyName);
+  if (exists) return { ok: false, error: '이미 지출 내역에 반영된 부가세 환입금입니다.' };
+
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  state.expenseTransactions.push({
+    id: `etx_vclaw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: item.bizClosedDate || getTodayISO(),
+    user: primaryUser,
+    cat1: '세금/납부',
+    cat2: '세금',
+    cat3: '국세',
+    payType: '현금',
+    payInst: '현금',
+    payProd: '현금',
+    amount: amt,
+    benefit: 0,
+    benefitAuto: false,
+    netAmount: amt,
+    includeTax: false,
+    syncAccountBalance: false,
+    sourceReVatClawbackProp: propertyName,
+    memo: `[사업자 폐업 부가세환입] ${propertyName}${item.bizHistoryNote ? ` (${item.bizHistoryNote})` : ''}`,
+    createdAt: Date.now()
+  });
+
+  recomputeAllDerivedLedgers();
+  saveState();
+  return { ok: true, amount: amt };
+}
+
 function computeLeaseContractStats(lease) {
   const collectedTxs = (state.incomeTransactions || []).filter(t => t && t.sourceLeaseId === lease.id);
   const collectedGross = collectedTxs.reduce((s, t) => s + (Number(t.amount) || 0), 0);
@@ -1773,7 +1821,7 @@ function syncRealEstateItemsWithLeases() {
     it._leaseDDay = (primary && primary.endDate) ? calcLeaseDDay(primary.endDate, todayIso) : null;
 
     if (primary) {
-      const bill = calcLeaseBillingAmounts(primary, it.bizTaxType);
+      const bill = calcLeaseBillingAmounts(primary);
       it.monthlyRent = primary.rentCycle === 'lump_sum' ? 0 : bill.totalRent;
     }
 
@@ -3214,6 +3262,9 @@ function recomputeRealEstateFromLedger() {
         location: (prev && prev.location) || tx.bank || '직접입력',
         propType: (prev && prev.propType) || '부동산',
         bizTaxType: (prev && prev.bizTaxType) || 'none',
+        bizClosedDate: (prev && prev.bizClosedDate) || '',
+        vatClawbackAmt: (prev && Number(prev.vatClawbackAmt)) || 0,
+        bizHistoryNote: (prev && prev.bizHistoryNote) || '',
         buyPrice: buyAmt,
         currentValue: (prev && Number(prev.currentValue) > 0 && prev.buyPrice === buyAmt) ? Number(prev.currentValue) : ((prev && prev.lastRealPriceDate && Number(prev.currentValue) > 0) ? Number(prev.currentValue) : buyAmt),
         deposit: (prev && Number(prev.deposit)) || 0,

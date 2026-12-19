@@ -400,7 +400,11 @@ function renderAssetDetailModal() {
             const syncTag = it.lastRealPriceDate ? `<div class="td-sub" style="color:var(--col-teal);">실거래 ${it.lastRealPriceDate}</div>` : '';
             const bizBadge = it.bizTaxType === 'general'
               ? ' <span class="lease-biz-pill general">일반과세(VAT)</span>'
-              : (it.bizTaxType === 'simplified' ? ' <span class="lease-biz-pill simp">간이과세</span>' : '');
+              : (it.bizTaxType === 'simplified'
+                  ? ' <span class="lease-biz-pill simp">간이과세</span>'
+                  : ((it.bizClosedDate || Number(it.vatClawbackAmt) > 0)
+                      ? ` <span class="lease-biz-pill closed">일반임대 전환${it.bizClosedDate ? ` ${it.bizClosedDate.slice(2, 7)}` : ''}</span>`
+                      : ''));
             const actL = it._activeLease || null;
             const dDay = it._leaseDDay;
             const dDayPill = (actL && dDay !== null)
@@ -2215,12 +2219,40 @@ function openInlineRealEstateEditor(container, reGroup, itemIdx) {
           </select>
         </div>
         <div class="field">
-          <label>임대 사업자 구분 (부가세 기준)</label>
+          <label>현재 임대 사업자 구분 (신규계약 기본값)</label>
           <select id="reEditBizTaxSelect">
             <option value="none" ${(!it.bizTaxType || it.bizTaxType === 'none') ? 'selected' : ''}>비사업자 · 면세 (부가세 없음)</option>
             <option value="general" ${it.bizTaxType === 'general' ? 'selected' : ''}>일반과세자 (부가세 10%)</option>
             <option value="simplified" ${it.bizTaxType === 'simplified' ? 'selected' : ''}>간이과세자</option>
           </select>
+        </div>
+      </div>
+
+      <div style="padding:8px 9px; background:var(--surface); border:1px solid var(--border); border-radius:9px; margin-bottom:9px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
+          <span style="font-size:11.5px; font-weight:800; color:var(--col-debt);">■ 사업자 폐업 · 일반임대 전환 이력 (선택 · 과거 계약 부가세 보존)</span>
+          ${Number(it.vatClawbackAmt) > 0
+            ? ((state.expenseTransactions || []).some(t => t && t.sourceReVatClawbackProp === it.name)
+                ? '<span style="font-size:10.5px; font-weight:800; color:var(--col-teal);">✓ 환입액 지출 반영됨</span>'
+                : '<button type="button" class="btn-mini" id="reRecordClawbackExpBtn" style="font-size:10.5px;">환입액 지출로 반영</button>')
+            : ''}
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:6px;">
+          <div class="field">
+            <label>폐업 · 일반임대 전환일</label>
+            <input type="date" id="reEditBizClosedDate" value="${esc(it.bizClosedDate || '')}" />
+          </div>
+          <div class="field">
+            <label>부가세 환입 납부액 (원)</label>
+            <input type="text" inputmode="numeric" id="reEditVatClawbackInput" value="${Number(it.vatClawbackAmt) > 0 ? fmtNum(it.vatClawbackAmt) : ''}" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
+          </div>
+          <div class="field">
+            <label>전환 메모 (선택)</label>
+            <input type="text" id="reEditBizNoteInput" value="${esc(it.bizHistoryNote || '')}" placeholder="예: 일반임대사업자 폐업·환입 완료" />
+          </div>
+        </div>
+        <div style="margin-top:5px; font-size:10.5px; color:var(--text-muted); line-height:1.4;">
+          물건 상태를 <strong>비사업자</strong>로 바꿔도 이미 등록된 과거 사업자 계약의 부가세는 유지됩니다. 이미 카드/계좌 지출로 등록된 부가세 환입 내역이 있다면 <strong>[환입액 지출로 반영]</strong>을 누르지 마세요.
         </div>
       </div>
 
@@ -2259,7 +2291,8 @@ function openInlineRealEstateEditor(container, reGroup, itemIdx) {
 
   const curValInp = slot.querySelector('#reEditCurValInput');
   const rentInp = slot.querySelector('#reEditRentInput');
-  [curValInp, rentInp].forEach(inp => {
+  const clawInp = slot.querySelector('#reEditVatClawbackInput');
+  [curValInp, rentInp, clawInp].forEach(inp => {
     if (!inp) return;
     inp.addEventListener('input', () => {
       const fmt = formatCommaInputStr(inp.value, false);
@@ -2341,23 +2374,49 @@ function openInlineRealEstateEditor(container, reGroup, itemIdx) {
   slot.querySelector('#reEditCloseBtn').addEventListener('click', closeEditor);
   slot.querySelector('#reEditCancelBtn').addEventListener('click', closeEditor);
 
+  const clawExpBtn = slot.querySelector('#reRecordClawbackExpBtn');
+  if (clawExpBtn) {
+    clawExpBtn.addEventListener('click', () => {
+      if (!confirm(`'${it.name}'의 부가세 환입 납부액 ${fmtNum(it.vatClawbackAmt)}원을 지출(세금/납부 › 국세)에 추가하시겠습니까?\n(이미 카드/계좌 지출로 등록되어 있다면 취소를 눌러 중복을 피하세요.)`)) return;
+      const res = recordPropertyVatClawbackAsExpense(it.name);
+      if (res && res.ok) {
+        renderAssetDetailModal();
+        renderAll();
+        openInlineRealEstateEditor(container, reGroup, itemIdx);
+        showToast(`부가세 환입 ${fmtNum(res.amount)}원이 지출(국세)에 반영되었습니다.`);
+      } else {
+        showToast((res && res.error) || '지출 반영 실패');
+      }
+    });
+  }
+
   slot.querySelector('#reEditSaveBtn').addEventListener('click', () => {
     const nextVal = parseNum(curValInp.value);
     if (!(nextVal >= 0)) { showToast('올바른 현재시세를 입력하세요.'); return; }
+    const prevBiz = it.bizTaxType || 'none';
+    const nextBiz = (slot.querySelector('#reEditBizTaxSelect') && slot.querySelector('#reEditBizTaxSelect').value) || 'none';
     it.currentValue = nextVal;
     it.monthlyRent = parseNum(rentInp.value) || 0;
     it.propType = slot.querySelector('#reEditTypeSelect').value || '부동산';
-    it.bizTaxType = (slot.querySelector('#reEditBizTaxSelect') && slot.querySelector('#reEditBizTaxSelect').value) || 'none';
+    it.bizTaxType = nextBiz;
+    it.bizClosedDate = (slot.querySelector('#reEditBizClosedDate') && slot.querySelector('#reEditBizClosedDate').value || '').trim();
+    it.vatClawbackAmt = clawInp ? (parseNum(clawInp.value) || 0) : 0;
+    it.bizHistoryNote = (slot.querySelector('#reEditBizNoteInput') && slot.querySelector('#reEditBizNoteInput').value || '').trim();
     it.lawdCd = (lawdInp.value || '').replace(/[^0-9]/g, '').slice(0, 5);
     it.complexName = (slot.querySelector('#reEditComplexInput').value || '').trim();
     it.areaSqm = parseNum(slot.querySelector('#reEditAreaInput').value) || 0;
     if (fetchedLatestDate) it.lastRealPriceDate = fetchedLatestDate;
 
     syncRealEstateCategoryTotal(reGroup);
+    if (typeof syncRealEstateItemsWithLeases === 'function') syncRealEstateItemsWithLeases();
     saveState();
     renderAssetDetailModal();
     renderAll();
-    showToast(`'${it.name}' 시세(${fmtNum(nextVal)}원) 및 설정이 저장되었습니다.`);
+    if (prevBiz !== 'none' && nextBiz === 'none') {
+      showToast(`'${it.name}'이 비사업자(일반임대)로 변경되었습니다. 과거 사업자 계약의 부가세 이력은 그대로 보존됩니다.`, { duration: 3600 });
+    } else {
+      showToast(`'${it.name}' 시세(${fmtNum(nextVal)}원) 및 설정이 저장되었습니다.`);
+    }
   });
 }
 
@@ -2370,8 +2429,7 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
 
   const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const propName = it.name;
-  const bizType = it.bizTaxType || 'none';
-  const vatAllowed = bizType === 'general' || bizType === 'simplified';
+  const propBizType = it.bizTaxType || 'none';
   const curYM = ymKey(state.currentYear, state.currentMonth);
   const todayIso = getTodayISO();
 
@@ -2445,11 +2503,15 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
   ` : '';
 
   const leaseCardsHtml = allLeases.length ? allLeases.map(l => {
-    const bill = calcLeaseBillingAmounts(l, bizType);
+    const lBiz = resolveLeaseBizTaxType(l, propBizType);
+    const bill = calcLeaseBillingAmounts(l);
     const stats = computeLeaseContractStats(l);
     const dDay = l.endDate ? calcLeaseDDay(l.endDate, todayIso) : null;
     const statusLabel = l.status === 'active' ? '진행중' : (l.status === 'renewed' ? '갱신완료' : '종료');
     const statusCls = l.status === 'active' ? 'active' : (l.status === 'renewed' ? 'renewed' : 'ended');
+    const contractBizPill = lBiz === 'general'
+      ? '<span class="lease-biz-pill general">일반과세(VAT)</span>'
+      : (lBiz === 'simplified' ? '<span class="lease-biz-pill simp">간이과세</span>' : '<span class="lease-biz-pill none">비사업자</span>');
     const dDayBadge = (l.status === 'active' && dDay !== null)
       ? (dDay < 0 ? `<span class="lease-dday-pill overdue">만기경과 D+${Math.abs(dDay)}</span>`
         : (dDay <= 180 ? `<span class="lease-dday-pill warn">갱신통지 구간 · D-${dDay}</span>` : `<span class="lease-dday-pill">만기 D-${dDay}</span>`))
@@ -2472,6 +2534,7 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
           <div class="lease-card-title">
             <span class="lease-status-pill ${statusCls}">${statusLabel}</span>
             <span class="lease-type-pill">${esc(l.leaseType || '임대')}</span>
+            ${contractBizPill}
             <strong>${esc(l.tenantName || '임차인 미기재')}</strong>
             ${l.platform ? `<span class="cat-mgr-count">${esc(l.platform)}</span>` : ''}
             ${l.renewalType && l.renewalType !== '신규' ? `<span class="cat-mgr-count">${esc(l.renewalType)}</span>` : ''}
@@ -2506,7 +2569,9 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
     const formTitle = isRenew ? '재계약 (갱신) 등록' : (isEdit ? '임대차 계약 수정' : '신규 임대차 계약 등록');
     const curLType = f.leaseType || '월세';
     const curCycle = f.rentCycle || (curLType === '단기임대' ? 'lump_sum' : 'monthly');
-    const curVat = vatAllowed ? (f.vatMode || (bizType === 'general' ? 'excluded' : 'none')) : 'none';
+    const curContractBiz = isEdit ? resolveLeaseBizTaxType(f, propBizType) : ((f.bizTaxType !== undefined && f.bizTaxType !== '') ? f.bizTaxType : propBizType);
+    const curContractVatAllowed = curContractBiz === 'general' || curContractBiz === 'simplified';
+    const curVat = curContractVatAllowed ? (f.vatMode || (curContractBiz === 'general' ? 'excluded' : 'none')) : 'none';
     const curAcctVal = `${f.depositBank || '현금'}|${f.depositAcct || '현금'}`;
     if (!acctOptions.some(o => o.val === curAcctVal)) {
       acctOptions.push({ val: curAcctVal, label: `${f.depositBank || '현금'} · ${f.depositAcct || '현금'}` });
@@ -2576,8 +2641,16 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
             <label id="lfRentLabel">${curCycle === 'lump_sum' ? '임대료 총액 (원)' : '월세 (원)'}</label>
             <input type="text" inputmode="numeric" id="lfMonthlyRent" value="${Number(f.monthlyRent) > 0 ? fmtNum(f.monthlyRent) : ''}" placeholder="0" style="text-align:right;" />
           </div>
-          <div class="field" id="lfVatWrap" style="${(vatAllowed && curLType !== '전세') ? '' : 'display:none;'}">
-            <label>부가세 (사업자 물건)</label>
+          <div class="field">
+            <label>계약 당시 과세 구분</label>
+            <select id="lfBizTaxType">
+              <option value="none" ${curContractBiz === 'none' ? 'selected' : ''}>비사업자 · 면세 (일반임대)</option>
+              <option value="general" ${curContractBiz === 'general' ? 'selected' : ''}>일반과세자 (VAT 10%)</option>
+              <option value="simplified" ${curContractBiz === 'simplified' ? 'selected' : ''}>간이과세자</option>
+            </select>
+          </div>
+          <div class="field" id="lfVatWrap" style="${(curContractVatAllowed && curLType !== '전세') ? '' : 'display:none;'}">
+            <label>부가세 청구 방식</label>
             <select id="lfVatMode">
               <option value="excluded" ${curVat === 'excluded' ? 'selected' : ''}>부가세 별도 (+10% 청구)</option>
               <option value="included" ${curVat === 'included' ? 'selected' : ''}>부가세 포함 (역산 분리)</option>
@@ -2640,7 +2713,7 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
         <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
           <strong style="font-size:13px; color:var(--text);">📋 '${esc(propName)}' 임대차 계약관리</strong>
-          <span class="lease-biz-pill ${bizType === 'general' ? 'general' : (bizType === 'simplified' ? 'simp' : 'none')}">${getBizTaxLabel(bizType)}</span>
+          <span class="lease-biz-pill ${propBizType === 'general' ? 'general' : (propBizType === 'simplified' ? 'simp' : 'none')}">현재 ${getBizTaxLabel(propBizType)}</span>
         </div>
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
           ${legacyDepDebts.length ? `<button type="button" class="btn-mini" id="leaseImportLegacyBtn">기존 보증금 가져오기(${legacyDepDebts.length})</button>` : ''}
@@ -2648,7 +2721,12 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
           <button type="button" class="btn-mini" id="leaseMgrCloseBtn">닫기</button>
         </div>
       </div>
-      ${!vatAllowed ? `<div style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">부가세를 청구하는 사업자 물건이라면 <strong>[시세·설정]</strong>에서 <strong>사업자 구분</strong>을 일반과세자/간이과세자로 변경하세요.</div>` : ''}
+      ${(it.bizClosedDate || Number(it.vatClawbackAmt) > 0 || it.bizHistoryNote) ? `
+        <div class="lease-transition-banner">
+          <span>📌 사업자 전환 이력:${it.bizClosedDate ? ` 폐업·전환일 <strong>${esc(it.bizClosedDate)}</strong>` : ''}${Number(it.vatClawbackAmt) > 0 ? ` · 부가세 환입 <strong>${fmtNum(it.vatClawbackAmt)}원</strong>` : ''}${it.bizHistoryNote ? ` · ${esc(it.bizHistoryNote)}` : ''}</span>
+        </div>
+      ` : ''}
+      <div style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">계약마다 <strong>계약 당시 과세 구분(사업자·부가세 / 일반임대)</strong>을 독립 저장하므로, 중도 폐업·전환 시에도 과거 계약과 현재 계약이 정확히 분리 관리됩니다.</div>
       ${formHtml}
       ${schedHtml}
       <div class="lease-cards-wrap">${leaseCardsHtml}</div>
@@ -2664,7 +2742,8 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
         leaseType: Number(it.monthlyRent) > 0 ? '월세' : '전세',
         deposit: Number(it.deposit) || 0,
         monthlyRent: Number(it.monthlyRent) || 0,
-        vatMode: bizType === 'general' ? 'excluded' : 'none',
+        bizTaxType: propBizType,
+        vatMode: propBizType === 'general' ? 'excluded' : 'none',
         conversionRate: Number(state.rentConversionRate) || 6
       }
     });
@@ -2760,6 +2839,8 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
           startDate: nextStart,
           endDate: nextEnd,
           depositReturnDate: '',
+          bizTaxType: propBizType,
+          vatMode: propBizType === 'general' ? (prev.vatMode && prev.vatMode !== 'none' ? prev.vatMode : 'excluded') : 'none',
           brokerageFee: 0,
           platformFee: 0,
           otherFee: 0,
@@ -2819,6 +2900,7 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
   if (editorState) {
     const typeSel = slot.querySelector('#lfLeaseType');
     const cycleSel = slot.querySelector('#lfRentCycle');
+    const bizTaxSel = slot.querySelector('#lfBizTaxType');
     const vatSel = slot.querySelector('#lfVatMode');
     const depInp = slot.querySelector('#lfDeposit');
     const rentInp = slot.querySelector('#lfMonthlyRent');
@@ -2839,11 +2921,13 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
     const syncLeaseFormVis = () => {
       const lt = typeSel.value;
       const cy = cycleSel.value;
+      const cBiz = bizTaxSel ? bizTaxSel.value : 'none';
+      const cVatAllowed = cBiz === 'general' || cBiz === 'simplified';
       const isJeonse = lt === '전세';
       slot.querySelector('#lfPlatformWrap').style.display = lt === '단기임대' ? '' : 'none';
       slot.querySelector('#lfCycleWrap').style.display = isJeonse ? 'none' : '';
       slot.querySelector('#lfRentWrap').style.display = isJeonse ? 'none' : '';
-      slot.querySelector('#lfVatWrap').style.display = (vatAllowed && !isJeonse) ? '' : 'none';
+      slot.querySelector('#lfVatWrap').style.display = (cVatAllowed && !isJeonse) ? '' : 'none';
       slot.querySelector('#lfPayDayWrap').style.display = (isJeonse || cy === 'lump_sum') ? 'none' : '';
       slot.querySelector('#lfMgmtWrap').style.display = isJeonse ? 'none' : '';
       slot.querySelector('#lfRentLabel').textContent = cy === 'lump_sum' ? '임대료 총액 (원)' : '월세 (원)';
@@ -2853,12 +2937,14 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
     const updateLeaseFormPreview = () => {
       const prevEl = slot.querySelector('#lfVatPreview');
       if (!prevEl) return;
+      const cBiz = bizTaxSel ? bizTaxSel.value : 'none';
       const bill = calcLeaseBillingAmounts({
         propertyName: propName,
+        bizTaxType: cBiz,
         monthlyRent: typeSel.value === '전세' ? 0 : (parseNum(rentInp.value) || 0),
         fixedMgmtFee: typeSel.value === '전세' ? 0 : (parseNum(mgmtInp.value) || 0),
         vatMode: vatSel ? vatSel.value : 'none'
-      }, bizType);
+      }, cBiz);
       const fees = (parseNum(brkInp.value) || 0) + (parseNum(pltInp.value) || 0) + (parseNum(othInp.value) || 0);
       const parts = [];
       if (bill.totalCollect > 0) {
@@ -2874,6 +2960,15 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
       syncLeaseFormVis();
     });
     cycleSel.addEventListener('change', syncLeaseFormVis);
+    if (bizTaxSel) {
+      bizTaxSel.addEventListener('change', () => {
+        if (vatSel) {
+          if (bizTaxSel.value === 'general' && vatSel.value === 'none') vatSel.value = 'excluded';
+          else if (bizTaxSel.value === 'none') vatSel.value = 'none';
+        }
+        syncLeaseFormVis();
+      });
+    }
     if (vatSel) vatSel.addEventListener('change', updateLeaseFormPreview);
     syncLeaseFormVis();
 
@@ -2912,7 +3007,8 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
         conversionRate: convRate,
         rentCycle: isJeonse ? 'monthly' : (cycleSel.value || 'monthly'),
         monthlyRent: rentAmt,
-        vatMode: (vatAllowed && !isJeonse && vatSel) ? vatSel.value : 'none',
+        bizTaxType: bizTaxSel ? bizTaxSel.value : propBizType,
+        vatMode: ((bizTaxSel ? (bizTaxSel.value === 'general' || bizTaxSel.value === 'simplified') : false) && !isJeonse && vatSel) ? vatSel.value : 'none',
         fixedMgmtFee: isJeonse ? 0 : (parseNum(mgmtInp.value) || 0),
         payDay: Math.max(1, Math.min(31, Number(slot.querySelector('#lfPayDay').value) || 13)),
         depositBank: depBank || '현금',
