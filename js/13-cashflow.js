@@ -484,6 +484,36 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       if (!tx || (tx.action || 'acquire') !== 'acquire') return;
       const cat = String(tx.category || '');
       if (!/예금|적금|예적금|청약/.test(cat)) return;
+
+      // (a-1) 예금·적금 가입 시작일 현금 출금 반영 (v36.99)
+      const startDt = String(tx.date || '').trim();
+      const startAmt = Math.round(Number(tx.amount) || 0);
+      if (startDt && startDt.startsWith(curYM) && startAmt > 0) {
+        const sd = Math.max(1, Math.min(maxD, Number(startDt.slice(8, 10)) || 1));
+        const sSlot = byDay(sd);
+        const fKey = String(tx.fundingAcctKey || '').trim();
+        const fLabel = fKey ? fKey.replace('|', ' ') : '';
+        const depTitle = `${tx.bank || ''} ${tx.account || tx.itemName || '예적금'}`.trim();
+        const isFutureStart = startDt > todayIso;
+        const startItem = {
+          id: `cf_dep_start_${tx.id}`,
+          date: startDt,
+          title: `${isFutureStart ? '(예) ' : ''}${depTitle} 가입 출금`,
+          sub: fLabel ? `출금계좌: ${fLabel}` : '예적금 신규 가입 출금',
+          amount: startAmt,
+          isProjected: isFutureStart,
+          kind: 'deposit_start'
+        };
+        if (isFutureStart) {
+          sSlot.projExpenses.push(startItem);
+          sSlot.projExpenseSum += startAmt;
+        } else {
+          sSlot.expenses.push(startItem);
+          sSlot.expenseSum += startAmt;
+        }
+      }
+
+      // (a-2) 예금·적금 만기 반환 (원금 + 세후이자)
       const endDt = String(tx.endDate || '').trim();
       if (!endDt || !endDt.startsWith(curYM)) return;
       const acctKey = `${tx.bank || ''}|${tx.account || tx.itemName || ''}`;
@@ -1340,6 +1370,41 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
         b.classList.toggle('active', b === cfBtn);
       });
       if (typeof renderExpenseAnalysis === 'function') renderExpenseAnalysis();
+    });
+  }
+
+  // Mirror assetPayoutAcctSelect options into assetFundingAcctSelect & persist fundingAcctKey (v36.99)
+  const payoutSel = document.getElementById('assetPayoutAcctSelect');
+  const fundSel = document.getElementById('assetFundingAcctSelect');
+  const syncFundingOptions = () => {
+    if (!payoutSel || !fundSel) return;
+    const prevVal = fundSel.value;
+    fundSel.innerHTML = payoutSel.innerHTML;
+    if (prevVal && Array.from(fundSel.options).some(o => o.value === prevVal)) {
+      fundSel.value = prevVal;
+    }
+  };
+  if (payoutSel && fundSel) {
+    syncFundingOptions();
+    const obs = new MutationObserver(syncFundingOptions);
+    obs.observe(payoutSel, { childList: true, subtree: true });
+  }
+  const assetForm = document.getElementById('assetEntryForm');
+  if (assetForm && fundSel) {
+    assetForm.addEventListener('submit', () => {
+      const chosenFunding = fundSel.value || '';
+      setTimeout(() => {
+        const list = state.assetTransactions || [];
+        if (!list.length) return;
+        // Attach fundingAcctKey to the most recently added/updated acquire 예적금 tx
+        const latest = list.slice().reverse().find(t =>
+          t && (t.action || 'acquire') === 'acquire' && /예금|적금|예적금|청약/.test(String(t.category || ''))
+        );
+        if (latest && latest.fundingAcctKey !== chosenFunding) {
+          latest.fundingAcctKey = chosenFunding;
+          if (typeof saveState === 'function') saveState();
+        }
+      }, 0);
     });
   }
 })();
