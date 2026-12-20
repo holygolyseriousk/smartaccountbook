@@ -474,33 +474,45 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       if (disposedAcctKeys.has(acctKey)) return;
 
       const d = Math.max(1, Math.min(maxD, Number(endDt.slice(8, 10)) || 1));
-      const principal = Math.round(Number(tx.amount) || 0);
-      if (!(principal > 0)) return;
+      const baseAmt = Math.round(Number(tx.amount) || 0);
+      if (!(baseAmt > 0)) return;
       const rate = Number(tx.rate) || 0;
-      let netInterest = 0;
-      if (rate > 0) {
-        if (typeof calcDepositAfterTaxInterest === 'function') {
-          const calc = calcDepositAfterTaxInterest({
-            amount: principal,
-            rate,
-            startDate: tx.date || '',
-            endDate: endDt,
-            depositType: tx.depositType || (/적금/.test(tx.account || '') ? 'installment' : 'deposit'),
-            taxType: tx.taxType || 'normal'
-          });
-          netInterest = Math.round(Number(calc && (calc.afterTaxInterest ?? calc.netInterest ?? calc)) || 0);
-        } else {
-          const taxRate = tx.taxType === 'exempt' ? 0 : (tx.taxType === 'preferential' ? 0.014 : 0.154);
-          netInterest = Math.round(principal * (rate / 100) * (1 - taxRate));
+      const depType = tx.depositType || (/적금/.test(tx.account || '') ? 'installment' : 'deposit');
+      const isInstallment = depType === 'installment';
+
+      // 가입기간(개월) 계산 (v36.96)
+      let months = 12;
+      if (tx.date && endDt > tx.date) {
+        const [sy, sm] = String(tx.date).split('-').map(Number);
+        const [ey, em] = String(endDt).split('-').map(Number);
+        if (sy && sm && ey && em) {
+          months = Math.max(1, (ey - sy) * 12 + (em - sm));
         }
       }
+
+      // 적금은 tx.amount가 월납입금이므로 만기 누적 원금 = 월납입금 × 개월수
+      const principal = isInstallment ? (baseAmt * months) : baseAmt;
+
+      // 세후이자 직접 계산 (일반과세 15.4% / 세금우대 1.4% / 비과세 0%)
+      let netInterest = 0;
+      if (rate > 0) {
+        const taxRate = tx.taxType === 'exempt' ? 0 : (tx.taxType === 'preferential' ? 0.014 : 0.154);
+        const grossInt = isInstallment
+          ? (baseAmt * (rate / 100) * (months * (months + 1) / 24))
+          : (principal * (rate / 100) * (months / 12));
+        netInterest = Math.round(grossInt * (1 - taxRate));
+      }
+
       const totalReturn = principal + Math.max(0, netInterest);
       const slot = byDay(d);
+      const subText = isInstallment
+        ? `월 ${fmtNum(baseAmt)}원 × ${months}개월 = 원금 ${fmtNum(principal)}원${netInterest > 0 ? ` + 세후이자 ${fmtNum(netInterest)}원` : ''} (${rate}%)`
+        : `원금 ${fmtNum(principal)}원${netInterest > 0 ? ` + 세후이자 ${fmtNum(netInterest)}원` : ''} (${rate}%)`;
       slot.projIncomes.push({
         id: `cf_dep_${tx.id}`,
         date: endDt,
         title: `(예) ${tx.bank || ''} ${tx.account || '예적금'} 만기`,
-        sub: `원금 ${fmtNum(principal)}원${netInterest > 0 ? ` + 세후이자 ${fmtNum(netInterest)}원` : ''} (${rate}%)`,
+        sub: subText,
         amount: totalReturn,
         isProjected: true,
         kind: 'deposit_maturity'
