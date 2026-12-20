@@ -2,6 +2,7 @@
 
 let cfLayerState = {
   confirmed: true,
+  assetDebtProj: true,
   recurring: true,
   incomeProj: true,
   actualSpend: true
@@ -452,6 +453,214 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     });
   }
 
+  // 4-B) 자산·부채 예정 레이어 (예적금 만기 · 대출 월이자/만기상환 · 임대보증금 반환/재입금) (v36.94)
+  if (cfLayerState.assetDebtProj) {
+    // (a) 예금 · 적금 만기 반환 (원금 + 세후이자)
+    const disposedAcctKeys = new Set();
+    (state.assetTransactions || []).forEach(tx => {
+      if (!tx || (tx.action || 'acquire') !== 'dispose') return;
+      const cat = String(tx.category || '');
+      if (!/예금|적금|예적금|청약/.test(cat)) return;
+      disposedAcctKeys.add(`${tx.bank || ''}|${tx.account || tx.itemName || ''}`);
+    });
+
+    (state.assetTransactions || []).forEach(tx => {
+      if (!tx || (tx.action || 'acquire') !== 'acquire') return;
+      const cat = String(tx.category || '');
+      if (!/예금|적금|예적금|청약/.test(cat)) return;
+      const endDt = String(tx.endDate || '').trim();
+      if (!endDt || !endDt.startsWith(curYM)) return;
+      const acctKey = `${tx.bank || ''}|${tx.account || tx.itemName || ''}`;
+      if (disposedAcctKeys.has(acctKey)) return;
+
+      const d = Math.max(1, Math.min(maxD, Number(endDt.slice(8, 10)) || 1));
+      const principal = Math.round(Number(tx.amount) || 0);
+      if (!(principal > 0)) return;
+      const rate = Number(tx.rate) || 0;
+      let netInterest = 0;
+      if (rate > 0) {
+        if (typeof calcDepositAfterTaxInterest === 'function') {
+          const calc = calcDepositAfterTaxInterest({
+            amount: principal,
+            rate,
+            startDate: tx.date || '',
+            endDate: endDt,
+            depositType: tx.depositType || (/적금/.test(tx.account || '') ? 'installment' : 'deposit'),
+            taxType: tx.taxType || 'normal'
+          });
+          netInterest = Math.round(Number(calc && (calc.afterTaxInterest ?? calc.netInterest ?? calc)) || 0);
+        } else {
+          const taxRate = tx.taxType === 'exempt' ? 0 : (tx.taxType === 'preferential' ? 0.014 : 0.154);
+          netInterest = Math.round(principal * (rate / 100) * (1 - taxRate));
+        }
+      }
+      const totalReturn = principal + Math.max(0, netInterest);
+      const slot = byDay(d);
+      slot.projIncomes.push({
+        id: `cf_dep_${tx.id}`,
+        date: endDt,
+        title: `(예) ${tx.bank || ''} ${tx.account || '예적금'} 만기`,
+        sub: `원금 ${fmtNum(principal)}원${netInterest > 0 ? ` + 세후이자 ${fmtNum(netInterest)}원` : ''} (${rate}%)`,
+        amount: totalReturn,
+        isProjected: true,
+        kind: 'deposit_maturity'
+      });
+      slot.projIncomeSum += totalReturn;
+    });
+
+    // (b) 대출 월 이자 · 만기 상환 & 임대보증금 반환/재입금
+    const debtTxs = state.debtTransactions || [];
+    const leaseHandledMonths = new Set();
+
+    // First, future explicit debt repay/start entries for 임대보증금 (or 일반대출)
+    debtTxs.forEach(tx => {
+      if (!tx) return;
+      const isLeaseDeposit = String(tx.category || '') === '임대보증금';
+      const act = tx.action || 'start';
+      const sDt = String(tx.startDate || '').trim();
+      const eDt = String(tx.endDate || '').trim();
+      const amt = Math.round(Number(tx.amount) || 0);
+
+      if (isLeaseDeposit) {
+        // Explicit repay on this month -> 보증금 반환 (-)
+        if (act === 'repay' && sDt.startsWith(curYM) && amt > 0) {
+          const d = Math.max(1, Math.min(maxD, Number(sDt.slice(8, 10)) || 1));
+          const slot = byDay(d);
+          leaseHandledMonths.add(`repay|${sDt}`);
+          slot.projExpenses.push({
+            id: `cf_ld_repay_${tx.id}`,
+            date: sDt,
+            title: `(예) 임대보증금 반환`,
+            sub: `${tx.bank || ''} ${tx.account || ''}`.trim() || '기존 임대보증금 상환',
+            amount: amt,
+            isProjected: true,
+            kind: 'lease_deposit_out'
+          });
+          slot.projExpenseSum += amt;
+        }
+        // Explicit future start on this month -> 신규/재계약 보증금 입금 (+)
+        if (act === 'start' && sDt.startsWith(curYM) && sDt > todayIso && amt > 0) {
+          const d = Math.max(1, Math.min(maxD, Number(sDt.slice(8, 10)) || 1));
+          const slot = byDay(d);
+          leaseHandledMonths.add(`start|${sDt}`);
+          slot.projIncomes.push({
+            id: `cf_ld_in_${tx.id}`,
+            date: sDt,
+            title: `(예) 임대보증금 입금`,
+            sub: `${tx.bank || ''} ${tx.account || ''}`.trim() || '신규/재계약 보증금',
+            amount: amt,
+            isProjected: true,
+            kind: 'lease_deposit_in'
+          });
+          slot.projIncomeSum += amt;
+        }
+        return;
+      }
+
+      // Non-lease-deposit loans (일반대출 등)
+      if (act !== 'start') return;
+      const rType = tx.repayType || 'bullet';
+      const rate = Number(tx.rate) || 0;
+      const monthStartIso = `${curYM}-01`;
+      const monthEndIso = `${curYM}-${pad2(maxD)}`;
+      if (sDt && sDt > monthEndIso) return;
+      if (eDt && eDt < monthStartIso) return;
+
+      // Determine active principal
+      let activeBal = amt;
+      if (rType === 'credit_line' && typeof simulateCreditLine === 'function') {
+        const sim = simulateCreditLine(tx, debtTxs, todayIso);
+        if (sim.isClosed) return;
+        activeBal = Math.round(Number(sim.balance) || 0);
+      } else {
+        // Subtract any past repayments for same bank/account
+        const repaid = debtTxs
+          .filter(r => r && r.action === 'repay' && r.bank === tx.bank && r.account === tx.account && (r.startDate || '') <= monthStartIso)
+          .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        activeBal = Math.max(0, amt - repaid);
+      }
+
+      // Monthly interest payment (if activeBal > 0 and rate > 0)
+      if (activeBal > 0 && rate > 0) {
+        const payDay = Math.max(1, Math.min(maxD, Number(tx.payDay) || Number(sDt.slice(8, 10)) || 14));
+        const payIso = `${curYM}-${pad2(payDay)}`;
+        if (payIso >= sDt && (!eDt || payIso <= eDt)) {
+          const monthlyInt = Math.round((activeBal * (rate / 100)) / 12);
+          if (monthlyInt > 0) {
+            const slot = byDay(payDay);
+            slot.projExpenses.push({
+              id: `cf_loan_int_${tx.id}_${curYM}`,
+              date: payIso,
+              title: `(예) ${tx.bank || ''} ${tx.account || '대출'} 이자`,
+              sub: `잔액 ${fmtNum(activeBal)}원 · 연 ${rate}%`,
+              amount: monthlyInt,
+              isProjected: true,
+              kind: 'loan_interest'
+            });
+            slot.projExpenseSum += monthlyInt;
+          }
+        }
+      }
+
+      // Bullet loan maturity principal repayment
+      if (rType === 'bullet' && eDt && eDt.startsWith(curYM) && activeBal > 0) {
+        const d = Math.max(1, Math.min(maxD, Number(eDt.slice(8, 10)) || 1));
+        const slot = byDay(d);
+        slot.projExpenses.push({
+          id: `cf_loan_mat_${tx.id}`,
+          date: eDt,
+          title: `(예) ${tx.bank || ''} ${tx.account || '대출'} 만기상환`,
+          sub: `만기일시 원금 상환 (${rate}%)`,
+          amount: activeBal,
+          isProjected: true,
+          kind: 'loan_maturity'
+        });
+        slot.projExpenseSum += activeBal;
+      }
+    });
+
+    // (c) Lease contracts fallback (if not already covered by debtTransactions 임대보증금)
+    (state.leaseContracts || []).forEach(lc => {
+      if (!lc || lc.status === 'ended') return;
+      const dep = Math.round(Number(lc.deposit) || 0);
+      const sDt = String(lc.startDate || '').trim();
+      const eDt = String(lc.endDate || '').trim();
+      if (dep > 0 && eDt.startsWith(curYM) && !leaseHandledMonths.has(`repay|${eDt}`)) {
+        // Also check next day (e.g., endDate 01-24 vs repay 01-25)
+        const nextDayNum = Math.min(maxD, (Number(eDt.slice(8, 10)) || 1) + 1);
+        const nextIso = `${curYM}-${pad2(nextDayNum)}`;
+        if (!leaseHandledMonths.has(`repay|${nextIso}`)) {
+          const d = Math.max(1, Math.min(maxD, Number(eDt.slice(8, 10)) || 1));
+          const slot = byDay(d);
+          slot.projExpenses.push({
+            id: `cf_lc_out_${lc.id}`,
+            date: eDt,
+            title: `(예) ${lc.propertyName || '임대'} 보증금 반환`,
+            sub: `계약 종료일 (${eDt})`,
+            amount: dep,
+            isProjected: true,
+            kind: 'lease_deposit_out'
+          });
+          slot.projExpenseSum += dep;
+        }
+      }
+      if (dep > 0 && sDt.startsWith(curYM) && sDt > todayIso && !leaseHandledMonths.has(`start|${sDt}`)) {
+        const d = Math.max(1, Math.min(maxD, Number(sDt.slice(8, 10)) || 1));
+        const slot = byDay(d);
+        slot.projIncomes.push({
+          id: `cf_lc_in_${lc.id}`,
+          date: sDt,
+          title: `(예) ${lc.propertyName || '임대'} 보증금 입금`,
+          sub: `계약 시작일 (${sDt})`,
+          amount: dep,
+          isProjected: true,
+          kind: 'lease_deposit_in'
+        });
+        slot.projIncomeSum += dep;
+      }
+    });
+  }
+
   // 5) CMA + 한도대출(마통) 2단 워터폴 일별 잔고 계산
   const pool = getCashflowBasePool(todayIso);
   const isCurrentMonth = curYM === todayIso.slice(0, 7);
@@ -731,6 +940,7 @@ function renderCashflowCalendarTab() {
       <div class="cf-toolbar">
         <div class="cf-layer-pills">
           <button type="button" class="cf-layer-pill ${cfLayerState.confirmed ? 'active' : ''}" data-cf-layer="confirmed">확정결제</button>
+          <button type="button" class="cf-layer-pill ${cfLayerState.assetDebtProj ? 'active' : ''}" data-cf-layer="assetDebtProj">자산·부채 예정</button>
           <button type="button" class="cf-layer-pill ${cfLayerState.recurring ? 'active' : ''}" data-cf-layer="recurring">키워드 반복(예)</button>
           <button type="button" class="cf-layer-pill ${cfLayerState.incomeProj ? 'active' : ''}" data-cf-layer="incomeProj">수익 예정</button>
           <button type="button" class="cf-layer-pill ${cfLayerState.actualSpend ? 'active' : ''}" data-cf-layer="actualSpend">실사용액</button>
