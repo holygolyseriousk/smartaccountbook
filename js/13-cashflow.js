@@ -297,22 +297,26 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     }
   });
 
-  // Dividends / RP / CMA interest from secTransactions
+  // Dividends / RP / CMA interest from secTransactions (v36.98: 연금/ISA 계좌내 배당은 CMA 잔고 미반영)
   (state.secTransactions || []).forEach(tx => {
     if (!tx || !(tx.date || '').startsWith(curYM)) return;
-    if (tx.txType !== 'dividend' && !(typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx))) return;
+    const isPayout = typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx);
+    if (tx.txType !== 'dividend' && !isPayout) return;
     const d = Number(tx.date.slice(8, 10));
     const amt = Math.round(Number(tx.amount) || 0);
     if (!(amt > 0) || d < 1 || d > maxD) return;
+    const acctStr = String(tx.account || '');
+    const isLockedAcct = !isPayout && /연금|IRP|ISA|퇴직/i.test(acctStr);
     const slot = byDay(d);
     const item = {
       id: tx.id,
       date: tx.date,
       title: `${tx.itemName || tx.account || '증권'} ${tx.txType === 'dividend' ? '배당/이자' : '연금수령'}`,
-      sub: `${tx.institution || ''} ${tx.account || ''}`.trim(),
+      sub: `${tx.institution || ''} ${tx.account || ''}`.trim() + (isLockedAcct ? ' · 계좌내 적립(잔고 미반영)' : ''),
       amount: amt,
       user: tx.user || primaryUser,
-      isProjected: tx.date > todayIso
+      isProjected: tx.date > todayIso,
+      affectsCash: !isLockedAcct
     };
     if (tx.date > todayIso) {
       if (cfLayerState.incomeProj) { slot.projIncomes.push(item); slot.projIncomeSum += amt; }
@@ -436,6 +440,17 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       } else {
         const alreadyMatched = kw && matchedExpMemos.some(mStr => mStr.includes(kw));
         if (alreadyMatched) return;
+        // 과거 동일 키워드 지출이 신용카드 결제였다면 당일 CMA 잔고에서 차감하지 않음 (v36.98)
+        let isCardRule = rule.isCardPay === true;
+        if (rule.isCardPay === undefined && kw) {
+          const histMatches = (state.expenseTransactions || []).filter(t =>
+            t && String(t.memo || '').toLowerCase().includes(kw)
+          );
+          if (histMatches.length > 0) {
+            const cardCnt = histMatches.filter(t => t.payType === '신용카드').length;
+            if (cardCnt * 2 >= histMatches.length) isCardRule = true;
+          }
+        }
         slot.projExpenses.push({
           id: `rule_${rule.id}`,
           ruleId: rule.id,
@@ -443,10 +458,11 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
           isSkipped,
           date: iso,
           title: `(예) ${rule.label || rule.keyword}`,
-          sub: `키워드 규칙 '${rule.keyword}' · 매월 ${d}일`,
+          sub: `키워드 규칙 '${rule.keyword}' · 매월 ${d}일` + (isCardRule ? ' · 신용카드(당일 잔고 미차감)' : ''),
           amount: amt,
           isProjected: true,
-          isRule: true
+          isRule: true,
+          affectsCash: !isCardRule
         });
         if (!isSkipped) slot.projExpenseSum += amt;
       }
@@ -650,9 +666,9 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         if (sim.isClosed) return;
         activeBal = Math.round(Number(sim.balance) || 0);
       } else {
-        // Subtract any past repayments for same bank/account
+        // Subtract any past repayments for same category/bank/account (v36.98: 임대보증금과 분리)
         const repaid = debtTxs
-          .filter(r => r && r.action === 'repay' && r.bank === tx.bank && r.account === tx.account && (r.startDate || '') <= monthStartIso)
+          .filter(r => r && r.action === 'repay' && (r.category || '') === (tx.category || '') && r.bank === tx.bank && r.account === tx.account && (r.startDate || '') <= monthStartIso)
           .reduce((s, r) => s + (Number(r.amount) || 0), 0);
         activeBal = Math.max(0, amt - repaid);
       }
@@ -679,9 +695,9 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         }
       }
 
-      // Bullet loan maturity principal repayment (skip if explicit future repay exists in this month)
+      // Bullet loan maturity principal repayment (skip if explicit future repay of SAME category exists in this month)
       const hasExplicitRepayThisMonth = debtTxs.some(r =>
-        r && r.action === 'repay' && r.bank === tx.bank && r.account === tx.account &&
+        r && r.action === 'repay' && (r.category || '') === (tx.category || '') && r.bank === tx.bank && r.account === tx.account &&
         String(r.startDate || '').startsWith(curYM)
       );
       if (rType === 'bullet' && eDt && eDt.startsWith(curYM) && activeBal > 0 && !hasExplicitRepayThisMonth) {
@@ -747,34 +763,36 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
   const isCurrentMonth = curYM === todayIso.slice(0, 7);
   const todayDayNum = isCurrentMonth ? Number(todayIso.slice(8, 10)) : (curYM < todayIso.slice(0, 7) ? maxD : 0);
 
+  // Cash-impacting net helper (v36.98: 연금/ISA 계좌내 배당 및 신용카드 반복예정 건은 CMA 잔고에서 제외)
+  const cashSum = (arr) => (arr || []).reduce((s, x) => s + ((!x || x.isSkipped || x.affectsCash === false) ? 0 : (Number(x.amount) || 0)), 0);
+  const dayActualCashNet = (d) => cashSum(d.incomes) - cashSum(d.expenses);
+  const dayProjCashNet = (d) => cashSum(d.projIncomes) - cashSum(d.projExpenses);
+  const dayTotalCashNet = (d) => dayActualCashNet(d) + dayProjCashNet(d);
+
   // Anchor day balance = pool.cmaTotal at today
   let minBalance = Infinity;
   let minBalanceDay = 1;
   let maxClDraw = 0;
 
   if (isCurrentMonth) {
-    // Today's end balance = current CMA total + any remaining projected items on today
+    // Today's end balance = current CMA total + any remaining cash-impacting projected items on today
     const todayIdx = Math.max(0, Math.min(maxD - 1, todayDayNum - 1));
-    days[todayIdx].endBalance = pool.cmaTotal + days[todayIdx].projIncomeSum - days[todayIdx].projExpenseSum;
+    days[todayIdx].endBalance = pool.cmaTotal + dayProjCashNet(days[todayIdx]);
 
     // Walk backwards from todayIdx - 1 down to 0
     for (let i = todayIdx - 1; i >= 0; i--) {
       const nextDay = days[i + 1];
-      const nextActualNet = nextDay.incomeSum - nextDay.expenseSum;
-      days[i].endBalance = (i + 1 === todayIdx ? pool.cmaTotal : nextDay.endBalance) - nextActualNet;
+      days[i].endBalance = (i + 1 === todayIdx ? pool.cmaTotal : nextDay.endBalance) - dayActualCashNet(nextDay);
     }
 
     // Walk forwards from todayIdx + 1 to maxD - 1
     for (let i = todayIdx + 1; i < maxD; i++) {
-      const prevBal = days[i - 1].endBalance;
-      const net = (days[i].incomeSum + days[i].projIncomeSum) - (days[i].expenseSum + days[i].projExpenseSum);
-      days[i].endBalance = prevBal + net;
+      days[i].endBalance = days[i - 1].endBalance + dayTotalCashNet(days[i]);
     }
   } else if (_overrideStartBalance !== null && Number.isFinite(_overrideStartBalance)) {
     let running = _overrideStartBalance;
     for (let i = 0; i < maxD; i++) {
-      const net = (days[i].incomeSum + days[i].projIncomeSum) - (days[i].expenseSum + days[i].projExpenseSum);
-      running += net;
+      running += dayTotalCashNet(days[i]);
       days[i].endBalance = running;
     }
   } else {
@@ -796,7 +814,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       startBal = carry;
     } else if (diffMonths < 0 && diffMonths >= -24) {
       let curModel = buildMonthlyCashflowModel(todayY, todayM, null);
-      const firstNet = (curModel.days[0].incomeSum + curModel.days[0].projIncomeSum) - (curModel.days[0].expenseSum + curModel.days[0].projExpenseSum);
+      const firstNet = dayTotalCashNet(curModel.days[0]);
       let prevEnd = curModel.days[0].endBalance - firstNet;
       for (let step = -1; step > diffMonths; step--) {
         const totalM = (todayY * 12 + (todayM - 1)) + step;
@@ -806,13 +824,12 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         const mNet = tmp.days[tmp.days.length - 1].endBalance;
         prevEnd -= mNet;
       }
-      const thisNet = days.reduce((s, dd) => s + ((dd.incomeSum + dd.projIncomeSum) - (dd.expenseSum + dd.projExpenseSum)), 0);
+      const thisNet = days.reduce((s, dd) => s + dayTotalCashNet(dd), 0);
       startBal = prevEnd - thisNet;
     }
     let running = startBal;
     for (let i = 0; i < maxD; i++) {
-      const net = (days[i].incomeSum + days[i].projIncomeSum) - (days[i].expenseSum + days[i].projExpenseSum);
-      running += net;
+      running += dayTotalCashNet(days[i]);
       days[i].endBalance = running;
     }
   }
