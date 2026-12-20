@@ -3889,3 +3889,16 @@
   .cf-mob-only { display: block; }
   .cf-desk-only { display: none; }
 }
+
+/* ================= v36.92: 수지분석 하위 4탭 1줄 고정 정렬 ================= */
+#analysisSubTabs.analysis-sub-bar {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 6px;
+}
+#analysisSubTabs .analysis-sub-btn {
+  min-width: 0;
+  white-space: nowrap;
+  padding-left: 4px;
+  padding-right: 4px;
+}

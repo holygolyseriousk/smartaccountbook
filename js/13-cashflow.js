@@ -238,7 +238,7 @@ function detectRecurringKeywordCandidates() {
 }
 
 /* ---- 월간 데일리 현금흐름 데이터 모델 생성 ---- */
-function buildMonthlyCashflowModel(y, m) {
+function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
   ensureCashflowState(state);
   const curYM = ymKey(y, m);
   const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
@@ -480,9 +480,46 @@ function buildMonthlyCashflowModel(y, m) {
       const net = (days[i].incomeSum + days[i].projIncomeSum) - (days[i].expenseSum + days[i].projExpenseSum);
       days[i].endBalance = prevBal + net;
     }
+  } else if (_overrideStartBalance !== null && Number.isFinite(_overrideStartBalance)) {
+    let running = _overrideStartBalance;
+    for (let i = 0; i < maxD; i++) {
+      const net = (days[i].incomeSum + days[i].projIncomeSum) - (days[i].expenseSum + days[i].projExpenseSum);
+      running += net;
+      days[i].endBalance = running;
+    }
   } else {
-    // Past or future month: start from pool.cmaTotal
-    let running = pool.cmaTotal;
+    // Chain balance from current month (today) forward/backward (max 24 months)
+    const todayY = Number(todayIso.slice(0, 4));
+    const todayM = Number(todayIso.slice(5, 7));
+    const diffMonths = (y * 12 + (m - 1)) - (todayY * 12 + (todayM - 1));
+    let startBal = pool.cmaTotal;
+    if (diffMonths > 0 && diffMonths <= 24) {
+      let curModel = buildMonthlyCashflowModel(todayY, todayM, null);
+      let carry = curModel.days[curModel.days.length - 1].endBalance;
+      for (let step = 1; step < diffMonths; step++) {
+        const totalM = (todayY * 12 + (todayM - 1)) + step;
+        const sy = Math.floor(totalM / 12);
+        const sm = (totalM % 12) + 1;
+        curModel = buildMonthlyCashflowModel(sy, sm, carry);
+        carry = curModel.days[curModel.days.length - 1].endBalance;
+      }
+      startBal = carry;
+    } else if (diffMonths < 0 && diffMonths >= -24) {
+      let curModel = buildMonthlyCashflowModel(todayY, todayM, null);
+      const firstNet = (curModel.days[0].incomeSum + curModel.days[0].projIncomeSum) - (curModel.days[0].expenseSum + curModel.days[0].projExpenseSum);
+      let prevEnd = curModel.days[0].endBalance - firstNet;
+      for (let step = -1; step > diffMonths; step--) {
+        const totalM = (todayY * 12 + (todayM - 1)) + step;
+        const sy = Math.floor(totalM / 12);
+        const sm = (totalM % 12) + 1;
+        const tmp = buildMonthlyCashflowModel(sy, sm, 0);
+        const mNet = tmp.days[tmp.days.length - 1].endBalance;
+        prevEnd -= mNet;
+      }
+      const thisNet = days.reduce((s, dd) => s + ((dd.incomeSum + dd.projIncomeSum) - (dd.expenseSum + dd.projExpenseSum)), 0);
+      startBal = prevEnd - thisNet;
+    }
+    let running = startBal;
     for (let i = 0; i < maxD; i++) {
       const net = (days[i].incomeSum + days[i].projIncomeSum) - (days[i].expenseSum + days[i].projExpenseSum);
       running += net;

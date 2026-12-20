@@ -1108,7 +1108,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.91',
+    appVersion: 'v36.92',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1523,7 +1523,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.91',
+    appVersion: 'v36.92',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
