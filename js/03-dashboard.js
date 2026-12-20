@@ -2117,6 +2117,36 @@ const YEARS = Array.from({ length: 23 }, (_, i) => 2018 + i);
 const MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
 const ITEM_H = 52;
 let tempYear = state.currentYear, tempMonth = state.currentMonth;
+let dialOnConfirm = null;
+
+function shiftYMString(ymStr, deltaMonths) {
+  const parts = String(ymStr || '').split('-').map(Number);
+  const baseY = parts[0] || Number(state.currentYear) || new Date().getFullYear();
+  const baseM = parts[1] || Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const total = (baseY * 12 + (baseM - 1)) + (Number(deltaMonths) || 0);
+  const ny = Math.floor(total / 12);
+  const nm = ((total % 12) + 12) % 12 + 1;
+  return `${ny}-${pad2(nm)}`;
+}
+
+function formatYMDisplay(ymStr) {
+  if (!ymStr || !/^\d{4}-\d{2}$/.test(ymStr)) return '월 선택';
+  return ymStr.replace('-', '.');
+}
+
+function openYearMonthPicker(currentYM, onConfirm) {
+  const fallbackYM = ymKey(state.currentYear, state.currentMonth);
+  const [y, m] = String(currentYM || fallbackYM).split('-').map(Number);
+  tempYear = YEARS.includes(y) ? y : (y && y < YEARS[0] ? YEARS[0] : YEARS[YEARS.length - 1]);
+  tempMonth = (m >= 1 && m <= 12) ? m : state.currentMonth;
+  dialOnConfirm = typeof onConfirm === 'function' ? onConfirm : null;
+  updatePickerPreview();
+  document.getElementById('dialModal').classList.add('open');
+  requestAnimationFrame(() => {
+    buildWheel(document.getElementById('yearDialList'), YEARS, v => `${v}`, tempYear, v => { tempYear = v; });
+    buildWheel(document.getElementById('monthDialList'), MONTHS, v => pad2(v), tempMonth, v => { tempMonth = v; });
+  });
+}
 
 function updatePickerPreview() { document.getElementById('pickerPreviewPill').textContent = `${tempYear}년 ${pad2(tempMonth)}월`; }
 
@@ -2155,24 +2185,27 @@ document.getElementById('dateTriggerBtn').addEventListener('click', () => {
     });
     return;
   }
-  tempYear = YEARS.includes(state.currentYear) ? state.currentYear : (state.currentYear < YEARS[0] ? YEARS[0] : YEARS[YEARS.length - 1]); tempMonth = state.currentMonth;
-  updatePickerPreview();
-  document.getElementById('dialModal').classList.add('open');
-  requestAnimationFrame(() => {
-    buildWheel(document.getElementById('yearDialList'), YEARS, v => `${v}`, tempYear, v => { tempYear = v; });
-    buildWheel(document.getElementById('monthDialList'), MONTHS, v => pad2(v), tempMonth, v => { tempMonth = v; });
-  });
+  openYearMonthPicker(ymKey(state.currentYear, state.currentMonth), null);
 });
 
-function closeDial() { document.getElementById('dialModal').classList.remove('open'); }
+function closeDial() {
+  dialOnConfirm = null;
+  document.getElementById('dialModal').classList.remove('open');
+}
 document.getElementById('cancelDialBtn').addEventListener('click', closeDial);
 document.getElementById('dialModal').addEventListener('click', e => { if (e.target.id === 'dialModal') closeDial(); });
 document.getElementById('confirmDialBtn').addEventListener('click', () => {
+  const cb = dialOnConfirm;
+  const pickedYM = ymKey(tempYear, tempMonth);
+  closeDial();
+  if (typeof cb === 'function') {
+    cb(pickedYM);
+    return;
+  }
   state.currentYear = tempYear; state.currentMonth = tempMonth;
   recomputeAllDerivedLedgers();
   saveState();
   renderAll();
-  closeDial();
   showToast(`${tempYear}년 ${tempMonth}월 기준으로 변경되었습니다.`);
 });
 

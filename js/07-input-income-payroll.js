@@ -182,24 +182,37 @@ function renderIncRecentLogs() {
   const fMemoClr = document.getElementById('incFilterMemoClear');
   if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
 
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const prevYMObj = getPrevYM(state.currentYear, state.currentMonth, 1);
+  const prevYM = ymKey(prevYMObj.y, prevYMObj.m);
+
   const pickBtn = document.getElementById('incFilterDatePickBtn');
-  pickBtn.style.display = fDateMode === 'custom' ? '' : 'none';
+  if (pickBtn) pickBtn.style.display = fDateMode === 'custom' ? '' : 'none';
   if (fDateMode === 'custom') {
-    document.getElementById('incFilterDateText').textContent = incFilterCustomDate ? formatCompactDateDisplay(incFilterCustomDate) : '날짜 선택';
+    const dtTxt = document.getElementById('incFilterDateText');
+    if (dtTxt) dtTxt.textContent = incFilterCustomDate ? formatCompactDateDisplay(incFilterCustomDate) : '날짜 선택';
+  }
+  const moWrap = document.getElementById('incFilterMonthWrap');
+  if (moWrap) moWrap.style.display = fDateMode === 'custom_month' ? 'inline-flex' : 'none';
+  if (fDateMode === 'custom_month') {
+    if (!incFilterCustomMonth) incFilterCustomMonth = curYM;
+    const moTxt = document.getElementById('incFilterMonthText');
+    if (moTxt) moTxt.textContent = typeof formatYMDisplay === 'function' ? formatYMDisplay(incFilterCustomMonth) : incFilterCustomMonth;
   }
 
   const hasActiveFilter = fKind !== 'ALL' || fCat !== 'ALL' || fAcct !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   document.getElementById('incFilterResetBtn').style.display = hasActiveFilter ? '' : 'none';
 
-  const curYM = ymKey(state.currentYear, state.currentMonth);
   const curMonthEndIso = `${curYM}-31`;
+  const virtEndIso = (fDateMode === 'custom_month' && incFilterCustomMonth && `${incFilterCustomMonth}-31` > curMonthEndIso)
+    ? `${incFilterCustomMonth}-31`
+    : curMonthEndIso;
   const today = new Date();
   const sevenDaysAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
   const sevenIso = `${sevenDaysAgo.getFullYear()}-${pad2(sevenDaysAgo.getMonth() + 1)}-${pad2(sevenDaysAgo.getDate())}`;
 
   const cashList = (state.incomeTransactions || []).slice();
-  // Show virtual rental income entries up to the currently viewed month (so future 2028 months don't clutter)
-  const virtList = (state.virtualIncomeTransactions || []).filter(v => (v.date || '') <= curMonthEndIso);
+  const virtList = (state.virtualIncomeTransactions || []).filter(v => (v.date || '') <= virtEndIso);
 
   let list = [];
   if (fKind === 'cash') list = cashList;
@@ -209,6 +222,8 @@ function renderIncRecentLogs() {
   if (fCat !== 'ALL') list = list.filter(tx => tx.cat1 === fCat);
   if (fAcct !== 'ALL') list = list.filter(tx => `${tx.bank} · ${tx.account}` === fAcct);
   if (fDateMode === 'month') list = list.filter(tx => (tx.date || '').startsWith(curYM));
+  else if (fDateMode === 'prev_month') list = list.filter(tx => (tx.date || '').startsWith(prevYM));
+  else if (fDateMode === 'custom_month' && incFilterCustomMonth) list = list.filter(tx => (tx.date || '').startsWith(incFilterCustomMonth));
   else if (fDateMode === '7d') list = list.filter(tx => (tx.date || '') >= sevenIso);
   else if (fDateMode === 'custom' && incFilterCustomDate) list = list.filter(tx => tx.date === incFilterCustomDate);
   if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.propertyName, tx.cat1, tx.cat2, tx.bank, tx.account]));
@@ -357,21 +372,52 @@ document.getElementById('incTaxBtn').addEventListener('click', () => setIncTaxUI
 document.getElementById('incCancelEditBtn').addEventListener('click', resetIncEditMode);
 document.getElementById('incCancelEditTopBtn').addEventListener('click', resetIncEditMode);
 
-document.getElementById('incFilterKind').addEventListener('change', renderIncRecentLogs);
-document.getElementById('incFilterCat').addEventListener('change', renderIncRecentLogs);
-document.getElementById('incFilterAcct').addEventListener('change', renderIncRecentLogs);
+const rerenderIncFilter = () => { if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('inc'); renderIncRecentLogs(); };
+document.getElementById('incFilterKind').addEventListener('change', rerenderIncFilter);
+document.getElementById('incFilterCat').addEventListener('change', rerenderIncFilter);
+document.getElementById('incFilterAcct').addEventListener('change', rerenderIncFilter);
 document.getElementById('incFilterDateMode').addEventListener('change', e => {
+  if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('inc');
   if (e.target.value === 'custom' && !incFilterCustomDate) {
     incFilterCustomDate = getTodayISO();
     renderIncRecentLogs();
-    openFullDatePicker(incFilterCustomDate, iso => { incFilterCustomDate = iso; renderIncRecentLogs(); });
+    openFullDatePicker(incFilterCustomDate, iso => { incFilterCustomDate = iso; rerenderIncFilter(); });
+  } else if (e.target.value === 'custom_month') {
+    const needOpen = !incFilterCustomMonth;
+    if (!incFilterCustomMonth) incFilterCustomMonth = ymKey(state.currentYear, state.currentMonth);
+    renderIncRecentLogs();
+    if (needOpen && typeof openYearMonthPicker === 'function') {
+      openYearMonthPicker(incFilterCustomMonth, ym => { incFilterCustomMonth = ym; rerenderIncFilter(); });
+    }
   } else {
     renderIncRecentLogs();
   }
 });
 document.getElementById('incFilterDatePickBtn').addEventListener('click', () => {
-  openFullDatePicker(incFilterCustomDate || getTodayISO(), iso => { incFilterCustomDate = iso; renderIncRecentLogs(); });
+  openFullDatePicker(incFilterCustomDate || getTodayISO(), iso => { incFilterCustomDate = iso; rerenderIncFilter(); });
 });
+const incMoPickBtn = document.getElementById('incFilterMonthPickBtn');
+if (incMoPickBtn) {
+  incMoPickBtn.addEventListener('click', () => {
+    if (typeof openYearMonthPicker === 'function') {
+      openYearMonthPicker(incFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), ym => { incFilterCustomMonth = ym; rerenderIncFilter(); });
+    }
+  });
+}
+const incMoPrevBtn = document.getElementById('incFilterMonthPrev');
+if (incMoPrevBtn) {
+  incMoPrevBtn.addEventListener('click', () => {
+    incFilterCustomMonth = shiftYMString(incFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), -1);
+    rerenderIncFilter();
+  });
+}
+const incMoNextBtn = document.getElementById('incFilterMonthNext');
+if (incMoNextBtn) {
+  incMoNextBtn.addEventListener('click', () => {
+    incFilterCustomMonth = shiftYMString(incFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), 1);
+    rerenderIncFilter();
+  });
+}
 if (typeof bindRecentMemoSearchInput === 'function') {
   bindRecentMemoSearchInput('incFilterMemo', 'incFilterMemoClear', 'inc', renderIncRecentLogs);
 }
@@ -382,6 +428,7 @@ document.getElementById('incFilterResetBtn').addEventListener('click', () => {
   document.getElementById('incFilterDateMode').value = 'all';
   if (document.getElementById('incFilterMemo')) document.getElementById('incFilterMemo').value = '';
   incFilterCustomDate = '';
+  incFilterCustomMonth = '';
   if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('inc');
   renderIncRecentLogs();
 });

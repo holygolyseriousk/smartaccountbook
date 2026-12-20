@@ -59,6 +59,7 @@ let expIncludePerf = true;
 let expIncludeTax = true;
 let incIncludeTax = true;
 let incFilterCustomDate = '';
+let incFilterCustomMonth = '';
 
 const INCOME_CAT_TREE = {
   '근로소득': ['정기급여', '상여/성과급', '초과/수당', '기타근로'],
@@ -1014,7 +1015,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v36.88'
+        appVersion: 'v36.89'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=36.88" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.88" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=36.88" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.88" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.88" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.88" />
+  <link rel="stylesheet" href="css/01-base.css?v=36.89" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=36.89" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=36.89" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=36.89" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=36.89" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=36.89" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v36.88</span>
+      <span class="version-text">v36.89</span>
     </div>
   </header>
 
@@ -287,9 +287,18 @@
             <select id="expFilterDateMode" title="날짜별 필터">
               <option value="all">전체 날짜</option>
               <option value="month">당월</option>
+              <option value="prev_month">전월</option>
+              <option value="custom_month">월별 선택</option>
               <option value="7d">최근 7일</option>
               <option value="custom">특정 날짜 선택</option>
             </select>
+            <div id="expFilterMonthWrap" class="filter-ym-stepper" style="display:none;">
+              <button type="button" id="expFilterMonthPrev" class="filter-ym-step-btn" title="이전 달">◀</button>
+              <button type="button" id="expFilterMonthPickBtn" class="date-wheel-btn filter-date-btn filter-ym-pick-btn" title="클릭하여 연·월 휠 선택">
+                <span id="expFilterMonthText">월 선택</span>
+              </button>
+              <button type="button" id="expFilterMonthNext" class="filter-ym-step-btn" title="다음 달">▶</button>
+            </div>
             <button type="button" id="expFilterDatePickBtn" class="date-wheel-btn filter-date-btn" style="display:none;">
               <span id="expFilterDateText">날짜 선택</span>
             </button>
@@ -426,9 +435,18 @@
             <select id="incFilterDateMode" title="날짜별 필터">
               <option value="all">전체 날짜</option>
               <option value="month">당월</option>
+              <option value="prev_month">전월</option>
+              <option value="custom_month">월별 선택</option>
               <option value="7d">최근 7일</option>
               <option value="custom">특정 날짜 선택</option>
             </select>
+            <div id="incFilterMonthWrap" class="filter-ym-stepper" style="display:none;">
+              <button type="button" id="incFilterMonthPrev" class="filter-ym-step-btn" title="이전 달">◀</button>
+              <button type="button" id="incFilterMonthPickBtn" class="date-wheel-btn filter-date-btn filter-ym-pick-btn" title="클릭하여 연·월 휠 선택">
+                <span id="incFilterMonthText">월 선택</span>
+              </button>
+              <button type="button" id="incFilterMonthNext" class="filter-ym-step-btn" title="다음 달">▶</button>
+            </div>
             <button type="button" id="incFilterDatePickBtn" class="date-wheel-btn filter-date-btn" style="display:none;">
               <span id="incFilterDateText">날짜 선택</span>
             </button>
@@ -818,8 +836,17 @@
             <select id="secFilterDateMode" title="기간별 필터">
               <option value="all">전체 기간</option>
               <option value="month">당월</option>
+              <option value="prev_month">전월</option>
+              <option value="custom_month">월별 선택</option>
               <option value="year">올해</option>
             </select>
+            <div id="secFilterMonthWrap" class="filter-ym-stepper" style="display:none;">
+              <button type="button" id="secFilterMonthPrev" class="filter-ym-step-btn" title="이전 달">◀</button>
+              <button type="button" id="secFilterMonthPickBtn" class="date-wheel-btn filter-date-btn filter-ym-pick-btn" title="클릭하여 연·월 휠 선택">
+                <span id="secFilterMonthText">월 선택</span>
+              </button>
+              <button type="button" id="secFilterMonthNext" class="filter-ym-step-btn" title="다음 달">▶</button>
+            </div>
             <div class="filter-search-wrap">
               <input type="search" id="secFilterMemo" class="filter-search-input" placeholder="종목·메모 검색" autocomplete="off" />
               <button type="button" id="secFilterMemoClear" class="filter-search-clear" title="검색어 지우기" style="display:none;">&times;</button>
@@ -1071,6 +1098,20 @@
               <option value="principal">원금균등</option>
               <option value="credit_line">한도대출</option>
             </select>
+            <select id="debtFilterDateMode" title="기간별 필터">
+              <option value="all">전체 기간</option>
+              <option value="month">당월</option>
+              <option value="prev_month">전월</option>
+              <option value="custom_month">월별 선택</option>
+              <option value="year">올해</option>
+            </select>
+            <div id="debtFilterMonthWrap" class="filter-ym-stepper" style="display:none;">
+              <button type="button" id="debtFilterMonthPrev" class="filter-ym-step-btn" title="이전 달">◀</button>
+              <button type="button" id="debtFilterMonthPickBtn" class="date-wheel-btn filter-date-btn filter-ym-pick-btn" title="클릭하여 연·월 휠 선택">
+                <span id="debtFilterMonthText">월 선택</span>
+              </button>
+              <button type="button" id="debtFilterMonthNext" class="filter-ym-step-btn" title="다음 달">▶</button>
+            </div>
             <div class="filter-search-wrap">
               <input type="search" id="debtFilterMemo" class="filter-search-input" placeholder="물건·채권자·메모 검색" autocomplete="off" />
               <button type="button" id="debtFilterMemoClear" class="filter-search-clear" title="검색어 지우기" style="display:none;">&times;</button>
@@ -1287,6 +1328,20 @@
             </select>
             <select id="assetFilterCat" title="자산종류별 필터"></select>
             <select id="assetFilterBank" title="금융사별 필터"></select>
+            <select id="assetFilterDateMode" title="기간별 필터">
+              <option value="all">전체 기간</option>
+              <option value="month">당월</option>
+              <option value="prev_month">전월</option>
+              <option value="custom_month">월별 선택</option>
+              <option value="year">올해</option>
+            </select>
+            <div id="assetFilterMonthWrap" class="filter-ym-stepper" style="display:none;">
+              <button type="button" id="assetFilterMonthPrev" class="filter-ym-step-btn" title="이전 달">◀</button>
+              <button type="button" id="assetFilterMonthPickBtn" class="date-wheel-btn filter-date-btn filter-ym-pick-btn" title="클릭하여 연·월 휠 선택">
+                <span id="assetFilterMonthText">월 선택</span>
+              </button>
+              <button type="button" id="assetFilterMonthNext" class="filter-ym-step-btn" title="다음 달">▶</button>
+            </div>
             <div class="filter-search-wrap">
               <input type="search" id="assetFilterMemo" class="filter-search-input" placeholder="자산명·메모 검색" autocomplete="off" />
               <button type="button" id="assetFilterMemoClear" class="filter-search-clear" title="검색어 지우기" style="display:none;">&times;</button>
@@ -2283,17 +2338,17 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=36.88"></script>
-  <script src="js/02-ledger-utils.js?v=36.88"></script>
-  <script src="js/03-dashboard.js?v=36.88"></script>
-  <script src="js/04-analysis.js?v=36.88"></script>
-  <script src="js/05-invest.js?v=36.88"></script>
-  <script src="js/06-input-expense.js?v=36.88"></script>
-  <script src="js/07-input-income-payroll.js?v=36.88"></script>
-  <script src="js/08-input-asset-debt.js?v=36.88"></script>
-  <script src="js/09-input-securities.js?v=36.88"></script>
-  <script src="js/10-settings-cat-acct.js?v=36.88"></script>
-  <script src="js/11-settings-user-data.js?v=36.88"></script>
-  <script src="js/12-app-init.js?v=36.88"></script>
+  <script src="js/01-state.js?v=36.89"></script>
+  <script src="js/02-ledger-utils.js?v=36.89"></script>
+  <script src="js/03-dashboard.js?v=36.89"></script>
+  <script src="js/04-analysis.js?v=36.89"></script>
+  <script src="js/05-invest.js?v=36.89"></script>
+  <script src="js/06-input-expense.js?v=36.89"></script>
+  <script src="js/07-input-income-payroll.js?v=36.89"></script>
+  <script src="js/08-input-asset-debt.js?v=36.89"></script>
+  <script src="js/09-input-securities.js?v=36.89"></script>
+  <script src="js/10-settings-cat-acct.js?v=36.89"></script>
+  <script src="js/11-settings-user-data.js?v=36.89"></script>
+  <script src="js/12-app-init.js?v=36.89"></script>
 </body>
 </html>

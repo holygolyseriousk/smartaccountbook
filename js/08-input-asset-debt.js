@@ -1,3 +1,5 @@
+let debtFilterCustomMonth = '';
+let assetFilterCustomMonth = '';
 /* js/08-input-asset-debt.js — 부채 입력(시작/상환/임대보증금), 자산 입력(취득/매도) */
 
 /* ---- Dedicated Debt Input Logic (v19: 시작/상환 + No 카드할부 + 임대보증금 Property & 전월세전환율) ---- */
@@ -762,11 +764,25 @@ function renderDebtRecentLogs() {
   const fCat = document.getElementById('debtFilterCat').value || 'ALL';
   const fBank = document.getElementById('debtFilterBank').value || 'ALL';
   const fRepay = document.getElementById('debtFilterRepay').value || 'ALL';
+  const fDateMode = (document.getElementById('debtFilterDateMode') && document.getElementById('debtFilterDateMode').value) || 'all';
   const fMemoEl = document.getElementById('debtFilterMemo');
   const fMemo = (fMemoEl && fMemoEl.value || '').trim();
   const fMemoClr = document.getElementById('debtFilterMemoClear');
   if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
-  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || fRepay !== 'ALL' || Boolean(fMemo);
+
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const prevYMObj = getPrevYM(state.currentYear, state.currentMonth, 1);
+  const prevYM = ymKey(prevYMObj.y, prevYMObj.m);
+  const curYearPrefix = `${state.currentYear}-`;
+  const moWrap = document.getElementById('debtFilterMonthWrap');
+  if (moWrap) moWrap.style.display = fDateMode === 'custom_month' ? 'inline-flex' : 'none';
+  if (fDateMode === 'custom_month') {
+    if (!debtFilterCustomMonth) debtFilterCustomMonth = curYM;
+    const moTxt = document.getElementById('debtFilterMonthText');
+    if (moTxt) moTxt.textContent = typeof formatYMDisplay === 'function' ? formatYMDisplay(debtFilterCustomMonth) : debtFilterCustomMonth;
+  }
+
+  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || fRepay !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   document.getElementById('debtFilterResetBtn').style.display = hasFilter ? '' : 'none';
 
   let list = (state.debtTransactions || []).slice();
@@ -774,6 +790,10 @@ function renderDebtRecentLogs() {
   if (fCat !== 'ALL') list = list.filter(tx => tx.category === fCat);
   if (fBank !== 'ALL') list = list.filter(tx => tx.bank === fBank);
   if (fRepay !== 'ALL') list = list.filter(tx => tx.repayType === fRepay);
+  if (fDateMode === 'month') list = list.filter(tx => (tx.startDate || '').startsWith(curYM));
+  else if (fDateMode === 'prev_month') list = list.filter(tx => (tx.startDate || '').startsWith(prevYM));
+  else if (fDateMode === 'custom_month' && debtFilterCustomMonth) list = list.filter(tx => (tx.startDate || '').startsWith(debtFilterCustomMonth));
+  else if (fDateMode === 'year') list = list.filter(tx => (tx.startDate || '').startsWith(curYearPrefix));
   if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.propertyName, tx.creditor, tx.category, tx.bank, tx.account, tx.collateralAsset]));
 
   list.sort((a, b) => (a.startDate !== b.startDate ? (b.startDate || '').localeCompare(a.startDate || '') : (b.createdAt || 0) - (a.createdAt || 0)));
@@ -1009,10 +1029,49 @@ document.querySelectorAll('.debt-quick-btn').forEach(btn => {
 document.getElementById('debtCancelEditBtn').addEventListener('click', resetDebtEditMode);
 document.getElementById('debtCancelEditTopBtn').addEventListener('click', resetDebtEditMode);
 
-document.getElementById('debtFilterAction').addEventListener('change', renderDebtRecentLogs);
-document.getElementById('debtFilterCat').addEventListener('change', renderDebtRecentLogs);
-document.getElementById('debtFilterBank').addEventListener('change', renderDebtRecentLogs);
-document.getElementById('debtFilterRepay').addEventListener('change', renderDebtRecentLogs);
+const rerenderDebtFilter = () => { if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('debt'); renderDebtRecentLogs(); };
+document.getElementById('debtFilterAction').addEventListener('change', rerenderDebtFilter);
+document.getElementById('debtFilterCat').addEventListener('change', rerenderDebtFilter);
+document.getElementById('debtFilterBank').addEventListener('change', rerenderDebtFilter);
+document.getElementById('debtFilterRepay').addEventListener('change', rerenderDebtFilter);
+const debtDateModeEl = document.getElementById('debtFilterDateMode');
+if (debtDateModeEl) {
+  debtDateModeEl.addEventListener('change', e => {
+    if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('debt');
+    if (e.target.value === 'custom_month') {
+      const needOpen = !debtFilterCustomMonth;
+      if (!debtFilterCustomMonth) debtFilterCustomMonth = ymKey(state.currentYear, state.currentMonth);
+      renderDebtRecentLogs();
+      if (needOpen && typeof openYearMonthPicker === 'function') {
+        openYearMonthPicker(debtFilterCustomMonth, ym => { debtFilterCustomMonth = ym; rerenderDebtFilter(); });
+      }
+    } else {
+      renderDebtRecentLogs();
+    }
+  });
+}
+const debtMoPickBtn = document.getElementById('debtFilterMonthPickBtn');
+if (debtMoPickBtn) {
+  debtMoPickBtn.addEventListener('click', () => {
+    if (typeof openYearMonthPicker === 'function') {
+      openYearMonthPicker(debtFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), ym => { debtFilterCustomMonth = ym; rerenderDebtFilter(); });
+    }
+  });
+}
+const debtMoPrevBtn = document.getElementById('debtFilterMonthPrev');
+if (debtMoPrevBtn) {
+  debtMoPrevBtn.addEventListener('click', () => {
+    debtFilterCustomMonth = shiftYMString(debtFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), -1);
+    rerenderDebtFilter();
+  });
+}
+const debtMoNextBtn = document.getElementById('debtFilterMonthNext');
+if (debtMoNextBtn) {
+  debtMoNextBtn.addEventListener('click', () => {
+    debtFilterCustomMonth = shiftYMString(debtFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), 1);
+    rerenderDebtFilter();
+  });
+}
 if (typeof bindRecentMemoSearchInput === 'function') {
   bindRecentMemoSearchInput('debtFilterMemo', 'debtFilterMemoClear', 'debt', renderDebtRecentLogs);
 }
@@ -1021,6 +1080,8 @@ document.getElementById('debtFilterResetBtn').addEventListener('click', () => {
   document.getElementById('debtFilterCat').value = 'ALL';
   document.getElementById('debtFilterBank').value = 'ALL';
   document.getElementById('debtFilterRepay').value = 'ALL';
+  if (document.getElementById('debtFilterDateMode')) document.getElementById('debtFilterDateMode').value = 'all';
+  debtFilterCustomMonth = '';
   if (document.getElementById('debtFilterMemo')) document.getElementById('debtFilterMemo').value = '';
   if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('debt');
   renderDebtRecentLogs();
@@ -1720,17 +1781,35 @@ function renderAssetRecentLogs() {
   const fAction = (document.getElementById('assetFilterAction') && document.getElementById('assetFilterAction').value) || 'ALL';
   const fCat = document.getElementById('assetFilterCat').value || 'ALL';
   const fBank = document.getElementById('assetFilterBank').value || 'ALL';
+  const fDateMode = (document.getElementById('assetFilterDateMode') && document.getElementById('assetFilterDateMode').value) || 'all';
   const fMemoEl = document.getElementById('assetFilterMemo');
   const fMemo = (fMemoEl && fMemoEl.value || '').trim();
   const fMemoClr = document.getElementById('assetFilterMemoClear');
   if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
-  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || Boolean(fMemo);
+
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const prevYMObj = getPrevYM(state.currentYear, state.currentMonth, 1);
+  const prevYM = ymKey(prevYMObj.y, prevYMObj.m);
+  const curYearPrefix = `${state.currentYear}-`;
+  const moWrap = document.getElementById('assetFilterMonthWrap');
+  if (moWrap) moWrap.style.display = fDateMode === 'custom_month' ? 'inline-flex' : 'none';
+  if (fDateMode === 'custom_month') {
+    if (!assetFilterCustomMonth) assetFilterCustomMonth = curYM;
+    const moTxt = document.getElementById('assetFilterMonthText');
+    if (moTxt) moTxt.textContent = typeof formatYMDisplay === 'function' ? formatYMDisplay(assetFilterCustomMonth) : assetFilterCustomMonth;
+  }
+
+  const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   document.getElementById('assetFilterResetBtn').style.display = hasFilter ? '' : 'none';
 
   let list = (state.assetTransactions || []).slice();
   if (fAction !== 'ALL') list = list.filter(tx => (tx.action || 'acquire') === fAction);
   if (fCat !== 'ALL') list = list.filter(tx => tx.category === fCat);
   if (fBank !== 'ALL') list = list.filter(tx => tx.bank === fBank);
+  if (fDateMode === 'month') list = list.filter(tx => (tx.date || '').startsWith(curYM));
+  else if (fDateMode === 'prev_month') list = list.filter(tx => (tx.date || '').startsWith(prevYM));
+  else if (fDateMode === 'custom_month' && assetFilterCustomMonth) list = list.filter(tx => (tx.date || '').startsWith(assetFilterCustomMonth));
+  else if (fDateMode === 'year') list = list.filter(tx => (tx.date || '').startsWith(curYearPrefix));
   if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.itemName, tx.category, tx.bank, tx.account]));
 
   list.sort((a, b) => (a.date !== b.date ? (b.date || '').localeCompare(a.date || '') : (b.createdAt || 0) - (a.createdAt || 0)));
@@ -2012,9 +2091,48 @@ document.querySelectorAll('.asset-quick-btn').forEach(btn => {
 document.getElementById('assetCancelEditBtn').addEventListener('click', resetAssetEditMode);
 document.getElementById('assetCancelEditTopBtn').addEventListener('click', resetAssetEditMode);
 
-document.getElementById('assetFilterAction').addEventListener('change', renderAssetRecentLogs);
-document.getElementById('assetFilterCat').addEventListener('change', renderAssetRecentLogs);
-document.getElementById('assetFilterBank').addEventListener('change', renderAssetRecentLogs);
+const rerenderAssetFilter = () => { if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('asset'); renderAssetRecentLogs(); };
+document.getElementById('assetFilterAction').addEventListener('change', rerenderAssetFilter);
+document.getElementById('assetFilterCat').addEventListener('change', rerenderAssetFilter);
+document.getElementById('assetFilterBank').addEventListener('change', rerenderAssetFilter);
+const assetDateModeEl = document.getElementById('assetFilterDateMode');
+if (assetDateModeEl) {
+  assetDateModeEl.addEventListener('change', e => {
+    if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('asset');
+    if (e.target.value === 'custom_month') {
+      const needOpen = !assetFilterCustomMonth;
+      if (!assetFilterCustomMonth) assetFilterCustomMonth = ymKey(state.currentYear, state.currentMonth);
+      renderAssetRecentLogs();
+      if (needOpen && typeof openYearMonthPicker === 'function') {
+        openYearMonthPicker(assetFilterCustomMonth, ym => { assetFilterCustomMonth = ym; rerenderAssetFilter(); });
+      }
+    } else {
+      renderAssetRecentLogs();
+    }
+  });
+}
+const assetMoPickBtn = document.getElementById('assetFilterMonthPickBtn');
+if (assetMoPickBtn) {
+  assetMoPickBtn.addEventListener('click', () => {
+    if (typeof openYearMonthPicker === 'function') {
+      openYearMonthPicker(assetFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), ym => { assetFilterCustomMonth = ym; rerenderAssetFilter(); });
+    }
+  });
+}
+const assetMoPrevBtn = document.getElementById('assetFilterMonthPrev');
+if (assetMoPrevBtn) {
+  assetMoPrevBtn.addEventListener('click', () => {
+    assetFilterCustomMonth = shiftYMString(assetFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), -1);
+    rerenderAssetFilter();
+  });
+}
+const assetMoNextBtn = document.getElementById('assetFilterMonthNext');
+if (assetMoNextBtn) {
+  assetMoNextBtn.addEventListener('click', () => {
+    assetFilterCustomMonth = shiftYMString(assetFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), 1);
+    rerenderAssetFilter();
+  });
+}
 if (typeof bindRecentMemoSearchInput === 'function') {
   bindRecentMemoSearchInput('assetFilterMemo', 'assetFilterMemoClear', 'asset', renderAssetRecentLogs);
 }
@@ -2022,6 +2140,8 @@ document.getElementById('assetFilterResetBtn').addEventListener('click', () => {
   document.getElementById('assetFilterAction').value = 'ALL';
   document.getElementById('assetFilterCat').value = 'ALL';
   document.getElementById('assetFilterBank').value = 'ALL';
+  if (document.getElementById('assetFilterDateMode')) document.getElementById('assetFilterDateMode').value = 'all';
+  assetFilterCustomMonth = '';
   if (document.getElementById('assetFilterMemo')) document.getElementById('assetFilterMemo').value = '';
   if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('asset');
   renderAssetRecentLogs();

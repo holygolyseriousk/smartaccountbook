@@ -3634,3 +3634,38 @@
 .cma-sync-trigger {
   margin-left: 4px;
 }
+
+/* ================= v36.89: 최근 목록 월별 필터 ◀ YYYY.MM ▶ 스테퍼 ================= */
+.filter-ym-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.filter-ym-step-btn {
+  width: 26px;
+  height: 29px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-sub);
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.filter-ym-step-btn:hover {
+  border-color: var(--col-asset);
+  color: var(--col-asset);
+  background: var(--surface-2);
+}
+.filter-ym-pick-btn {
+  min-width: 74px;
+  height: 29px;
+  padding: 0 9px !important;
+  font-variant-numeric: tabular-nums;
+}

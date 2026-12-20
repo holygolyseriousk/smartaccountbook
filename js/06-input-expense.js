@@ -443,6 +443,7 @@ function syncExpPayProd(preserveProd = null) {
 let expInterestFree = false;
 let expDiscountActive = false;
 let expFilterCustomDate = '';
+let expFilterCustomMonth = '';
 
 /* ---- Installment Wheel Picker (One UI style) ---- */
 const INST_MONTHS = Array.from({ length: 24 }, (_, i) => i + 1);
@@ -1855,16 +1856,27 @@ function renderExpRecentLogs() {
   const fMemoClr = document.getElementById('expFilterMemoClear');
   if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
 
+  const curYM = ymKey(state.currentYear, state.currentMonth);
+  const prevYMObj = getPrevYM(state.currentYear, state.currentMonth, 1);
+  const prevYM = ymKey(prevYMObj.y, prevYMObj.m);
+
   const pickBtn = document.getElementById('expFilterDatePickBtn');
-  pickBtn.style.display = fDateMode === 'custom' ? '' : 'none';
+  if (pickBtn) pickBtn.style.display = fDateMode === 'custom' ? '' : 'none';
   if (fDateMode === 'custom') {
-    document.getElementById('expFilterDateText').textContent = expFilterCustomDate ? formatCompactDateDisplay(expFilterCustomDate) : '날짜 선택';
+    const dtTxt = document.getElementById('expFilterDateText');
+    if (dtTxt) dtTxt.textContent = expFilterCustomDate ? formatCompactDateDisplay(expFilterCustomDate) : '날짜 선택';
+  }
+  const moWrap = document.getElementById('expFilterMonthWrap');
+  if (moWrap) moWrap.style.display = fDateMode === 'custom_month' ? 'inline-flex' : 'none';
+  if (fDateMode === 'custom_month') {
+    if (!expFilterCustomMonth) expFilterCustomMonth = curYM;
+    const moTxt = document.getElementById('expFilterMonthText');
+    if (moTxt) moTxt.textContent = typeof formatYMDisplay === 'function' ? formatYMDisplay(expFilterCustomMonth) : expFilterCustomMonth;
   }
 
   const hasActiveFilter = fCat !== 'ALL' || fPayType !== 'ALL' || fPayInst !== 'ALL' || fPay !== 'ALL' || fUser !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   document.getElementById('expFilterResetBtn').style.display = hasActiveFilter ? '' : 'none';
 
-  const curYM = ymKey(state.currentYear, state.currentMonth);
   const today = new Date();
   const sevenDaysAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
   const sevenIso = `${sevenDaysAgo.getFullYear()}-${pad2(sevenDaysAgo.getMonth() + 1)}-${pad2(sevenDaysAgo.getDate())}`;
@@ -1876,6 +1888,8 @@ function renderExpRecentLogs() {
   if (fPay !== 'ALL') list = list.filter(tx => `${tx.payInst} · ${tx.payProd}` === fPay);
   if (fUser !== 'ALL') list = list.filter(tx => (tx.user || '본인') === fUser);
   if (fDateMode === 'month') list = list.filter(tx => (tx.date || '').startsWith(curYM));
+  else if (fDateMode === 'prev_month') list = list.filter(tx => (tx.date || '').startsWith(prevYM));
+  else if (fDateMode === 'custom_month' && expFilterCustomMonth) list = list.filter(tx => (tx.date || '').startsWith(expFilterCustomMonth));
   else if (fDateMode === '7d') list = list.filter(tx => (tx.date || '') >= sevenIso);
   else if (fDateMode === 'custom' && expFilterCustomDate) list = list.filter(tx => tx.date === expFilterCustomDate);
   if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.cat1, tx.cat2, tx.cat3, tx.payInst, tx.payProd]));
@@ -2132,17 +2146,47 @@ document.getElementById('expFilterPay').addEventListener('change', rerenderExpFi
 const expFilterUserEl = document.getElementById('expFilterUser');
 if (expFilterUserEl) expFilterUserEl.addEventListener('change', rerenderExpFilter);
 document.getElementById('expFilterDateMode').addEventListener('change', e => {
+  if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('exp');
   if (e.target.value === 'custom' && !expFilterCustomDate) {
     expFilterCustomDate = getTodayISO();
     renderExpRecentLogs();
-    openFullDatePicker(expFilterCustomDate, iso => { expFilterCustomDate = iso; renderExpRecentLogs(); });
+    openFullDatePicker(expFilterCustomDate, iso => { expFilterCustomDate = iso; rerenderExpFilter(); });
+  } else if (e.target.value === 'custom_month') {
+    const needOpen = !expFilterCustomMonth;
+    if (!expFilterCustomMonth) expFilterCustomMonth = ymKey(state.currentYear, state.currentMonth);
+    renderExpRecentLogs();
+    if (needOpen && typeof openYearMonthPicker === 'function') {
+      openYearMonthPicker(expFilterCustomMonth, ym => { expFilterCustomMonth = ym; rerenderExpFilter(); });
+    }
   } else {
     renderExpRecentLogs();
   }
 });
 document.getElementById('expFilterDatePickBtn').addEventListener('click', () => {
-  openFullDatePicker(expFilterCustomDate || getTodayISO(), iso => { expFilterCustomDate = iso; renderExpRecentLogs(); });
+  openFullDatePicker(expFilterCustomDate || getTodayISO(), iso => { expFilterCustomDate = iso; rerenderExpFilter(); });
 });
+const expMoPickBtn = document.getElementById('expFilterMonthPickBtn');
+if (expMoPickBtn) {
+  expMoPickBtn.addEventListener('click', () => {
+    if (typeof openYearMonthPicker === 'function') {
+      openYearMonthPicker(expFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), ym => { expFilterCustomMonth = ym; rerenderExpFilter(); });
+    }
+  });
+}
+const expMoPrevBtn = document.getElementById('expFilterMonthPrev');
+if (expMoPrevBtn) {
+  expMoPrevBtn.addEventListener('click', () => {
+    expFilterCustomMonth = shiftYMString(expFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), -1);
+    rerenderExpFilter();
+  });
+}
+const expMoNextBtn = document.getElementById('expFilterMonthNext');
+if (expMoNextBtn) {
+  expMoNextBtn.addEventListener('click', () => {
+    expFilterCustomMonth = shiftYMString(expFilterCustomMonth || ymKey(state.currentYear, state.currentMonth), 1);
+    rerenderExpFilter();
+  });
+}
 if (typeof bindRecentMemoSearchInput === 'function') {
   bindRecentMemoSearchInput('expFilterMemo', 'expFilterMemoClear', 'exp', renderExpRecentLogs);
 }
@@ -2155,6 +2199,7 @@ document.getElementById('expFilterResetBtn').addEventListener('click', () => {
   document.getElementById('expFilterDateMode').value = 'all';
   if (document.getElementById('expFilterMemo')) document.getElementById('expFilterMemo').value = '';
   expFilterCustomDate = '';
+  expFilterCustomMonth = '';
   if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('exp');
   renderExpRecentLogs();
 });
