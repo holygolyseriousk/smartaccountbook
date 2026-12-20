@@ -1,0 +1,958 @@
+/* js/13-cashflow.js — 수지분석 › 현금흐름 (월간 일별 달력 · CMA/마통 워터폴 · 13~14일 카드대금 경고 · 키워드 반복 레이어) (v36.91) */
+
+let cfLayerState = {
+  confirmed: true,
+  recurring: true,
+  incomeProj: true,
+  actualSpend: true
+};
+let cfRulesDrawerOpen = false;
+let cfSelectedDateIso = '';
+let cfSelectedFocusSec = 'all'; // 'all' | 'income' | 'proj_income' | 'expense' | 'proj_expense' | 'spend'
+
+function ensureCashflowState(st) {
+  if (!st) return;
+  if (!Array.isArray(st.cashflowRules)) st.cashflowRules = [];
+  if (!st.cashflowSkips || typeof st.cashflowSkips !== 'object') st.cashflowSkips = {};
+  if (!st.cashflowConfig || typeof st.cashflowConfig !== 'object') st.cashflowConfig = { cmaAccountKey: '', creditLineId: '' };
+}
+
+function cfEsc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function cfFmtShort(n) {
+  const v = Math.round(Number(n) || 0);
+  const abs = Math.abs(v);
+  const sgn = v < 0 ? '-' : '';
+  if (abs >= 100000000) return `${sgn}${(abs / 100000000).toFixed(1)}억`;
+  if (abs >= 10000) {
+    const man = abs / 10000;
+    return `${sgn}${man >= 100 ? Math.round(man).toLocaleString('ko-KR') : Number(man.toFixed(1)).toLocaleString('ko-KR')}만`;
+  }
+  return `${sgn}${abs.toLocaleString('ko-KR')}`;
+}
+
+/* ---- CMA & 한도대출(마통) 기준 풀 탐지 ---- */
+function getCashflowBasePool(asOfIso) {
+  ensureCashflowState(state);
+  const cutoff = asOfIso || (typeof getTodayISO === 'function' ? getTodayISO() : '2026-12-20');
+  const cmaAccounts = [];
+
+  // 1) Securities CMA cash from assetDetails (ast_sec)
+  (state.assetDetails || []).forEach(grp => {
+    if (grp.catId !== 'ast_sec' && grp.type !== 'securities') return;
+    const meta = grp.accountMeta || {};
+    Object.entries(meta).forEach(([k, m]) => {
+      if (/CMA/i.test(k)) {
+        const [inst, acct] = k.split('|');
+        cmaAccounts.push({
+          key: k,
+          label: `${inst || ''} ${acct || ''}`.trim(),
+          balance: Math.round(Number(m && m.cash) || 0),
+          source: 'sec_cma'
+        });
+      }
+    });
+  });
+
+  // 2) Linked liquid accounts (입출금/CMA)
+  if (typeof computeLinkedCashAccountsAsOf === 'function') {
+    const res = computeLinkedCashAccountsAsOf(cutoff, null);
+    if (res && res.rowsMap) {
+      res.rowsMap.forEach((row, k) => {
+        if (/CMA/i.test(k) && !cmaAccounts.some(a => a.key === k)) {
+          cmaAccounts.push({
+            key: k,
+            label: `${row.bank} ${row.account}`.trim(),
+            balance: Math.round(Number(row.balance) || 0),
+            source: 'cash_cma'
+          });
+        }
+      });
+      // Fallback: if no CMA exists, include all liquid cash accounts
+      if (!cmaAccounts.length) {
+        res.rowsMap.forEach((row, k) => {
+          if (Math.round(Number(row.balance) || 0) !== 0 || row.hasSnapshot) {
+            cmaAccounts.push({
+              key: k,
+              label: `${row.bank} ${row.account}`.trim(),
+              balance: Math.round(Number(row.balance) || 0),
+              source: 'cash_all'
+            });
+          }
+        });
+      }
+    }
+  }
+
+  const cmaTotal = cmaAccounts.reduce((s, a) => s + a.balance, 0);
+
+  // 3) Active credit_line (한도대출 / 마이너스통장)
+  const clLoans = (state.debtTransactions || []).filter(tx =>
+    tx && (tx.action || 'start') === 'start' && tx.repayType === 'credit_line'
+  );
+  let clInfo = null;
+  clLoans.forEach(loan => {
+    const sim = typeof simulateCreditLine === 'function'
+      ? simulateCreditLine(loan, state.debtTransactions || [], cutoff)
+      : { balance: Number(loan.amount) || 0, rate: Number(loan.rate) || 0, creditLimit: Number(loan.creditLimit) || 0, isClosed: false };
+    if (sim.isClosed) return;
+    const rem = Math.max(0, (Number(sim.creditLimit) || 0) - (Number(sim.balance) || 0));
+    if (!clInfo || rem > clInfo.remainingLimit) {
+      clInfo = {
+        id: loan.id,
+        label: `${loan.bank || ''} ${loan.account || '한도대출'}`.trim(),
+        used: Math.round(Number(sim.balance) || 0),
+        limit: Math.round(Number(sim.creditLimit) || 0),
+        remainingLimit: Math.round(rem),
+        rate: Number(sim.rate) || 0
+      };
+    }
+  });
+
+  return { cmaAccounts, cmaTotal, clInfo };
+}
+
+/* ---- 카드사별 결제일 조회 ---- */
+function getCardIssuerBillDay(cardInst) {
+  const instObj = (state.paymentHierarchy || []).find(i => i && i.name === cardInst);
+  if (instObj) {
+    if (Number(instObj.billDay) >= 1 && Number(instObj.billDay) <= 31) return Number(instObj.billDay);
+    for (const m of (instObj.methods || [])) {
+      if (m.name !== '신용카드') continue;
+      for (const p of (m.products || [])) {
+        if (Number(p.billDay) >= 1 && Number(p.billDay) <= 31) return Number(p.billDay);
+      }
+    }
+  }
+  // Default: 14일 (or 13일 for 신한/국민 if preferred, default 14일)
+  return 14;
+}
+
+/* ---- 월별 카드사 청구예정액 집계 ---- */
+function computeMonthlyCardBillsForCashflow(y, m) {
+  const curYM = ymKey(y, m);
+  const byInst = new Map();
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || tx.payType !== '신용카드' || !tx.payInst) return;
+    const eff = typeof getExpenseMonthlyEffects === 'function'
+      ? getExpenseMonthlyEffects(tx)
+      : { billByYM: { [(tx.date || '').slice(0, 7)]: Number(tx.netAmount) || 0 } };
+    const amt = Math.round(Number((eff.billByYM || {})[curYM]) || 0);
+    if (!amt) return;
+    byInst.set(tx.payInst, (byInst.get(tx.payInst) || 0) + amt);
+  });
+
+  // Check already-paid card bills for this month (assetTransactions isCardBillPayment)
+  const paidInsts = new Map();
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || !tx.isCardBillPayment || tx.billYM !== curYM || !tx.cardInst) return;
+    paidInsts.set(tx.cardInst, {
+      date: tx.date || '',
+      amount: Math.round(Number(tx.amount) || 0),
+      bank: tx.bank || '',
+      account: tx.account || ''
+    });
+  });
+
+  const bills = [];
+  const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+  byInst.forEach((amt, inst) => {
+    if (amt <= 0) return;
+    const paid = paidInsts.get(inst) || null;
+    const day = paid && paid.date && paid.date.startsWith(curYM)
+      ? Number(paid.date.slice(8, 10))
+      : Math.min(maxD, getCardIssuerBillDay(inst));
+    bills.push({
+      inst,
+      day,
+      date: `${curYM}-${pad2(day)}`,
+      amount: amt,
+      isPaid: !!paid,
+      paidInfo: paid
+    });
+  });
+  return bills.sort((a, b) => a.day - b.day || b.amount - a.amount);
+}
+
+/* ---- 최근 3개월 비고(메모) 키워드 반복 후보 자동 감지 ---- */
+function detectRecurringKeywordCandidates() {
+  ensureCashflowState(state);
+  const curY = Number(state.currentYear) || new Date().getFullYear();
+  const curM = Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const targetYMs = new Set();
+  for (let i = 0; i < 4; i++) {
+    const p = getPrevYM(curY, curM, i);
+    targetYMs.add(ymKey(p.y, p.m));
+  }
+
+  const existingKws = new Set((state.cashflowRules || []).map(r => `${r.type}|${String(r.keyword || '').trim().toLowerCase()}`));
+  const groups = new Map();
+
+  const scan = (type, list, getAmt, getMemo, getDate, getUser) => {
+    (list || []).forEach(tx => {
+      if (!tx || tx.isVoucherCharge) return;
+      const dt = getDate(tx) || '';
+      const ym = dt.slice(0, 7);
+      if (!targetYMs.has(ym)) return;
+      const rawMemo = String(getMemo(tx) || '').trim();
+      if (!rawMemo || rawMemo.length < 2) return;
+      const kw = rawMemo.replace(/\s*\(\d+분할\)\s*$/g, '').trim();
+      if (!kw || kw.length < 2) return;
+      const key = `${type}|${kw.toLowerCase()}`;
+      if (existingKws.has(key)) return;
+      if (!groups.has(key)) {
+        groups.set(key, { type, keyword: kw, months: new Set(), days: [], amounts: [], user: getUser(tx) || '본인' });
+      }
+      const g = groups.get(key);
+      g.months.add(ym);
+      const dNum = Number(dt.slice(8, 10)) || 1;
+      g.days.push(dNum);
+      const a = Math.round(Number(getAmt(tx)) || 0);
+      if (a > 0) g.amounts.push(a);
+    });
+  };
+
+  scan('expense', state.expenseTransactions, t => t.netAmount, t => t.memo, t => t.date, t => t.user);
+  scan('income', state.incomeTransactions, t => t.amount, t => t.memo || t.cat2, t => t.date, t => t.user);
+
+  const cands = [];
+  groups.forEach(g => {
+    if (g.months.size < 2 || !g.amounts.length) return;
+    const avgAmt = Math.round(g.amounts.reduce((s, v) => s + v, 0) / g.amounts.length);
+    const sortedDays = g.days.slice().sort((a, b) => a - b);
+    const medDay = sortedDays[Math.floor(sortedDays.length / 2)] || 1;
+    cands.push({
+      type: g.type,
+      keyword: g.keyword,
+      label: g.keyword,
+      dayOfMonth: medDay,
+      amount: avgAmt,
+      monthCount: g.months.size,
+      user: g.user
+    });
+  });
+
+  return cands.sort((a, b) => b.monthCount - a.monthCount || b.amount - a.amount).slice(0, 12);
+}
+
+/* ---- 월간 데일리 현금흐름 데이터 모델 생성 ---- */
+function buildMonthlyCashflowModel(y, m) {
+  ensureCashflowState(state);
+  const curYM = ymKey(y, m);
+  const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+  const todayIso = typeof getTodayISO === 'function' ? getTodayISO() : '2026-12-20';
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof isUserSelected === 'function' ? isUserSelected(u || primaryUser) : true;
+
+  const days = [];
+  for (let d = 1; d <= maxD; d++) {
+    const iso = `${curYM}-${pad2(d)}`;
+    days.push({
+      day: d,
+      iso,
+      isToday: iso === todayIso,
+      isFuture: iso > todayIso,
+      isPast: iso < todayIso,
+      incomes: [],         // 실제 입금 (현금흐름 +)
+      projIncomes: [],     // (예) 예상 수입 (+)
+      expenses: [],        // 실제 출금 (통장/카드대금/현금 현금흐름 -)
+      projExpenses: [],    // (예) 예상 지출 (카드결제예정 + 키워드 반복 -)
+      actualSpends: [],    // 실사용액 (카드값 제외, 거래일 기준, 사용자 필터 연동)
+      incomeSum: 0,
+      projIncomeSum: 0,
+      expenseSum: 0,
+      projExpenseSum: 0,
+      actualSpendSum: 0,
+      endBalance: 0,
+      clDrawNeeded: 0,
+      dailyInterestEst: 0
+    });
+  }
+  const byDay = (d) => days[Math.max(0, Math.min(maxD - 1, d - 1))];
+
+  // 1) Actual incomes (incomeTransactions + dividends/interest)
+  (state.incomeTransactions || []).forEach(tx => {
+    if (!tx || !(tx.date || '').startsWith(curYM)) return;
+    const d = Number(tx.date.slice(8, 10));
+    const amt = Math.round(Number(tx.amount) || 0);
+    if (!(amt > 0) || d < 1 || d > maxD) return;
+    const item = {
+      id: tx.id,
+      date: tx.date,
+      title: (tx.memo || '').trim() || tx.cat2 || tx.cat1 || '수입',
+      sub: `${tx.cat1 || '수입'}${tx.bank ? ` · ${tx.bank}` : ''}`,
+      amount: amt,
+      user: tx.user || primaryUser,
+      isProjected: tx.date > todayIso
+    };
+    const slot = byDay(d);
+    if (tx.date > todayIso) {
+      if (cfLayerState.incomeProj) { slot.projIncomes.push(item); slot.projIncomeSum += amt; }
+    } else {
+      slot.incomes.push(item);
+      slot.incomeSum += amt;
+    }
+  });
+
+  // Dividends / RP / CMA interest from secTransactions
+  (state.secTransactions || []).forEach(tx => {
+    if (!tx || !(tx.date || '').startsWith(curYM)) return;
+    if (tx.txType !== 'dividend' && !(typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx))) return;
+    const d = Number(tx.date.slice(8, 10));
+    const amt = Math.round(Number(tx.amount) || 0);
+    if (!(amt > 0) || d < 1 || d > maxD) return;
+    const slot = byDay(d);
+    const item = {
+      id: tx.id,
+      date: tx.date,
+      title: `${tx.itemName || tx.account || '증권'} ${tx.txType === 'dividend' ? '배당/이자' : '연금수령'}`,
+      sub: `${tx.institution || ''} ${tx.account || ''}`.trim(),
+      amount: amt,
+      user: tx.user || primaryUser,
+      isProjected: tx.date > todayIso
+    };
+    if (tx.date > todayIso) {
+      if (cfLayerState.incomeProj) { slot.projIncomes.push(item); slot.projIncomeSum += amt; }
+    } else {
+      slot.incomes.push(item);
+      slot.incomeSum += amt;
+    }
+  });
+
+  // 2) Card bill payments (13~14일 등 카드 결제일 기준 현금흐름)
+  const cardBills = computeMonthlyCardBillsForCashflow(y, m);
+  let bill1314Total = 0;
+  let bill1314Unpaid = 0;
+  cardBills.forEach(b => {
+    const slot = byDay(b.day);
+    if (b.day >= 10 && b.day <= 16) {
+      bill1314Total += b.amount;
+      if (!b.isPaid) bill1314Unpaid += b.amount;
+    }
+    const item = {
+      id: `cbill_${curYM}_${b.inst}`,
+      date: b.date,
+      title: `${b.inst} 카드대금${b.isPaid ? ' (납부완료)' : ' (결제예정)'}`,
+      sub: b.isPaid && b.paidInfo ? `${b.paidInfo.bank} ${b.paidInfo.account}`.trim() : `매월 ${b.day}일 결제일`,
+      amount: b.amount,
+      kind: 'card_bill',
+      isPaid: b.isPaid,
+      isProjected: !b.isPaid
+    };
+    if (b.isPaid) {
+      slot.expenses.push(item);
+      slot.expenseSum += b.amount;
+    } else if (cfLayerState.confirmed) {
+      slot.projExpenses.push(item);
+      slot.projExpenseSum += b.amount;
+    }
+  });
+
+  // 3) Expense transactions:
+  //    - Cashflow layer: non-credit-card cash outflows (계좌이체, 체크카드, 현금)
+  //    - Actual spend layer (실사용액): ALL real consumption (excluding isVoucherCharge), filtered by user!
+  const matchedExpMemos = [];
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || tx.isVoucherCharge || !(tx.date || '').startsWith(curYM)) return;
+    const d = Number(tx.date.slice(8, 10));
+    const amt = Math.round(Number(tx.netAmount) || 0);
+    if (!(amt > 0) || d < 1 || d > maxD) return;
+    const slot = byDay(d);
+    const memoStr = String(tx.memo || '').trim();
+    if (memoStr) matchedExpMemos.push(memoStr.toLowerCase());
+
+    // Actual spend (실사용액 — 사용자 필터 연동)
+    if (cfLayerState.actualSpend && passUser(tx.user)) {
+      slot.actualSpends.push({
+        id: tx.id,
+        date: tx.date,
+        title: memoStr || tx.cat3 || tx.cat2 || tx.cat1 || '지출',
+        sub: `${tx.cat1 || ''} · ${tx.payInst || ''} ${tx.payProd || ''} (${tx.user || primaryUser})`.trim(),
+        amount: amt,
+        user: tx.user || primaryUser
+      });
+      slot.actualSpendSum += amt;
+    }
+
+    // Direct cash outflow (신용카드·상품권·포인트·외화계좌는 통장/CMA 직접출금 아님)
+    const isDirectCash = tx.payType === '체크카드' || tx.payType === '계좌이체' || tx.payType === '현금';
+    if (isDirectCash) {
+      const cfItem = {
+        id: tx.id,
+        date: tx.date,
+        title: memoStr || tx.cat3 || tx.cat2 || tx.cat1 || '지출',
+        sub: `${tx.payType} · ${tx.payInst || ''} ${tx.payProd || ''}`.trim(),
+        amount: amt,
+        kind: 'direct_exp',
+        isProjected: tx.date > todayIso
+      };
+      if (tx.date > todayIso) {
+        if (cfLayerState.confirmed) { slot.projExpenses.push(cfItem); slot.projExpenseSum += amt; }
+      } else {
+        slot.expenses.push(cfItem);
+        slot.expenseSum += amt;
+      }
+    }
+  });
+
+  const matchedIncMemos = (state.incomeTransactions || [])
+    .filter(tx => tx && (tx.date || '').startsWith(curYM))
+    .map(tx => String(tx.memo || tx.cat2 || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  // 4) Keyword recurring rules layer (비고 키워드 반복 규칙 — 중복 자동 방지)
+  if (cfLayerState.recurring) {
+    (state.cashflowRules || []).forEach(rule => {
+      if (!rule || rule.active === false) return;
+      const skipKey = `${curYM}|${rule.id}`;
+      const isSkipped = !!state.cashflowSkips[skipKey];
+      const kw = String(rule.keyword || '').trim().toLowerCase();
+      const d = Math.max(1, Math.min(maxD, Number(rule.dayOfMonth) || 1));
+      const amt = Math.round(Number(rule.amount) || 0);
+      if (!(amt > 0)) return;
+      const iso = `${curYM}-${pad2(d)}`;
+      const slot = byDay(d);
+
+      if (rule.type === 'income') {
+        if (!cfLayerState.incomeProj) return;
+        const alreadyMatched = kw && matchedIncMemos.some(mStr => mStr.includes(kw));
+        if (alreadyMatched) return;
+        slot.projIncomes.push({
+          id: `rule_${rule.id}`,
+          ruleId: rule.id,
+          skipKey,
+          isSkipped,
+          date: iso,
+          title: `(예) ${rule.label || rule.keyword}`,
+          sub: `키워드 규칙 '${rule.keyword}' · 매월 ${d}일`,
+          amount: amt,
+          isProjected: true,
+          isRule: true
+        });
+        if (!isSkipped) slot.projIncomeSum += amt;
+      } else {
+        const alreadyMatched = kw && matchedExpMemos.some(mStr => mStr.includes(kw));
+        if (alreadyMatched) return;
+        slot.projExpenses.push({
+          id: `rule_${rule.id}`,
+          ruleId: rule.id,
+          skipKey,
+          isSkipped,
+          date: iso,
+          title: `(예) ${rule.label || rule.keyword}`,
+          sub: `키워드 규칙 '${rule.keyword}' · 매월 ${d}일`,
+          amount: amt,
+          isProjected: true,
+          isRule: true
+        });
+        if (!isSkipped) slot.projExpenseSum += amt;
+      }
+    });
+  }
+
+  // 5) CMA + 한도대출(마통) 2단 워터폴 일별 잔고 계산
+  const pool = getCashflowBasePool(todayIso);
+  const isCurrentMonth = curYM === todayIso.slice(0, 7);
+  const todayDayNum = isCurrentMonth ? Number(todayIso.slice(8, 10)) : (curYM < todayIso.slice(0, 7) ? maxD : 0);
+
+  // Anchor day balance = pool.cmaTotal at today
+  let minBalance = Infinity;
+  let minBalanceDay = 1;
+  let maxClDraw = 0;
+
+  if (isCurrentMonth) {
+    // Today's end balance = current CMA total + any remaining projected items on today
+    const todayIdx = Math.max(0, Math.min(maxD - 1, todayDayNum - 1));
+    days[todayIdx].endBalance = pool.cmaTotal + days[todayIdx].projIncomeSum - days[todayIdx].projExpenseSum;
+
+    // Walk backwards from todayIdx - 1 down to 0
+    for (let i = todayIdx - 1; i >= 0; i--) {
+      const nextDay = days[i + 1];
+      const nextActualNet = nextDay.incomeSum - nextDay.expenseSum;
+      days[i].endBalance = (i + 1 === todayIdx ? pool.cmaTotal : nextDay.endBalance) - nextActualNet;
+    }
+
+    // Walk forwards from todayIdx + 1 to maxD - 1
+    for (let i = todayIdx + 1; i < maxD; i++) {
+      const prevBal = days[i - 1].endBalance;
+      const net = (days[i].incomeSum + days[i].projIncomeSum) - (days[i].expenseSum + days[i].projExpenseSum);
+      days[i].endBalance = prevBal + net;
+    }
+  } else {
+    // Past or future month: start from pool.cmaTotal
+    let running = pool.cmaTotal;
+    for (let i = 0; i < maxD; i++) {
+      const net = (days[i].incomeSum + days[i].projIncomeSum) - (days[i].expenseSum + days[i].projExpenseSum);
+      running += net;
+      days[i].endBalance = running;
+    }
+  }
+
+  const clRate = pool.clInfo ? (Number(pool.clInfo.rate) || 0) : 0;
+  days.forEach(d => {
+    if (d.endBalance < minBalance) {
+      minBalance = d.endBalance;
+      minBalanceDay = d.day;
+    }
+    if (d.endBalance < 0) {
+      d.clDrawNeeded = Math.abs(d.endBalance);
+      d.dailyInterestEst = clRate > 0 ? Math.round((d.clDrawNeeded * (clRate / 100)) / 365) : 0;
+      if (d.clDrawNeeded > maxClDraw) maxClDraw = d.clDrawNeeded;
+    }
+  });
+
+  // 13~14일 결제일 기준 최저 잔고 체크
+  const billDays = cardBills.length ? cardBills.map(b => b.day) : [13, 14];
+  const maxBillDay = Math.min(maxD, Math.max(...billDays, 14));
+  const billDayRow = byDay(maxBillDay);
+  const billShortfall = billDayRow && billDayRow.endBalance < 0 ? Math.abs(billDayRow.endBalance) : 0;
+
+  return {
+    y, m, curYM, maxD, todayIso,
+    days,
+    pool,
+    cardBills,
+    bill1314Total,
+    bill1314Unpaid,
+    billShortfall,
+    maxBillDay,
+    minBalance: Number.isFinite(minBalance) ? minBalance : pool.cmaTotal,
+    minBalanceDay,
+    maxClDraw
+  };
+}
+
+/* ---- 메인 현금흐름 캘린더 렌더링 ---- */
+function renderCashflowCalendarTab() {
+  const host = document.getElementById('expenseAnalysisContainer');
+  if (!host) return;
+  ensureCashflowState(state);
+
+  const y = Number(state.currentYear) || new Date().getFullYear();
+  const m = Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const model = buildMonthlyCashflowModel(y, m);
+  const { pool, days, cardBills, bill1314Total, billShortfall, maxBillDay, minBalance, minBalanceDay, maxClDraw } = model;
+
+  const firstDow = new Date(y, m - 1, 1).getDay(); // 0=Sun..6=Sat
+  const clRem = pool.clInfo ? pool.clInfo.remainingLimit : 0;
+  const clRate = pool.clInfo ? pool.clInfo.rate : 0;
+  const clWarnShort = billShortfall > 0
+    ? `부족 ${fmtNum(billShortfall)}원 (마통 완충 시 일 약 ${clRate > 0 ? fmtNum(Math.round(billShortfall * (clRate / 100) / 365)) : 0}원)`
+    : `결제일(${maxBillDay}일) 기준 여유 ${fmtNum(Math.max(0, days[maxBillDay - 1] ? days[maxBillDay - 1].endBalance : 0))}원`;
+
+  const monthTotInc = days.reduce((s, d) => s + d.incomeSum, 0);
+  const monthTotProjInc = days.reduce((s, d) => s + d.projIncomeSum, 0);
+  const monthTotExp = days.reduce((s, d) => s + d.expenseSum, 0);
+  const monthTotProjExp = days.reduce((s, d) => s + d.projExpenseSum, 0);
+  const monthTotSpend = days.reduce((s, d) => s + d.actualSpendSum, 0);
+
+  // Build calendar cells
+  const blankCells = Array.from({ length: firstDow }, () => `<div class="cf-cell cf-cell-empty"></div>`).join('');
+  const dayCells = days.map(d => {
+    const dow = (firstDow + d.day - 1) % 7;
+    const dowCls = dow === 0 ? ' is-sun' : (dow === 6 ? ' is-sat' : '');
+    const todayCls = d.isToday ? ' is-today' : '';
+    const negCls = d.endBalance < 0 ? ' is-shortfall' : '';
+    const isBillDay = cardBills.some(b => b.day === d.day && !b.isPaid);
+    const billCls = isBillDay ? ' is-billday' : '';
+
+    const incCnt = d.incomes.length;
+    const pIncCnt = d.projIncomes.filter(x => !x.isSkipped).length;
+    const expCnt = d.expenses.length;
+    const pExpCnt = d.projExpenses.filter(x => !x.isSkipped).length;
+    const spCnt = d.actualSpends.length;
+
+    const balLabel = d.endBalance < 0
+      ? `<span class="cf-bal-neg">마통 ${cfFmtShort(Math.abs(d.endBalance))}</span>`
+      : `<span class="cf-bal-ok">${cfFmtShort(d.endBalance)}</span>`;
+
+    // Row 2: 실수입 (녹색)
+    const rowInc = d.incomeSum > 0
+      ? `<div class="cf-row cf-row-inc" data-cf-open="${d.iso}" data-cf-sec="income">+${cfFmtShort(d.incomeSum)}<span class="cf-cnt">(${incCnt})</span></div>`
+      : `<div class="cf-row cf-row-blank"></div>`;
+
+    // Row 3: (예)수입 (녹색 이탤릭)
+    const rowProjInc = d.projIncomeSum > 0
+      ? `<div class="cf-row cf-row-inc is-proj" data-cf-open="${d.iso}" data-cf-sec="proj_income">(예)+${cfFmtShort(d.projIncomeSum)}<span class="cf-cnt">(${pIncCnt})</span></div>`
+      : `<div class="cf-row cf-row-blank"></div>`;
+
+    // Row 4: 지출 (빨간색 — 모바일은 실지출/(예)지출 우선 압축, PC는 각각 표시)
+    const rowExpDesktop = `
+      ${d.expenseSum > 0 ? `<div class="cf-row cf-row-exp cf-desk-only" data-cf-open="${d.iso}" data-cf-sec="expense">-${cfFmtShort(d.expenseSum)}<span class="cf-cnt">(${expCnt})</span></div>` : ''}
+      ${d.projExpenseSum > 0 ? `<div class="cf-row cf-row-exp is-proj cf-desk-only" data-cf-open="${d.iso}" data-cf-sec="proj_expense">(예)-${cfFmtShort(d.projExpenseSum)}<span class="cf-cnt">(${pExpCnt})</span></div>` : ''}
+      ${(d.expenseSum === 0 && d.projExpenseSum === 0) ? `<div class="cf-row cf-row-blank cf-desk-only"></div>` : ''}
+    `;
+    let rowExpMobile = `<div class="cf-row cf-row-blank cf-mob-only"></div>`;
+    if (d.expenseSum > 0 && d.projExpenseSum > 0) {
+      rowExpMobile = `<div class="cf-row cf-row-exp cf-mob-only" data-cf-open="${d.iso}" data-cf-sec="expense">-${cfFmtShort(d.expenseSum)}·예${cfFmtShort(d.projExpenseSum)}</div>`;
+    } else if (d.expenseSum > 0) {
+      rowExpMobile = `<div class="cf-row cf-row-exp cf-mob-only" data-cf-open="${d.iso}" data-cf-sec="expense">-${cfFmtShort(d.expenseSum)}<span class="cf-cnt">(${expCnt})</span></div>`;
+    } else if (d.projExpenseSum > 0) {
+      rowExpMobile = `<div class="cf-row cf-row-exp is-proj cf-mob-only" data-cf-open="${d.iso}" data-cf-sec="proj_expense">(예)-${cfFmtShort(d.projExpenseSum)}<span class="cf-cnt">(${pExpCnt})</span></div>`;
+    }
+
+    // Row 5: 실사용액 (기본 노출)
+    const rowSpend = (cfLayerState.actualSpend && d.actualSpendSum > 0)
+      ? `<div class="cf-row cf-row-spend" data-cf-open="${d.iso}" data-cf-sec="spend">실 ${cfFmtShort(d.actualSpendSum)}<span class="cf-cnt">(${spCnt})</span></div>`
+      : `<div class="cf-row cf-row-blank"></div>`;
+
+    return `
+      <div class="cf-cell${dowCls}${todayCls}${negCls}${billCls}" data-cf-cell="${d.iso}">
+        <div class="cf-cell-head" data-cf-open="${d.iso}" data-cf-sec="all">
+          <span class="cf-day-num">${d.day}${isBillDay ? '<span class="cf-bill-dot" title="카드결제예정일"></span>' : ''}</span>
+          <span class="cf-day-bal">${balLabel}</span>
+        </div>
+        <div class="cf-cell-rows">
+          ${rowInc}
+          ${rowProjInc}
+          ${rowExpDesktop}
+          ${rowExpMobile}
+          ${rowSpend}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  // Rules manager drawer HTML
+  let rulesDrawerHtml = '';
+  if (cfRulesDrawerOpen) {
+    const cands = detectRecurringKeywordCandidates();
+    const candChipsHtml = cands.length
+      ? cands.map((c, idx) => `
+          <button type="button" class="cf-cand-chip ${c.type === 'income' ? 'is-inc' : 'is-exp'}" data-cf-add-cand="${idx}">
+            + [${c.type === 'income' ? '수입' : '지출'}] ${cfEsc(c.keyword)} · 매월 ${c.dayOfMonth}일 · ${cfFmtShort(c.amount)} (${c.monthCount}개월)
+          </button>
+        `).join('')
+      : `<span style="font-size:11px; color:var(--text-muted);">최근 3~4개월 내 새로 추천할 반복 키워드가 없습니다.</span>`;
+
+    const rulesListHtml = (state.cashflowRules || []).length
+      ? (state.cashflowRules || []).map(r => `
+          <div class="cf-rule-row">
+            <span class="cf-rule-badge ${r.type === 'income' ? 'is-inc' : 'is-exp'}">${r.type === 'income' ? '수입' : '지출'}</span>
+            <span class="cf-rule-main"><strong>${cfEsc(r.label || r.keyword)}</strong> <span style="color:var(--text-muted); font-size:11px;">(키워드: ${cfEsc(r.keyword)} · 매월 ${r.dayOfMonth}일)</span></span>
+            <strong style="color:${r.type === 'income' ? 'var(--col-income)' : 'var(--col-expense)'}; white-space:nowrap;">${r.type === 'income' ? '+' : '-'}${fmtNum(r.amount)}원</strong>
+            <button type="button" class="btn-mini" data-cf-toggle-rule="${r.id}">${r.active === false ? '꺼짐' : '켜짐'}</button>
+            <button type="button" class="btn-mini" style="color:var(--col-expense);" data-cf-del-rule="${r.id}">삭제</button>
+          </div>
+        `).join('')
+      : `<div style="font-size:11.5px; color:var(--text-muted); padding:6px 0;">등록된 키워드 반복 규칙이 없습니다. 위 자동 추천을 누르거나 아래에서 직접 추가해 보세요.</div>`;
+
+    rulesDrawerHtml = `
+      <div class="cf-rules-drawer">
+        <div class="cf-rules-head">
+          <span>🔁 비고(메모) 키워드 반복 레이어 관리</span>
+          <button type="button" class="btn-mini" id="cfCloseRulesBtn">닫기 ✕</button>
+        </div>
+        <div class="cf-cand-box">
+          <div style="font-size:11px; font-weight:800; color:var(--text-sub); margin-bottom:5px;">최근 내역 자동 감지 후보 (원클릭 등록)</div>
+          <div class="cf-cand-list">${candChipsHtml}</div>
+        </div>
+        <div class="cf-rule-form">
+          <select id="cfNewRuleType">
+            <option value="expense">지출 (예상)</option>
+            <option value="income">수입 (예상)</option>
+          </select>
+          <input type="text" id="cfNewRuleKeyword" placeholder="비고 키워드 (예: 다락)" />
+          <input type="number" id="cfNewRuleDay" min="1" max="31" value="10" placeholder="일" style="width:64px;" />
+          <input type="text" id="cfNewRuleAmt" inputmode="numeric" placeholder="예상금액(원)" />
+          <button type="button" class="btn-mini accent" id="cfAddRuleBtn">+ 규칙 추가</button>
+        </div>
+        <div class="cf-rules-list">${rulesListHtml}</div>
+      </div>
+    `;
+  }
+
+  host.innerHTML = `
+    <div class="cf-wrap">
+      <!-- 상단 요약 KPI (CMA · 한도대출 · 13~14일 결제일 리스크) -->
+      <div class="cf-kpi-grid">
+        <div class="cf-kpi-card" style="--cf-col: var(--col-teal);">
+          <div class="cf-kpi-lbl">기준 CMA 잔고 (${pool.cmaAccounts.length}개)</div>
+          <div class="cf-kpi-val" style="color:var(--col-teal);">${fmtNum(pool.cmaTotal)}원</div>
+          <div class="cf-kpi-sub">${pool.cmaAccounts.slice(0, 2).map(a => `${cfEsc(a.label)} ${cfFmtShort(a.balance)}`).join(' · ') || '연동 계좌 없음'}</div>
+        </div>
+        <div class="cf-kpi-card" style="--cf-col: ${billShortfall > 0 ? 'var(--col-expense)' : 'var(--col-asset)'};">
+          <div class="cf-kpi-lbl">카드결제일 (${maxBillDay}일) 예정 대금</div>
+          <div class="cf-kpi-val" style="color:${billShortfall > 0 ? 'var(--col-expense)' : 'var(--text)'};">${fmtNum(bill1314Total)}원</div>
+          <div class="cf-kpi-sub" style="color:${billShortfall > 0 ? 'var(--col-expense)' : 'var(--col-income)'}; font-weight:700;">${clWarnShort}</div>
+        </div>
+        <div class="cf-kpi-card" style="--cf-col: var(--col-debt);">
+          <div class="cf-kpi-lbl">한도대출 완충 여력</div>
+          <div class="cf-kpi-val" style="color:var(--col-debt);">${pool.clInfo ? `${fmtNum(clRem)}원` : '미등록'}</div>
+          <div class="cf-kpi-sub">${pool.clInfo ? `${cfEsc(pool.clInfo.label)} · 연 ${clRate.toFixed(2)}%${maxClDraw > 0 ? ` · 최대차입 ${cfFmtShort(maxClDraw)}` : ''}` : '부채에 한도대출 등록 시 자동 연동'}</div>
+        </div>
+        <div class="cf-kpi-card" style="--cf-col: ${minBalance < 0 ? 'var(--col-expense)' : 'var(--col-income)'};">
+          <div class="cf-kpi-lbl">${m}월 최저 예상 잔고 (${minBalanceDay}일)</div>
+          <div class="cf-kpi-val" style="color:${minBalance < 0 ? 'var(--col-expense)' : 'var(--col-income)'};">${fmtNum(minBalance)}원</div>
+          <div class="cf-kpi-sub">실사용 ${cfFmtShort(monthTotSpend)} · 수입 ${cfFmtShort(monthTotInc + monthTotProjInc)} · 출금 ${cfFmtShort(monthTotExp + monthTotProjExp)}</div>
+        </div>
+      </div>
+
+      <!-- 레이어 토글 & 규칙 관리 바 -->
+      <div class="cf-toolbar">
+        <div class="cf-layer-pills">
+          <button type="button" class="cf-layer-pill ${cfLayerState.confirmed ? 'active' : ''}" data-cf-layer="confirmed">확정결제</button>
+          <button type="button" class="cf-layer-pill ${cfLayerState.recurring ? 'active' : ''}" data-cf-layer="recurring">키워드 반복(예)</button>
+          <button type="button" class="cf-layer-pill ${cfLayerState.incomeProj ? 'active' : ''}" data-cf-layer="incomeProj">수익 예정</button>
+          <button type="button" class="cf-layer-pill ${cfLayerState.actualSpend ? 'active' : ''}" data-cf-layer="actualSpend">실사용액</button>
+        </div>
+        <div class="cf-toolbar-right">
+          <span class="cf-legend-mini"><span style="color:var(--col-income);">● 수입</span> · <span style="color:var(--col-expense);">● 지출</span> · <span style="color:var(--text-muted);"><i>(예)</i> 예정</span></span>
+          <button type="button" class="btn-mini accent" id="cfToggleRulesBtn">🔁 키워드 규칙 (${(state.cashflowRules || []).length})</button>
+        </div>
+      </div>
+
+      ${rulesDrawerHtml}
+
+      <!-- 월간 주간(일~토) 캘린더 -->
+      <div class="cf-cal-box">
+        <div class="cf-cal-head-row">
+          <div class="cf-dow is-sun">일</div>
+          <div class="cf-dow">월</div>
+          <div class="cf-dow">화</div>
+          <div class="cf-dow">수</div>
+          <div class="cf-dow">목</div>
+          <div class="cf-dow">금</div>
+          <div class="cf-dow is-sat">토</div>
+        </div>
+        <div class="cf-cal-grid">
+          ${blankCells}
+          ${dayCells}
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Bind layer toggles
+  host.querySelectorAll('[data-cf-layer]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.cfLayer;
+      cfLayerState[k] = !cfLayerState[k];
+      renderCashflowCalendarTab();
+    });
+  });
+
+  // Bind rules drawer toggle
+  const togRulesBtn = document.getElementById('cfToggleRulesBtn');
+  if (togRulesBtn) {
+    togRulesBtn.addEventListener('click', () => {
+      cfRulesDrawerOpen = !cfRulesDrawerOpen;
+      renderCashflowCalendarTab();
+    });
+  }
+  const closeRulesBtn = document.getElementById('cfCloseRulesBtn');
+  if (closeRulesBtn) {
+    closeRulesBtn.addEventListener('click', () => {
+      cfRulesDrawerOpen = false;
+      renderCashflowCalendarTab();
+    });
+  }
+
+  // Bind auto-detected candidate chips
+  if (cfRulesDrawerOpen) {
+    const cands = detectRecurringKeywordCandidates();
+    host.querySelectorAll('[data-cf-add-cand]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const c = cands[Number(btn.dataset.cfAddCand)];
+        if (!c) return;
+        state.cashflowRules.push({
+          id: `cfr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          type: c.type,
+          keyword: c.keyword,
+          label: c.label,
+          dayOfMonth: c.dayOfMonth,
+          amount: c.amount,
+          user: c.user || '본인',
+          active: true
+        });
+        saveState();
+        renderCashflowCalendarTab();
+        showToast(`'${c.keyword}' 반복 규칙이 추가되었습니다.`);
+      });
+    });
+
+    const amtInp = document.getElementById('cfNewRuleAmt');
+    if (amtInp) {
+      amtInp.addEventListener('input', () => {
+        if (typeof formatCommaInputStr === 'function') {
+          const f = formatCommaInputStr(amtInp.value, false);
+          if (amtInp.value !== f) amtInp.value = f;
+        }
+      });
+    }
+
+    const addRuleBtn = document.getElementById('cfAddRuleBtn');
+    if (addRuleBtn) {
+      addRuleBtn.addEventListener('click', () => {
+        const type = document.getElementById('cfNewRuleType').value || 'expense';
+        const kw = (document.getElementById('cfNewRuleKeyword').value || '').trim();
+        const day = Math.max(1, Math.min(31, Number(document.getElementById('cfNewRuleDay').value) || 1));
+        const amt = typeof parseNum === 'function' ? parseNum(document.getElementById('cfNewRuleAmt').value) : Number(document.getElementById('cfNewRuleAmt').value) || 0;
+        if (!kw) { showToast('비고 키워드를 입력하세요.'); return; }
+        if (!(amt > 0)) { showToast('예상 금액을 입력하세요.'); return; }
+        state.cashflowRules.push({
+          id: `cfr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          type,
+          keyword: kw,
+          label: kw,
+          dayOfMonth: day,
+          amount: Math.round(amt),
+          user: '본인',
+          active: true
+        });
+        saveState();
+        renderCashflowCalendarTab();
+        showToast(`'${kw}' 반복 규칙이 등록되었습니다.`);
+      });
+    }
+
+    host.querySelectorAll('[data-cf-toggle-rule]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const r = (state.cashflowRules || []).find(x => x.id === btn.dataset.cfToggleRule);
+        if (r) { r.active = r.active === false; saveState(); renderCashflowCalendarTab(); }
+      });
+    });
+    host.querySelectorAll('[data-cf-del-rule]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.cashflowRules = (state.cashflowRules || []).filter(x => x.id !== btn.dataset.cfDelRule);
+        saveState();
+        renderCashflowCalendarTab();
+      });
+    });
+  }
+
+  // Bind day cell & row clicks -> open detail modal
+  host.querySelectorAll('[data-cf-open]').forEach(el => {
+    el.addEventListener('click', e => {
+      e.stopPropagation();
+      openCashflowDayModal(el.dataset.cfOpen, el.dataset.cfSec || 'all', model);
+    });
+  });
+  host.querySelectorAll('[data-cf-cell]').forEach(cell => {
+    cell.addEventListener('click', () => {
+      openCashflowDayModal(cell.dataset.cfCell, 'all', model);
+    });
+  });
+}
+
+/* ---- 일자 상세 모달 ---- */
+function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
+  const modal = document.getElementById('cfDayDetailModal');
+  if (!modal) return;
+  const y = Number(dateIso.slice(0, 4));
+  const m = Number(dateIso.slice(5, 7));
+  const dNum = Number(dateIso.slice(8, 10));
+  const model = cachedModel || buildMonthlyCashflowModel(y, m);
+  const row = model.days[dNum - 1];
+  if (!row) return;
+
+  cfSelectedDateIso = dateIso;
+  cfSelectedFocusSec = focusSec || 'all';
+
+  document.getElementById('cfDayModalTitle').textContent = `${dateIso.replace(/-/g, '.')} 현금흐름 상세`;
+  const balHtml = row.endBalance < 0
+    ? `예상 잔고 <strong style="color:var(--col-expense);">-${fmtNum(Math.abs(row.endBalance))}원</strong> (한도대출 완충 필요 · 일 약 ${fmtNum(row.dailyInterestEst)}원)`
+    : `예상 CMA 잔고 <strong style="color:var(--col-teal);">${fmtNum(row.endBalance)}원</strong>`;
+  document.getElementById('cfDayModalSub').innerHTML = balHtml;
+
+  const mkSection = (key, title, color, items, sign) => {
+    const isFocus = focusSec === key;
+    const sum = items.filter(x => !x.isSkipped).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    const listHtml = items.length
+      ? items.map(it => `
+          <div class="cf-modal-row ${it.isSkipped ? 'is-skipped' : ''}">
+            <div class="cf-modal-row-left">
+              <div class="cf-modal-row-title">${cfEsc(it.title)}</div>
+              <div class="cf-modal-row-sub">${cfEsc(it.sub || '')}</div>
+            </div>
+            <div class="cf-modal-row-right">
+              <strong style="color:${color};">${sign}${fmtNum(it.amount)}원</strong>
+              ${it.isRule ? `<button type="button" class="btn-mini" data-cf-skip-key="${cfEsc(it.skipKey)}">${it.isSkipped ? '복구' : '이번달 스킵'}</button>` : ''}
+            </div>
+          </div>
+        `).join('')
+      : `<div style="font-size:11.5px; color:var(--text-muted); padding:4px 0;">내역 없음</div>`;
+    return {
+      key,
+      priority: isFocus ? 0 : 1,
+      html: `
+        <div class="cf-modal-sec ${isFocus ? 'is-focus' : ''}">
+          <div class="cf-modal-sec-head">
+            <span style="color:${color}; font-weight:800;">■ ${title} (${items.length}건)</span>
+            <strong style="color:${color};">${sign}${fmtNum(sum)}원</strong>
+          </div>
+          ${listHtml}
+        </div>
+      `
+    };
+  };
+
+  const sections = [
+    mkSection('income', '실수입 (입금)', 'var(--col-income)', row.incomes, '+'),
+    mkSection('proj_income', '(예) 예상 수입', 'var(--col-income)', row.projIncomes, '+'),
+    mkSection('expense', '실지출 (통장·결제 출금)', 'var(--col-expense)', row.expenses, '-'),
+    mkSection('proj_expense', '(예) 예상 지출 (카드대금·반복)', 'var(--col-expense)', row.projExpenses, '-'),
+    mkSection('spend', '실사용액 (카드대금 제외 · 사용자 필터)', 'var(--col-purple)', row.actualSpends, '-')
+  ].sort((a, b) => a.priority - b.priority);
+
+  const body = document.getElementById('cfDayModalBody');
+  body.innerHTML = sections.map(s => s.html).join('');
+
+  body.querySelectorAll('[data-cf-skip-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sk = btn.dataset.cfSkipKey;
+      ensureCashflowState(state);
+      if (state.cashflowSkips[sk]) delete state.cashflowSkips[sk];
+      else state.cashflowSkips[sk] = true;
+      saveState();
+      renderCashflowCalendarTab();
+      openCashflowDayModal(dateIso, focusSec);
+    });
+  });
+
+  modal.classList.add('open');
+}
+
+/* ---- 수지분석 서브탭(renderExpenseAnalysis) 안전 후킹 ---- */
+(function initCashflowTabHook() {
+  const closeBtn = document.getElementById('closeCfDayModal');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => {
+      const m = document.getElementById('cfDayDetailModal');
+      if (m) m.classList.remove('open');
+    });
+  }
+  const modalBg = document.getElementById('cfDayDetailModal');
+  if (modalBg) {
+    modalBg.addEventListener('click', e => {
+      if (e.target.id === 'cfDayDetailModal') modalBg.classList.remove('open');
+    });
+  }
+
+  // Wrap renderExpenseAnalysis so 'cashflow' subtab renders our calendar without modifying 04-analysis.js
+  if (typeof renderExpenseAnalysis === 'function') {
+    const _origRenderExpenseAnalysis = renderExpenseAnalysis;
+    renderExpenseAnalysis = function() {
+      const activeBtn = document.querySelector('#analysisSubTabs .analysis-sub-btn.active');
+      if (activeBtn && activeBtn.dataset.asub === 'cashflow') {
+        if (typeof renderUserFilterBarInto === 'function') renderUserFilterBarInto('expUserFilterBar');
+        renderCashflowCalendarTab();
+        return;
+      }
+      return _origRenderExpenseAnalysis.apply(this, arguments);
+    };
+  }
+
+  // Ensure clicking 'cashflow' subtab activates it and renders cleanly
+  const cfBtn = document.querySelector('#analysisSubTabs .analysis-sub-btn[data-asub="cashflow"]');
+  if (cfBtn) {
+    cfBtn.addEventListener('click', () => {
+      document.querySelectorAll('#analysisSubTabs .analysis-sub-btn').forEach(b => {
+        b.classList.toggle('active', b === cfBtn);
+      });
+      if (typeof renderExpenseAnalysis === 'function') renderExpenseAnalysis();
+    });
+  }
+})();

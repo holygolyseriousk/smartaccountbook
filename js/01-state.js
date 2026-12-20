@@ -203,6 +203,9 @@ function getDefaultState() {
     assetTransactions: [],
     leaseContracts: [],
     fxTransactions: [],
+    cashflowRules: [],
+    cashflowSkips: {},
+    cashflowConfig: { cmaAccountKey: '', creditLineId: '' },
     fxRatesCache: {},
     fxRatesSyncedAt: '',
     logs: [],
@@ -1015,7 +1018,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v36.90'
+        appVersion: 'v36.91'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

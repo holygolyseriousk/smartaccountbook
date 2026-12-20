@@ -1108,7 +1108,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.90',
+    appVersion: 'v36.91',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1514,10 +1514,16 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
       && state.taxExtraInputs && typeof state.taxExtraInputs === 'object' && Object.keys(state.taxExtraInputs).length) {
     extraMeta.taxExtraInputs = JSON.parse(JSON.stringify(state.taxExtraInputs));
   }
+  if (Array.isArray(state.cashflowRules) && state.cashflowRules.length) {
+    extraMeta.cashflowRules = JSON.parse(JSON.stringify(state.cashflowRules));
+  }
+  if (state.cashflowSkips && typeof state.cashflowSkips === 'object' && Object.keys(state.cashflowSkips).length) {
+    extraMeta.cashflowSkips = JSON.parse(JSON.stringify(state.cashflowSkips));
+  }
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.90',
+    appVersion: 'v36.91',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1759,6 +1765,10 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
       state.fxRatesCache = Object.assign({}, state.fxRatesCache || {}, JSON.parse(JSON.stringify(meta.fxRatesCache)));
     }
     if (meta.fxRatesSyncedAt) state.fxRatesSyncedAt = meta.fxRatesSyncedAt;
+    if (Array.isArray(meta.cashflowRules)) state.cashflowRules = JSON.parse(JSON.stringify(meta.cashflowRules));
+    if (meta.cashflowSkips && typeof meta.cashflowSkips === 'object') {
+      state.cashflowSkips = Object.assign({}, state.cashflowSkips || {}, JSON.parse(JSON.stringify(meta.cashflowSkips)));
+    }
     if (meta.lastPriceSync) {
       state.lastPriceSync = meta.lastPriceSync;
     }
