@@ -491,7 +491,9 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       if (startDt && startDt.startsWith(curYM) && startAmt > 0) {
         const sd = Math.max(1, Math.min(maxD, Number(startDt.slice(8, 10)) || 1));
         const sSlot = byDay(sd);
-        const fKey = String(tx.fundingAcctKey || '').trim();
+        const fBank = String(tx.fundingBank || '').trim();
+        const fAcct = String(tx.fundingAccount || '').trim();
+        const fKey = (fBank && fAcct) ? `${fBank}|${fAcct}` : String(tx.fundingAcctKey || '').trim();
         const fLabel = fKey ? fKey.replace('|', ' ') : '';
         const depTitle = `${tx.bank || ''} ${tx.account || tx.itemName || '예적금'}`.trim();
         const isFutureStart = startDt > todayIso;
@@ -1373,38 +1375,37 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
     });
   }
 
-  // Mirror assetPayoutAcctSelect options into assetFundingAcctSelect & persist fundingAcctKey (v36.99)
-  const payoutSel = document.getElementById('assetPayoutAcctSelect');
-  const fundSel = document.getElementById('assetFundingAcctSelect');
-  const syncFundingOptions = () => {
-    if (!payoutSel || !fundSel) return;
-    const prevVal = fundSel.value;
-    fundSel.innerHTML = payoutSel.innerHTML;
-    if (prevVal && Array.from(fundSel.options).some(o => o.value === prevVal)) {
-      fundSel.value = prevVal;
-    }
-  };
-  if (payoutSel && fundSel) {
-    syncFundingOptions();
-    const obs = new MutationObserver(syncFundingOptions);
-    obs.observe(payoutSel, { childList: true, subtree: true });
-  }
-  const assetForm = document.getElementById('assetEntryForm');
-  if (assetForm && fundSel) {
-    assetForm.addEventListener('submit', () => {
-      const chosenFunding = fundSel.value || '';
-      setTimeout(() => {
-        const list = state.assetTransactions || [];
-        if (!list.length) return;
-        // Attach fundingAcctKey to the most recently added/updated acquire 예적금 tx
-        const latest = list.slice().reverse().find(t =>
-          t && (t.action || 'acquire') === 'acquire' && /예금|적금|예적금|청약/.test(String(t.category || ''))
-        );
-        if (latest && latest.fundingAcctKey !== chosenFunding) {
-          latest.fundingAcctKey = chosenFunding;
-          if (typeof saveState === 'function') saveState();
+  // Hook computeLinkedCashAccountsAsOf so 예적금 가입 출금통장 잔고 자동 차감 (v36.100)
+  if (typeof computeLinkedCashAccountsAsOf === 'function') {
+    const _origComputeLinkedCash = computeLinkedCashAccountsAsOf;
+    computeLinkedCashAccountsAsOf = function(cutoffIso) {
+      const res = _origComputeLinkedCash.apply(this, arguments);
+      if (!res || !res.rowsMap || !Array.isArray(state.assetTransactions)) return res;
+      const effCutoff = cutoffIso || (typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO());
+      state.assetTransactions.forEach(tx => {
+        if (!tx || (tx.action || 'acquire') !== 'acquire') return;
+        if (!/예금|적금|예적금|청약/.test(String(tx.category || ''))) return;
+        const fBank = String(tx.fundingBank || (tx.fundingAcctKey ? tx.fundingAcctKey.split('|')[0] : '') || '').trim();
+        const fAcct = String(tx.fundingAccount || (tx.fundingAcctKey ? tx.fundingAcctKey.split('|')[1] : '') || '').trim();
+        if (!fBank || !fAcct) return;
+        const dt = String(tx.date || '').trim();
+        if (!dt || (effCutoff && dt > effCutoff)) return;
+        const key = `${fBank}|${fAcct}`;
+        const row = res.rowsMap.get(key);
+        if (!row) return;
+        // 잔고 기준점(snapshotDate) 이전 가입 건은 이미 기준점에 반영된 것으로 간주하여 중복 차감 방지
+        if (row.snapshotDate && dt <= row.snapshotDate) return;
+        const isInst = tx.depositType === 'installment' || /적금/.test(String(tx.account || ''));
+        const rounds = (isInst && Array.isArray(tx.paidRounds) && tx.paidRounds.length > 0) ? tx.paidRounds.length : 1;
+        const deductAmt = isInst
+          ? Math.round((Number(tx.monthlyAmount) || Number(tx.amount) || 0) * rounds)
+          : Math.round(Number(tx.amount) || 0);
+        if (deductAmt > 0) {
+          row.balance = (Number(row.balance) || 0) - deductAmt;
+          if (typeof res.totalBalance === 'number') res.totalBalance -= deductAmt;
         }
-      }, 0);
-    });
+      });
+      return res;
+    };
   }
 })();

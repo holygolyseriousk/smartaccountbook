@@ -1418,7 +1418,10 @@ function syncAssetCategoryMode(autoApplyDefaults = false, preserveEndDate = null
   const depOptsBox = document.getElementById('assetDepositOptsBox');
   if (depOptsBox) {
     depOptsBox.style.display = (!isDispose && isDeposit) ? '' : 'none';
-    if (!isDispose && isDeposit) populateLiquidAccountSelect('assetPayoutAcctSelect', null, null, '선택 안함 (잔고 미연동)');
+    if (!isDispose && isDeposit) {
+      populateLiquidAccountSelect('assetFundingAcctSelect', null, null, '선택 안함 (잔고 미연동)');
+      populateLiquidAccountSelect('assetPayoutAcctSelect', null, null, '선택 안함 (잔고 미연동)');
+    }
   }
 
   const reCostBox = document.getElementById('assetDisposeReCostBox');
@@ -1583,10 +1586,12 @@ function updateAssetPreview() {
     const amtTxt = isInst
       ? `월 <strong style="color:var(--col-teal);">${fmtNum(amt)}원</strong> × ${totalR}회 = 총 ${fmtNum(matPrincipal)}원`
       : `<strong style="color:var(--col-teal);">+${fmtNum(amt)}원</strong>${periodTxt}`;
+    const fundVal = document.getElementById('assetFundingAcctSelect') ? (document.getElementById('assetFundingAcctSelect').value || '') : '';
+    const fundNote = fundVal ? ` · 가입출금 ← <strong style="color:var(--col-expense);">${fundVal.replace('|', ' ')}</strong>` : '';
     const matPayoutVal = document.getElementById('assetPayoutAcctSelect') ? (document.getElementById('assetPayoutAcctSelect').value || '') : '';
     const matPayoutNote = matPayoutVal ? ` · 만기입금 → <strong style="color:var(--col-teal);">${matPayoutVal.replace('|', ' ')}</strong>` : '';
     box.innerHTML = `
-      <span>${typeLbl}(${taxLbl}): ${amtTxt}</span>
+      <span>${typeLbl}(${taxLbl}): ${amtTxt}${fundNote}</span>
       <span>만기 세후이자: <strong style="color:var(--col-income);">+${fmtNum(calc.net)}원</strong> (세전 ${fmtNum(calc.gross)}원 · 연 ${rate.toFixed(2)}%)${matPayoutNote}</span>
     `;
     return;
@@ -1740,6 +1745,9 @@ function populateAssetFormFromTx(tx, isEdit) {
   if ((tx.action || 'acquire') === 'dispose') {
     populateLiquidAccountSelect('assetDisposePayoutAcctSelect', tx.payoutBank || '', tx.payoutAccount || '', '선택 안함 (잔고 미연동)');
   } else {
+    const fBank = tx.fundingBank || (tx.fundingAcctKey ? (tx.fundingAcctKey.split('|')[0] || '') : '');
+    const fAcct = tx.fundingAccount || (tx.fundingAcctKey ? (tx.fundingAcctKey.split('|')[1] || '') : '');
+    populateLiquidAccountSelect('assetFundingAcctSelect', fBank, fAcct, '선택 안함 (잔고 미연동)');
     populateLiquidAccountSelect('assetPayoutAcctSelect', tx.payoutBank || '', tx.payoutAccount || '', '선택 안함 (잔고 미연동)');
   }
   setCommaVal('assetAmountInput', (dType === 'installment' && Number(tx.monthlyAmount) > 0) ? tx.monthlyAmount : (tx.amount || ''), false);
@@ -1860,7 +1868,7 @@ function renderAssetRecentLogs() {
             <span style="font-size:11px; color:var(--text-muted);">(${tx.owner || '본인'})</span>
           </div>
           <div class="log-sub-line">
-            ${tx.bank} · ${tx.account}${ratePart}${tx.payoutBank && tx.payoutAccount ? ` · 입금연동 → ${tx.payoutBank} ${tx.payoutAccount}` : ''}${tx.memo ? ` | ${tx.memo}` : ''}
+            ${tx.bank} · ${tx.account}${ratePart}${(tx.fundingBank && tx.fundingAccount) ? ` · 출금연동 ← ${tx.fundingBank} ${tx.fundingAccount}` : ''}${tx.payoutBank && tx.payoutAccount ? ` · 입금연동 → ${tx.payoutBank} ${tx.payoutAccount}` : ''}${tx.memo ? ` | ${tx.memo}` : ''}
           </div>
         </div>
         <div class="log-right">
@@ -1974,7 +1982,7 @@ document.querySelectorAll('#assetTaxTypeSeg .repay-seg-btn').forEach(btn => {
 });
 const assetDisposeTargetSelEl = document.getElementById('assetDisposeTargetSelect');
 if (assetDisposeTargetSelEl) assetDisposeTargetSelEl.addEventListener('change', syncSelectedDisposeTargetInfo);
-['assetPayoutAcctSelect', 'assetDisposePayoutAcctSelect'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('change', updateAssetPreview); });
+['assetFundingAcctSelect', 'assetPayoutAcctSelect', 'assetDisposePayoutAcctSelect'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('change', updateAssetPreview); });
 ['assetDisposeFeeInput', 'assetDisposeTaxInput', 'assetFinalInterestInput'].forEach(id => {
   const el = document.getElementById(id);
   if (el) el.addEventListener('input', updateAssetPreview);
@@ -2195,6 +2203,23 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
     disposeTax: (isDisposeAct && category === '부동산') ? (parseNum(document.getElementById('assetDisposeTaxInput') && document.getElementById('assetDisposeTaxInput').value) || 0) : 0,
     isEarlyCancel: (isDisposeAct && isDepositSavingsCategoryName(category)) ? ((document.getElementById('assetEarlyCancelVal') && document.getElementById('assetEarlyCancelVal').value) === '1') : false,
     finalInterest: (isDisposeAct && isDepositSavingsCategoryName(category)) ? (parseNum(document.getElementById('assetFinalInterestInput') && document.getElementById('assetFinalInterestInput').value) || 0) : 0,
+    fundingBank: (() => {
+      if (isDisposeAct || !isDepositSavingsCategoryName(category)) return '';
+      const selEl = document.getElementById('assetFundingAcctSelect');
+      const v = (selEl && selEl.value) || '';
+      return v ? (v.split('|')[0] || '') : '';
+    })(),
+    fundingAccount: (() => {
+      if (isDisposeAct || !isDepositSavingsCategoryName(category)) return '';
+      const selEl = document.getElementById('assetFundingAcctSelect');
+      const v = (selEl && selEl.value) || '';
+      return v ? (v.split('|')[1] || '') : '';
+    })(),
+    fundingAcctKey: (() => {
+      if (isDisposeAct || !isDepositSavingsCategoryName(category)) return '';
+      const selEl = document.getElementById('assetFundingAcctSelect');
+      return (selEl && selEl.value) || '';
+    })(),
     payoutBank: (() => {
       if (!isDepositSavingsCategoryName(category)) return '';
       const selEl = document.getElementById(isDisposeAct ? 'assetDisposePayoutAcctSelect' : 'assetPayoutAcctSelect');
