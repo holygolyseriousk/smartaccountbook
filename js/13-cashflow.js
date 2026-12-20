@@ -480,9 +480,9 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       const depType = tx.depositType || (/적금/.test(tx.account || '') ? 'installment' : 'deposit');
       const isInstallment = depType === 'installment';
 
-      // 가입기간(개월) 계산 (v36.96)
-      let months = 12;
-      if (tx.date && endDt > tx.date) {
+      // 가입기간(개월) 계산 (v36.97: 적금 실제 납입회차 paidRounds 반영)
+      let months = Number(tx.totalRounds) || 12;
+      if (!Number(tx.totalRounds) && tx.date && endDt > tx.date) {
         const [sy, sm] = String(tx.date).split('-').map(Number);
         const [ey, em] = String(endDt).split('-').map(Number);
         if (sy && sm && ey && em) {
@@ -490,23 +490,37 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         }
       }
 
-      // 적금은 tx.amount가 월납입금이므로 만기 누적 원금 = 월납입금 × 개월수
-      const principal = isInstallment ? (baseAmt * months) : baseAmt;
+      const unitAmt = isInstallment ? Math.round(Number(tx.monthlyAmount) || baseAmt) : baseAmt;
+      const hasPaidRounds = isInstallment && Array.isArray(tx.paidRounds);
+      const paidRoundsList = hasPaidRounds
+        ? tx.paidRounds.map(Number).filter(r => Number.isFinite(r) && r >= 1)
+        : [];
+      const paidCnt = hasPaidRounds ? paidRoundsList.length : months;
 
-      // 세후이자 직접 계산 (일반과세 15.4% / 세금우대 1.4% / 비과세 0%)
+      // 적금은 체크된 납입회차(paidRounds) 기준 실제 납입 원금만 반영
+      const principal = isInstallment ? (unitAmt * paidCnt) : baseAmt;
+      if (!(principal > 0)) return;
+
+      // 세후이자 계산 (적금: 납입한 각 회차의 만기까지 잔여 개월수 합산 / 예금: 단리)
       let netInterest = 0;
       if (rate > 0) {
         const taxRate = tx.taxType === 'exempt' ? 0 : (tx.taxType === 'preferential' ? 0.014 : 0.154);
-        const grossInt = isInstallment
-          ? (baseAmt * (rate / 100) * (months * (months + 1) / 24))
-          : (principal * (rate / 100) * (months / 12));
+        let grossInt = 0;
+        if (isInstallment) {
+          const monthSum = hasPaidRounds
+            ? paidRoundsList.reduce((acc, r) => acc + Math.max(1, months - r + 1), 0)
+            : (months * (months + 1)) / 2;
+          grossInt = unitAmt * (rate / 100) * (monthSum / 12);
+        } else {
+          grossInt = principal * (rate / 100) * (months / 12);
+        }
         netInterest = Math.round(grossInt * (1 - taxRate));
       }
 
       const totalReturn = principal + Math.max(0, netInterest);
       const slot = byDay(d);
       const subText = isInstallment
-        ? `월 ${fmtNum(baseAmt)}원 × ${months}개월 = 원금 ${fmtNum(principal)}원${netInterest > 0 ? ` + 세후이자 ${fmtNum(netInterest)}원` : ''} (${rate}%)`
+        ? `월 ${fmtNum(unitAmt)}원 × ${paidCnt}/${months}회 납입 = 원금 ${fmtNum(principal)}원${netInterest > 0 ? ` + 세후이자 ${fmtNum(netInterest)}원` : ''} (${rate}%)`
         : `원금 ${fmtNum(principal)}원${netInterest > 0 ? ` + 세후이자 ${fmtNum(netInterest)}원` : ''} (${rate}%)`;
       slot.projIncomes.push({
         id: `cf_dep_${tx.id}`,
