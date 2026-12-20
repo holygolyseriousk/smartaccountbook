@@ -557,14 +557,65 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         return;
       }
 
-      // Non-lease-deposit loans (일반대출 등)
+      // Non-lease-deposit loans (일반대출 · 한도대출 실행/상환/이자) (v36.95)
+      if (act === 'repay') {
+        if (sDt.startsWith(curYM) && sDt > todayIso && amt > 0) {
+          const d = Math.max(1, Math.min(maxD, Number(sDt.slice(8, 10)) || 1));
+          const slot = byDay(d);
+          slot.projExpenses.push({
+            id: `cf_loan_rep_${tx.id}`,
+            date: sDt,
+            title: `(예) ${tx.bank || ''} ${tx.account || '대출'} 상환`,
+            sub: (tx.memo || '').trim() || '예정 대출 원금 상환',
+            amount: amt,
+            isProjected: true,
+            kind: 'loan_repay'
+          });
+          slot.projExpenseSum += amt;
+        }
+        return;
+      }
+      if (act === 'draw') {
+        if (sDt.startsWith(curYM) && sDt > todayIso && amt > 0) {
+          const d = Math.max(1, Math.min(maxD, Number(sDt.slice(8, 10)) || 1));
+          const slot = byDay(d);
+          slot.projIncomes.push({
+            id: `cf_loan_draw_${tx.id}`,
+            date: sDt,
+            title: `(예) ${tx.bank || ''} ${tx.account || '한도대출'} 출금(입금)`,
+            sub: (tx.memo || '').trim() || '예정 한도대출 실행',
+            amount: amt,
+            isProjected: true,
+            kind: 'loan_in'
+          });
+          slot.projIncomeSum += amt;
+        }
+        return;
+      }
       if (act !== 'start') return;
+
       const rType = tx.repayType || 'bullet';
       const rate = Number(tx.rate) || 0;
       const monthStartIso = `${curYM}-01`;
       const monthEndIso = `${curYM}-${pad2(maxD)}`;
       if (sDt && sDt > monthEndIso) return;
       if (eDt && eDt < monthStartIso) return;
+
+      // Future loan execution -> cash inflow ((예)수입 +)
+      if (sDt && sDt.startsWith(curYM) && sDt > todayIso && amt > 0) {
+        const d = Math.max(1, Math.min(maxD, Number(sDt.slice(8, 10)) || 1));
+        const slot = byDay(d);
+        slot.projIncomes.push({
+          id: `cf_loan_in_${tx.id}`,
+          date: sDt,
+          title: `(예) ${tx.bank || ''} ${tx.account || '대출'} 실행(입금)`,
+          sub: `${tx.category || '대출'} · 연 ${rate}%${eDt ? ` (만기 ${eDt})` : ''}`,
+          amount: amt,
+          isProjected: true,
+          kind: 'loan_in'
+        });
+        slot.projIncomeSum += amt;
+      }
 
       // Determine active principal
       let activeBal = amt;
@@ -580,11 +631,11 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         activeBal = Math.max(0, amt - repaid);
       }
 
-      // Monthly interest payment (if activeBal > 0 and rate > 0)
+      // Monthly interest payment (if activeBal > 0 and rate > 0, strictly after start date)
       if (activeBal > 0 && rate > 0) {
         const payDay = Math.max(1, Math.min(maxD, Number(tx.payDay) || Number(sDt.slice(8, 10)) || 14));
         const payIso = `${curYM}-${pad2(payDay)}`;
-        if (payIso >= sDt && (!eDt || payIso <= eDt)) {
+        if (payIso > sDt && (!eDt || payIso <= eDt)) {
           const monthlyInt = Math.round((activeBal * (rate / 100)) / 12);
           if (monthlyInt > 0) {
             const slot = byDay(payDay);
@@ -602,8 +653,12 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         }
       }
 
-      // Bullet loan maturity principal repayment
-      if (rType === 'bullet' && eDt && eDt.startsWith(curYM) && activeBal > 0) {
+      // Bullet loan maturity principal repayment (skip if explicit future repay exists in this month)
+      const hasExplicitRepayThisMonth = debtTxs.some(r =>
+        r && r.action === 'repay' && r.bank === tx.bank && r.account === tx.account &&
+        String(r.startDate || '').startsWith(curYM)
+      );
+      if (rType === 'bullet' && eDt && eDt.startsWith(curYM) && activeBal > 0 && !hasExplicitRepayThisMonth) {
         const d = Math.max(1, Math.min(maxD, Number(eDt.slice(8, 10)) || 1));
         const slot = byDay(d);
         slot.projExpenses.push({
