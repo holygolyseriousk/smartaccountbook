@@ -881,6 +881,11 @@ let dataExpStartIso = '';
 let dataExpEndIso = '';
 let pendingImportTxPayload = null;
 
+function getBackupDateTimeStamp() {
+  const now = new Date();
+  return `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+}
+
 function downloadTextFile(filename, content) {
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -1103,7 +1108,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   }
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v36.89',
+    appVersion: 'v36.90',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1323,7 +1328,7 @@ document.getElementById('exportSettingsTxtBtn').addEventListener('click', () => 
   const tag = secs.length === ALL_SETTINGS_SECTIONS.length
     ? '전체'
     : secs.map(k => SETTINGS_SECTION_LABELS[k] || k).join('_');
-  const stamp = getTodayISO().replace(/-/g, '');
+  const stamp = getBackupDateTimeStamp();
   const filename = `smartview_기본설정_${tag}_${stamp}.txt`;
   downloadTextFile(filename, JSON.stringify(payload, null, 2));
   showToast(`기본설정(${tag})이 '${filename}' 파일로 백업되었습니다.`);
@@ -1512,7 +1517,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v36.89',
+    appVersion: 'v36.90',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1522,7 +1527,8 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
     data
   };
 
-  const filename = `smartview_입력데이터_${catTag}_${range.tag}.txt`;
+  const nowStamp = getBackupDateTimeStamp();
+  const filename = `smartview_입력데이터_${catTag}_${range.tag}_${nowStamp}.txt`;
   downloadTextFile(filename, JSON.stringify(payload, null, 2));
   showToast(`입력데이터 ${total}건이 '${filename}' 파일로 저장되었습니다.`);
 });
