@@ -485,33 +485,71 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       const cat = String(tx.category || '');
       if (!/예금|적금|예적금|청약/.test(cat)) return;
 
-      // (a-1) 예금·적금 가입 시작일 현금 출금 반영 (v36.99)
+      // (a-1) 예금 가입 출금 & 적금 매월 지정일 납입(미체크=예상지출 / 체크=실지출) (v37.01)
       const startDt = String(tx.date || '').trim();
-      const startAmt = Math.round(Number(tx.amount) || 0);
-      if (startDt && startDt.startsWith(curYM) && startAmt > 0) {
-        const sd = Math.max(1, Math.min(maxD, Number(startDt.slice(8, 10)) || 1));
-        const sSlot = byDay(sd);
-        const fBank = String(tx.fundingBank || '').trim();
-        const fAcct = String(tx.fundingAccount || '').trim();
-        const fKey = (fBank && fAcct) ? `${fBank}|${fAcct}` : String(tx.fundingAcctKey || '').trim();
-        const fLabel = fKey ? fKey.replace('|', ' ') : '';
-        const depTitle = `${tx.bank || ''} ${tx.account || tx.itemName || '예적금'}`.trim();
-        const isFutureStart = startDt > todayIso;
-        const startItem = {
-          id: `cf_dep_start_${tx.id}`,
-          date: startDt,
-          title: `${isFutureStart ? '(예) ' : ''}${depTitle} 가입 출금`,
-          sub: fLabel ? `출금계좌: ${fLabel}` : '예적금 신규 가입 출금',
-          amount: startAmt,
-          isProjected: isFutureStart,
-          kind: 'deposit_start'
-        };
-        if (isFutureStart) {
-          sSlot.projExpenses.push(startItem);
-          sSlot.projExpenseSum += startAmt;
-        } else {
-          sSlot.expenses.push(startItem);
-          sSlot.expenseSum += startAmt;
+      const endDtRaw = String(tx.endDate || '').trim();
+      const isInstTx = tx.depositType === 'installment' || /적금/.test(String(tx.account || tx.itemName || ''));
+      const fBank = String(tx.fundingBank || '').trim();
+      const fAcct = String(tx.fundingAccount || '').trim();
+      const fKey = (fBank && fAcct) ? `${fBank}|${fAcct}` : String(tx.fundingAcctKey || '').trim();
+      const fLabel = fKey ? fKey.replace('|', ' ') : '';
+      const depTitle = `${tx.bank || ''} ${tx.account || tx.itemName || '예적금'}`.trim();
+
+      if (isInstTx && startDt) {
+        const [sy, sm, sdOrig] = startDt.split('-').map(Number);
+        let totalR = Number(tx.totalRounds) || 0;
+        if (!totalR && endDtRaw && endDtRaw > startDt) {
+          const [ey, em] = endDtRaw.split('-').map(Number);
+          if (sy && sm && ey && em) totalR = Math.max(1, (ey - sy) * 12 + (em - sm));
+        }
+        if (!totalR) totalR = 12;
+        const roundIdx = (y - sy) * 12 + (m - sm) + 1;
+        const monthlyAmt = Math.round(Number(tx.monthlyAmount) || Number(tx.amount) || 0);
+        if (roundIdx >= 1 && roundIdx <= totalR && monthlyAmt > 0) {
+          const payD = Math.max(1, Math.min(maxD, sdOrig || 1));
+          const payIso = `${curYM}-${pad2(payD)}`;
+          const sSlot = byDay(payD);
+          const paidSet = Array.isArray(tx.paidRounds) ? tx.paidRounds.map(Number) : [];
+          const isPaidRound = paidSet.includes(roundIdx);
+          const instItem = {
+            id: `cf_inst_${tx.id}_r${roundIdx}`,
+            date: payIso,
+            title: `${isPaidRound ? '' : '(예) '}${depTitle} ${roundIdx}/${totalR}회차 납입`,
+            sub: (fLabel ? `출금계좌: ${fLabel} · ` : '') + (isPaidRound ? '납입완료(회차 체크됨)' : '정기적금 월 납입 예정'),
+            amount: monthlyAmt,
+            isProjected: !isPaidRound,
+            kind: 'installment_pay'
+          };
+          if (isPaidRound) {
+            sSlot.expenses.push(instItem);
+            sSlot.expenseSum += monthlyAmt;
+          } else {
+            sSlot.projExpenses.push(instItem);
+            sSlot.projExpenseSum += monthlyAmt;
+          }
+        }
+      } else {
+        const startAmt = Math.round(Number(tx.amount) || 0);
+        if (startDt && startDt.startsWith(curYM) && startAmt > 0) {
+          const sd = Math.max(1, Math.min(maxD, Number(startDt.slice(8, 10)) || 1));
+          const sSlot = byDay(sd);
+          const isFutureStart = startDt > todayIso;
+          const startItem = {
+            id: `cf_dep_start_${tx.id}`,
+            date: startDt,
+            title: `${isFutureStart ? '(예) ' : ''}${depTitle} 가입 출금`,
+            sub: fLabel ? `출금계좌: ${fLabel}` : '예금 신규 가입 출금',
+            amount: startAmt,
+            isProjected: isFutureStart,
+            kind: 'deposit_start'
+          };
+          if (isFutureStart) {
+            sSlot.projExpenses.push(startItem);
+            sSlot.projExpenseSum += startAmt;
+          } else {
+            sSlot.expenses.push(startItem);
+            sSlot.expenseSum += startAmt;
+          }
         }
       }
 
@@ -631,21 +669,30 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         return;
       }
 
-      // Non-lease-deposit loans (일반대출 · 한도대출 실행/상환/이자) (v36.95)
+      // Non-lease-deposit loans (일반대출 · 한도대출 실행/상환/이자) (v37.01)
       if (act === 'repay') {
-        if (sDt.startsWith(curYM) && sDt > todayIso && amt > 0) {
+        if (sDt.startsWith(curYM) && amt > 0) {
           const d = Math.max(1, Math.min(maxD, Number(sDt.slice(8, 10)) || 1));
           const slot = byDay(d);
-          slot.projExpenses.push({
+          const payAcctLbl = (tx.payBank && tx.payAccount) ? `${tx.payBank} ${tx.payAccount}` : '';
+          const subTxt = (payAcctLbl ? `출금계좌: ${payAcctLbl}` : `${tx.bank || ''} ${tx.account || ''}`.trim()) + ((tx.memo || '').trim() ? ` · ${tx.memo.trim()}` : '');
+          const isFutRep = sDt > todayIso;
+          const repItem = {
             id: `cf_loan_rep_${tx.id}`,
             date: sDt,
-            title: `(예) ${tx.bank || ''} ${tx.account || '대출'} 상환`,
-            sub: (tx.memo || '').trim() || '예정 대출 원금 상환',
+            title: `${isFutRep ? '(예) ' : ''}${tx.bank || ''} ${tx.account || '대출'} 상환`,
+            sub: subTxt || '대출 상환',
             amount: amt,
-            isProjected: true,
+            isProjected: isFutRep,
             kind: 'loan_repay'
-          });
-          slot.projExpenseSum += amt;
+          };
+          if (isFutRep) {
+            slot.projExpenses.push(repItem);
+            slot.projExpenseSum += amt;
+          } else {
+            slot.expenses.push(repItem);
+            slot.expenseSum += amt;
+          }
         }
         return;
       }
@@ -705,33 +752,67 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         activeBal = Math.max(0, amt - repaid);
       }
 
-      // Monthly interest payment (if activeBal > 0 and rate > 0, strictly after start date)
-      if (activeBal > 0 && rate > 0) {
+      // Check if an explicit repay of SAME loan/category already exists in this month (v37.01)
+      const hasExplicitRepayThisMonth = debtTxs.some(r =>
+        r && r.action === 'repay' && String(r.startDate || '').startsWith(curYM) && (
+          (r.targetDebtId && r.targetDebtId === tx.id) ||
+          ((r.category || '') === (tx.category || '') && r.bank === tx.bank && r.account === tx.account)
+        )
+      );
+
+      // Monthly payment: 원리금균등(equal) / 원금균등(principal) -> 원금+이자, 만기일시/마통 -> 이자 (v37.01)
+      if (activeBal > 0 && !hasExplicitRepayThisMonth) {
         const payDay = Math.max(1, Math.min(maxD, Number(tx.payDay) || Number(sDt.slice(8, 10)) || 14));
         const payIso = `${curYM}-${pad2(payDay)}`;
         if (payIso > sDt && (!eDt || payIso <= eDt)) {
-          const monthlyInt = Math.round((activeBal * (rate / 100)) / 12);
-          if (monthlyInt > 0) {
+          const mRate = (rate / 100) / 12;
+          let totalMonths = 12;
+          if (sDt && eDt && eDt > sDt) {
+            const [lsy, lsm] = sDt.split('-').map(Number);
+            const [ley, lem] = eDt.split('-').map(Number);
+            if (lsy && lsm && ley && lem) totalMonths = Math.max(1, (ley - lsy) * 12 + (lem - lsm));
+          }
+          const acctHint = `${tx.bank || ''} ${tx.account || ''}`.trim();
+          let pmt = 0;
+          let pmtTitle = '';
+          let pmtSub = '';
+
+          if (rType === 'equal') {
+            if (mRate > 0) {
+              const pow = Math.pow(1 + mRate, totalMonths);
+              pmt = Math.round(amt * (mRate * pow) / (pow - 1));
+            } else {
+              pmt = Math.round(amt / totalMonths);
+            }
+            pmtTitle = `(예) ${tx.bank || ''} ${tx.account || '대출'} 원리금균등 상환`;
+            pmtSub = `연결계좌: ${acctHint} · 잔액 ${fmtNum(activeBal)}원 · 연 ${rate}%`;
+          } else if (rType === 'principal') {
+            const monPrin = Math.round(amt / totalMonths);
+            const monInt = Math.round(activeBal * mRate);
+            pmt = monPrin + monInt;
+            pmtTitle = `(예) ${tx.bank || ''} ${tx.account || '대출'} 원금균등 상환`;
+            pmtSub = `연결계좌: ${acctHint} · 원금 ${fmtNum(monPrin)} + 이자 ${fmtNum(monInt)}원 (연 ${rate}%)`;
+          } else if (rate > 0) {
+            pmt = Math.round(activeBal * mRate);
+            pmtTitle = `(예) ${tx.bank || ''} ${tx.account || '대출'} 이자`;
+            pmtSub = `연결계좌: ${acctHint} · 잔액 ${fmtNum(activeBal)}원 · 연 ${rate}%`;
+          }
+
+          if (pmt > 0) {
             const slot = byDay(payDay);
             slot.projExpenses.push({
-              id: `cf_loan_int_${tx.id}_${curYM}`,
+              id: `cf_loan_pmt_${tx.id}_${curYM}`,
               date: payIso,
-              title: `(예) ${tx.bank || ''} ${tx.account || '대출'} 이자`,
-              sub: `잔액 ${fmtNum(activeBal)}원 · 연 ${rate}%`,
-              amount: monthlyInt,
+              title: pmtTitle,
+              sub: pmtSub,
+              amount: pmt,
               isProjected: true,
               kind: 'loan_interest'
             });
-            slot.projExpenseSum += monthlyInt;
+            slot.projExpenseSum += pmt;
           }
         }
       }
-
-      // Bullet loan maturity principal repayment (skip if explicit future repay of SAME category exists in this month)
-      const hasExplicitRepayThisMonth = debtTxs.some(r =>
-        r && r.action === 'repay' && (r.category || '') === (tx.category || '') && r.bank === tx.bank && r.account === tx.account &&
-        String(r.startDate || '').startsWith(curYM)
-      );
       if (rType === 'bullet' && eDt && eDt.startsWith(curYM) && activeBal > 0 && !hasExplicitRepayThisMonth) {
         const d = Math.max(1, Math.min(maxD, Number(eDt.slice(8, 10)) || 1));
         const slot = byDay(d);
