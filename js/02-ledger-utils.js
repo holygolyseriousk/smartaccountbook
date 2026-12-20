@@ -3765,8 +3765,9 @@ function computeLoanInterestForMonth(loanTx, targetY, targetM, linkedRepays) {
   if (baseRem <= 0) return { balance: 0, interest: 0 };
 
   if (repayType === 'bullet') {
-    const isOverdue = !!(effEndYM && targetYM > effEndYM);
-    return { balance: baseRem, interest: Math.round(baseRem * rMon), rate: effRatePct, isOverdue };
+    // 만기일 경과(연장 미등록) 시 자동 만기상환 처리 (v37.02)
+    if (effEndYM && targetYM > effEndYM) return { balance: 0, interest: 0, rate: effRatePct, isOverdue: false };
+    return { balance: baseRem, interest: Math.round(baseRem * rMon), rate: effRatePct, isOverdue: false };
   }
 
   if (effEndYM && targetYM > effEndYM) return { balance: 0, interest: 0 };
@@ -3833,11 +3834,12 @@ function recomputeDebtLedgerAndFinanceCost() {
       tx._creditLineEvents = simCut.eventsLog;
       tx._lastSnapshotDate = simCut.lastSnapshotDate;
       tx._effectiveEndDate = simCut.endDate || tx.endDate || '';
-      tx._isClosed = !!simCut.isClosed;
-      tx._closedDate = simCut.closedDate || '';
-      tx._isFullyRepaid = !!simCut.isClosed;
-      tx._isOverdue = !simCut.isClosed && !!tx._effectiveEndDate && cutoffIso > tx._effectiveEndDate;
-      tx._repayModeLabel = simCut.isClosed ? '약정해지' : '';
+      const clExpiredZero = !simCut.isClosed && !!tx._effectiveEndDate && cutoffIso > tx._effectiveEndDate && simCut.balance <= 0;
+      tx._isClosed = !!simCut.isClosed || clExpiredZero;
+      tx._closedDate = simCut.closedDate || (clExpiredZero ? tx._effectiveEndDate : '');
+      tx._isFullyRepaid = !!tx._isClosed;
+      tx._isOverdue = !tx._isClosed && !!tx._effectiveEndDate && cutoffIso > tx._effectiveEndDate;
+      tx._repayModeLabel = simCut.isClosed ? '약정해지' : (clExpiredZero ? '만기종료' : '');
       if (isStarted && tx.category && tx.category !== '카드할부') {
         catBalanceSum[tx.category] = (catBalanceSum[tx.category] || 0) + simCut.balance;
       }
@@ -3857,31 +3859,34 @@ function recomputeDebtLedgerAndFinanceCost() {
     const origAmt = Number(tx.amount) || 0;
 
     let remBal = isStarted ? Math.max(0, origAmt - totalRepaid) : 0;
-    if (isStarted && tx.category !== '임대보증금' && (tx.repayType === 'equal' || tx.repayType === 'principal')) {
+    const isAutoMatured = isStarted && tx.category !== '임대보증금' && !!effEndDate && cutoffIso > effEndDate;
+    if (isAutoMatured) {
+      // 만기일 경과(연장 미등록) 시 기본 자동 만기상환 처리 (v37.02)
+      remBal = 0;
+    } else if (isStarted && tx.category !== '임대보증금' && (tx.repayType === 'equal' || tx.repayType === 'principal')) {
       const sched = computeLoanInterestForMonth(tx, cutoffY, cutoffM, repays);
-      if (effEndDate && cutoffIso > effEndDate) {
-        remBal = 0;
-      } else {
-        remBal = Math.max(0, Math.min(remBal, sched.balance));
-      }
+      remBal = Math.max(0, Math.min(remBal, sched.balance));
     }
 
     tx._remainingBalance = remBal;
-    tx._isFullyRepaid = isStarted && remBal <= 0 && (totalRepaid > 0 || (effEndDate && cutoffIso > effEndDate && (tx.repayType === 'equal' || tx.repayType === 'principal')));
-    tx._isOverdue = isStarted && !tx._isFullyRepaid && remBal > 0 && !!effEndDate && cutoffIso > effEndDate && (tx.repayType === 'bullet' || tx.category === '임대보증금');
+    tx._isFullyRepaid = isStarted && remBal <= 0 && (totalRepaid > 0 || isAutoMatured);
+    tx._isOverdue = isStarted && !tx._isFullyRepaid && remBal > 0 && !!effEndDate && cutoffIso > effEndDate && tx.category === '임대보증금';
     const lastRepay = repays.slice().sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''))[0];
-    tx._repayModeLabel = lastRepay ? (lastRepay.repayMode === 'early' ? '조기상환' : '만기상환') : '';
+    tx._repayModeLabel = lastRepay ? (lastRepay.repayMode === 'early' ? '조기상환' : '만기상환') : (isAutoMatured ? '만기상환' : '');
 
     if (isStarted && tx.category && tx.category !== '카드할부') {
       catBalanceSum[tx.category] = (catBalanceSum[tx.category] || 0) + remBal;
     }
 
-    // Compute cumulative interest from startDate up to cutoffYM (or full repayment month)
+    // Compute cumulative interest from startDate up to cutoffYM (or maturity/repayment month)
     let cumInt = 0;
     if (isStarted && tx.category !== '임대보증금' && tx.startDate && (Number(tx.rate) || 0) > 0) {
       const [sy, sm] = tx.startDate.split('-').map(Number);
-      const endLimitY = tx._isFullyRepaid && lastRepay && lastRepay.startDate ? Number(lastRepay.startDate.slice(0, 4)) : cutoffY;
-      const endLimitM = tx._isFullyRepaid && lastRepay && lastRepay.startDate ? Number(lastRepay.startDate.slice(5, 7)) : cutoffM;
+      const stopIso = (tx._isFullyRepaid && lastRepay && lastRepay.startDate)
+        ? lastRepay.startDate
+        : (isAutoMatured ? effEndDate : cutoffIso);
+      const endLimitY = Number(stopIso.slice(0, 4)) || cutoffY;
+      const endLimitM = Number(stopIso.slice(5, 7)) || cutoffM;
       let cy = sy, cm = sm, guard = 0;
       while ((cy < endLimitY || (cy === endLimitY && cm <= endLimitM)) && guard < 360) {
         const res = computeLoanInterestForMonth(tx, cy, cm, repays);
@@ -4414,10 +4419,14 @@ function computeDebtCatBalancesAsOf(cutoffIso, filterUserFn = null) {
       repays.forEach(r => { if (r.id) matchedChildIds.add(r.id); });
       const totalRepaid = repays.reduce((s, r) => s + (Number(r.amount) || 0), 0);
       remBal = Math.max(0, (Number(tx.amount) || 0) - totalRepaid);
-      if (tx.category !== '임대보증금' && (tx.repayType === 'equal' || tx.repayType === 'principal')) {
+      if (tx.category !== '임대보증금') {
         const effEnd = (resolveLoanEffectiveTermsAsOf(tx, allTxs, cutoffIso).endDate || tx.endDate || '');
-        const sched = computeLoanInterestForMonth(tx, cutoffY, cutoffM, repays);
-        remBal = (effEnd && cutoffIso > effEnd) ? 0 : Math.max(0, Math.min(remBal, sched.balance));
+        if (effEnd && cutoffIso > effEnd) {
+          remBal = 0;
+        } else if (tx.repayType === 'equal' || tx.repayType === 'principal') {
+          const sched = computeLoanInterestForMonth(tx, cutoffY, cutoffM, repays);
+          remBal = Math.max(0, Math.min(remBal, sched.balance));
+        }
       }
     }
     if (tx.category && tx.category !== '카드할부') {

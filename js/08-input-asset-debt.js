@@ -798,9 +798,11 @@ function renderDebtRecentLogs() {
 
   list.sort((a, b) => (a.startDate !== b.startDate ? (b.startDate || '').localeCompare(a.startDate || '') : (b.createdAt || 0) - (a.createdAt || 0)));
 
-  const netSum = list.reduce((s, t) => s + ((t.action || 'start') === 'repay' ? -1 : 1) * (Number(t.amount) || 0), 0);
+  const activeRemSum = list
+    .filter(t => (t.action || 'start') === 'start')
+    .reduce((s, t) => s + (t._remainingBalance !== undefined ? Math.max(0, Number(t._remainingBalance) || 0) : (Number(t.amount) || 0)), 0);
   const summaryEl = document.getElementById('debtFilterSummary');
-  if (summaryEl) summaryEl.textContent = `${list.length}건 · 순합계 ${fmtNum(netSum)}원`;
+  if (summaryEl) summaryEl.textContent = `${list.length}건 · 현재잔액 합계 ${fmtNum(activeRemSum)}원`;
 
   if (!list.length) {
     el.innerHTML = '<div style="color:var(--text-muted); font-size:12.5px; padding:12px 4px; text-align:center;">조건에 맞는 부채 내역이 없습니다.</div>';
@@ -841,7 +843,7 @@ function renderDebtRecentLogs() {
       ? `<span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">${tx.repayMode === 'early' ? '조기/수시상환' : '만기상환'}</span>`
       : '';
     const doneBadge = isFullyDone
-      ? `<span class="disposed-pill matured">${tx._isClosed ? '약정해지' : '상환완료'}</span>`
+      ? `<span class="disposed-pill matured">${tx._repayModeLabel || (tx._isClosed ? '약정해지' : '상환완료')}</span>`
       : ((isStart && tx._isOverdue) ? `<span class="overdue-pill">만기경과</span>` : '');
     const remBal = (isStart && tx._remainingBalance !== undefined) ? Number(tx._remainingBalance) : (Number(tx.amount) || 0);
     const remNote = (isStart && !isRent && !isFullyDone && (remBal !== (Number(tx.amount) || 0) || tx.repayType === 'credit_line'))
