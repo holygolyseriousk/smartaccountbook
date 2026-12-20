@@ -3902,3 +3902,70 @@
   padding-left: 4px;
   padding-right: 4px;
 }
+
+/* ================= v36.93: 현금흐름 툴바 중앙 연월(◀ YY.MM ▶) 네비게이터 ================= */
+.cf-toolbar {
+  display: grid !important;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+.cf-toolbar-right {
+  justify-content: flex-end;
+}
+.cf-month-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.cf-month-arrow {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.cf-month-arrow:hover {
+  border-color: var(--col-teal);
+  color: var(--col-teal);
+  background: var(--surface);
+}
+.cf-month-label {
+  min-width: 62px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(13, 148, 136, 0.35);
+  background: rgba(13, 148, 136, 0.08);
+  color: var(--col-teal);
+  font-size: 13.5px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+.cf-month-label:hover {
+  background: rgba(13, 148, 136, 0.16);
+}
+@media (max-width: 900px) {
+  .cf-toolbar {
+    display: flex !important;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .cf-month-nav {
+    order: -1;
+    width: 100%;
+    padding-bottom: 4px;
+    border-bottom: 1px dashed var(--border);
+  }
+}

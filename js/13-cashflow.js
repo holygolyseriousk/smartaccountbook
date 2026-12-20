@@ -727,13 +727,18 @@ function renderCashflowCalendarTab() {
         </div>
       </div>
 
-      <!-- 레이어 토글 & 규칙 관리 바 -->
+      <!-- 레이어 토글 · 연월 이동 · 규칙 관리 바 -->
       <div class="cf-toolbar">
         <div class="cf-layer-pills">
           <button type="button" class="cf-layer-pill ${cfLayerState.confirmed ? 'active' : ''}" data-cf-layer="confirmed">확정결제</button>
           <button type="button" class="cf-layer-pill ${cfLayerState.recurring ? 'active' : ''}" data-cf-layer="recurring">키워드 반복(예)</button>
           <button type="button" class="cf-layer-pill ${cfLayerState.incomeProj ? 'active' : ''}" data-cf-layer="incomeProj">수익 예정</button>
           <button type="button" class="cf-layer-pill ${cfLayerState.actualSpend ? 'active' : ''}" data-cf-layer="actualSpend">실사용액</button>
+        </div>
+        <div class="cf-month-nav">
+          <button type="button" class="cf-month-arrow" id="cfPrevMonthBtn" title="이전 달">◀</button>
+          <button type="button" class="cf-month-label" id="cfPickMonthBtn" title="클릭하여 연·월 선택">${String(y).slice(-2)}.${pad2(m)}</button>
+          <button type="button" class="cf-month-arrow" id="cfNextMonthBtn" title="다음 달">▶</button>
         </div>
         <div class="cf-toolbar-right">
           <span class="cf-legend-mini"><span style="color:var(--col-income);">● 수입</span> · <span style="color:var(--col-expense);">● 지출</span> · <span style="color:var(--text-muted);"><i>(예)</i> 예정</span></span>
@@ -761,6 +766,43 @@ function renderCashflowCalendarTab() {
       </div>
     </div>
   `;
+
+  // Bind month navigation (syncs top-right currentYear/currentMonth/currentDay)
+  const applyCashflowTargetYM = (ny, nm) => {
+    const curDay = Math.max(1, Number(state.currentDay) || new Date().getDate());
+    const maxDayNext = typeof daysInMonth === 'function' ? daysInMonth(ny, nm) : new Date(ny, nm, 0).getDate();
+    state.currentYear = ny;
+    state.currentMonth = nm;
+    state.currentDay = Math.min(curDay, maxDayNext);
+    if (typeof recomputeAllDerivedLedgers === 'function') recomputeAllDerivedLedgers();
+    saveState();
+    if (typeof renderAll === 'function') renderAll();
+    else renderCashflowCalendarTab();
+  };
+  const prevMoBtn = document.getElementById('cfPrevMonthBtn');
+  if (prevMoBtn) {
+    prevMoBtn.addEventListener('click', () => {
+      const prev = typeof getPrevYM === 'function' ? getPrevYM(y, m, 1) : (m === 1 ? { y: y - 1, m: 12 } : { y, m: m - 1 });
+      applyCashflowTargetYM(prev.y, prev.m);
+    });
+  }
+  const nextMoBtn = document.getElementById('cfNextMonthBtn');
+  if (nextMoBtn) {
+    nextMoBtn.addEventListener('click', () => {
+      const ny = m === 12 ? y + 1 : y;
+      const nm = m === 12 ? 1 : m + 1;
+      applyCashflowTargetYM(ny, nm);
+    });
+  }
+  const pickMoBtn = document.getElementById('cfPickMonthBtn');
+  if (pickMoBtn && typeof openYearMonthPicker === 'function') {
+    pickMoBtn.addEventListener('click', () => {
+      openYearMonthPicker(ymKey(y, m), pickedYM => {
+        const [py, pm] = String(pickedYM || '').split('-').map(Number);
+        if (py && pm) applyCashflowTargetYM(py, pm);
+      });
+    });
+  }
 
   // Bind layer toggles
   host.querySelectorAll('[data-cf-layer]').forEach(btn => {
