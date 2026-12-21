@@ -646,6 +646,28 @@ function refreshStorageStatusUI(withEstimate = false) {
     }
   }
 
+  const bMeta = typeof loadBackupMeta === 'function' ? loadBackupMeta() : {};
+  const restAtEl = document.getElementById('storageLastRestoreVal');
+  const restStampEl = document.getElementById('storageRestoredStampVal');
+  const restFileEl = document.getElementById('storageRestoredFileVal');
+  const lastExpEl = document.getElementById('storageLastExportVal');
+  if (restAtEl) {
+    restAtEl.textContent = bMeta.lastRestoredAt ? formatLocalDateTime(bMeta.lastRestoredAt) : '기록 없음';
+  }
+  if (restStampEl) {
+    restStampEl.textContent = bMeta.restoredFileStamp || '-';
+  }
+  if (restFileEl) {
+    restFileEl.textContent = bMeta.restoredFileName ? `파일: ${bMeta.restoredFileName}` : '파일: -';
+    restFileEl.title = bMeta.restoredFileName || '';
+  }
+  if (lastExpEl) {
+    lastExpEl.textContent = bMeta.lastExportedAt ? formatLocalDateTime(bMeta.lastExportedAt) : '-';
+  }
+  if (tileBadge && !snap.lastError && snap.engine === 'indexeddb' && bMeta.restoredFileStamp) {
+    tileBadge.textContent = `IDB · 복구 ${bMeta.restoredFileStamp.slice(0, 14)}`;
+  }
+
   const errBox = document.getElementById('storageErrorBox');
   if (errBox) {
     if (snap.lastError) {
@@ -880,6 +902,59 @@ let selectedExportCats = new Set(ALL_TX_TYPES);
 let dataExpStartIso = '';
 let dataExpEndIso = '';
 let pendingImportTxPayload = null;
+let pendingImportFileName = '';
+const BACKUP_META_STORAGE_KEY = 'smartview_backup_meta_v1';
+
+function loadBackupMeta() {
+  try {
+    const raw = localStorage.getItem(BACKUP_META_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveBackupMeta(patch) {
+  const next = Object.assign({}, loadBackupMeta(), patch || {});
+  try {
+    localStorage.setItem(BACKUP_META_STORAGE_KEY, JSON.stringify(next));
+  } catch (e) {}
+  return next;
+}
+
+function formatLocalDateTime(isoStr, withSec = false) {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = String(d.getFullYear()).slice(2);
+  const mo = pad2(d.getMonth() + 1);
+  const day = pad2(d.getDate());
+  const hh = pad2(d.getHours());
+  const mm = pad2(d.getMinutes());
+  const ss = pad2(d.getSeconds());
+  return withSec ? `${y}.${mo}.${day} ${hh}:${mm}:${ss}` : `${y}.${mo}.${day} ${hh}:${mm}`;
+}
+
+function parseBackupTimestampFromFilename(filename) {
+  const name = String(filename || '');
+  // 예: smartview_통합백업_20261222_073512.txt 또는 (1) 접미사 포함
+  let m = name.match(/(20\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})?/);
+  if (m) {
+    const [, y, mo, d, hh, mm, ss = ''] = m;
+    return `${y.slice(2)}.${mo}.${d} ${hh}:${mm}${ss ? `:${ss}` : ''}`;
+  }
+  // 예: 2026-12-22_07-35-12
+  m = name.match(/(20\d{2})[-.](\d{2})[-.](\d{2})[_ T-](\d{2})[-:](\d{2})(?:[-:](\d{2}))?/);
+  if (m) {
+    const [, y, mo, d, hh, mm, ss = ''] = m;
+    return `${y.slice(2)}.${mo}.${d} ${hh}:${mm}${ss ? `:${ss}` : ''}`;
+  }
+  return '';
+}
+
+function escBackupHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
 function getBackupDateTimeStamp() {
   const now = new Date();
@@ -913,6 +988,7 @@ function setDataSubTab(tabKey) {
     if (panel) panel.classList.toggle('active', k === tabKey);
   });
   if (tabKey === 'backup') {
+    updateFullBackupSummary();
     updateSettingsExportSummary();
     updateTxExportSummary();
   }
@@ -967,16 +1043,69 @@ function initDataManagementModal() {
   document.getElementById('dataExpStartDisp').textContent = formatCompactDateDisplay(dataExpStartIso);
   document.getElementById('dataExpEndDisp').textContent = formatCompactDateDisplay(dataExpEndIso);
   pendingImportTxPayload = null;
+  pendingImportFileName = '';
   document.getElementById('importTxFileInput').value = '';
   document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
   document.getElementById('confirmImportTxBtn').disabled = true;
   const modeWrap = document.getElementById('dataImportModeWrap');
   if (modeWrap) modeWrap.style.display = 'none';
+  updateFullBackupSummary();
   updateSettingsExportPillsUI();
   updateSettingsExportSummary();
   updateExportCatPillsUI();
   updateTxExportSummary();
   refreshStorageStatusUI(true);
+}
+
+/* ---- 0) 통합 전체 백업 (설정 + 입력데이터 + 시뮬레이션 단일 파일) (v37.14) ---- */
+function buildFullBackupPayload() {
+  ensureCategoryHierarchy(state);
+  ensureTaxCategoryRules(state);
+  const txCount = ALL_TX_TYPES.reduce((s, k) => s + ((state[DATA_TX_META[k].key] || []).length), 0);
+  const catCount = ['income', 'expense', 'asset', 'debt']
+    .reduce((s, sec) => s + ((state.categories[sec] || []).length), 0);
+  const compactState = typeof buildCompactStateForStorage === 'function'
+    ? buildCompactStateForStorage(state)
+    : JSON.parse(JSON.stringify(state));
+
+  return {
+    type: 'smartview_full_v1',
+    appVersion: 'v37.14',
+    exportedAt: new Date().toISOString(),
+    summary: {
+      txCount,
+      catCount,
+      acctCount: (state.accountHierarchy || []).length,
+      userCount: (state.users || []).length
+    },
+    state: compactState
+  };
+}
+
+function updateFullBackupSummary() {
+  const el = document.getElementById('dataFullBackupSummary');
+  if (!el) return;
+  const txCount = ALL_TX_TYPES.reduce((s, k) => s + ((state[DATA_TX_META[k].key] || []).length), 0);
+  const acctCnt = (state.accountHierarchy || []).length;
+  const userCnt = (state.users || []).length;
+  el.innerHTML = `<span>포함: <strong style="color:var(--col-teal);">거래 ${txCount.toLocaleString('ko-KR')}건 · 금융사 ${acctCnt}개 · 사용자 ${userCnt}명 · 전체 설정/시뮬</strong></span><span style="font-size:11px; color:var(--text-muted);">.txt 1개</span>`;
+}
+
+const exportFullTxtBtnEl = document.getElementById('exportFullTxtBtn');
+if (exportFullTxtBtnEl) {
+  exportFullTxtBtnEl.addEventListener('click', () => {
+    const payload = buildFullBackupPayload();
+    const stamp = getBackupDateTimeStamp();
+    const filename = `smartview_통합백업_${stamp}.txt`;
+    downloadTextFile(filename, JSON.stringify(payload));
+    saveBackupMeta({
+      lastExportedAt: payload.exportedAt,
+      lastExportFileName: filename,
+      lastExportType: 'full'
+    });
+    refreshStorageStatusUI(false);
+    showToast(`통합 백업(${payload.summary.txCount}건)이 '${filename}' 파일로 저장되었습니다.`);
+  });
 }
 
 /* ---- 1) 현재 설정 세팅값 텍스트 백업 / 복원 ---- */
@@ -1121,7 +1250,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.13',
+    appVersion: 'v37.14',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1356,6 +1485,8 @@ document.getElementById('exportSettingsTxtBtn').addEventListener('click', () => 
   const stamp = getBackupDateTimeStamp();
   const filename = `smartview_기본설정_${tag}_${stamp}.txt`;
   downloadTextFile(filename, JSON.stringify(payload, null, 2));
+  saveBackupMeta({ lastExportedAt: payload.exportedAt, lastExportFileName: filename, lastExportType: 'settings' });
+  refreshStorageStatusUI(false);
   showToast(`기본설정(${tag})이 '${filename}' 파일로 백업되었습니다.`);
 });
 
@@ -1558,7 +1689,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.13',
+    appVersion: 'v37.14',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1571,6 +1702,8 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
   const nowStamp = getBackupDateTimeStamp();
   const filename = `smartview_입력데이터_${catTag}_${range.tag}_${nowStamp}.txt`;
   downloadTextFile(filename, JSON.stringify(payload, null, 2));
+  saveBackupMeta({ lastExportedAt: payload.exportedAt, lastExportFileName: filename, lastExportType: 'data' });
+  refreshStorageStatusUI(false);
   showToast(`입력데이터 ${total}건이 '${filename}' 파일로 저장되었습니다.`);
 });
 
@@ -1581,11 +1714,36 @@ document.getElementById('pickImportTxFileBtn').addEventListener('click', () => {
 document.getElementById('importTxFileInput').addEventListener('change', e => {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
+  pendingImportFileName = file.name || '';
   const modeWrap = document.getElementById('dataImportModeWrap');
   const reader = new FileReader();
   reader.onload = () => {
     try {
       const parsed = JSON.parse(String(reader.result || ''));
+      const fStamp = parseBackupTimestampFromFilename(file.name) || formatLocalDateTime(parsed && parsed.exportedAt, true) || '';
+
+      if (parsed && parsed.type === 'smartview_full_v1' && parsed.state && typeof parsed.state === 'object') {
+        const testNorm = typeof normalizeLoadedState === 'function'
+          ? normalizeLoadedState(JSON.parse(JSON.stringify(parsed.state)))
+          : parsed.state;
+        if (!testNorm) {
+          pendingImportTxPayload = null;
+          pendingImportFileName = '';
+          if (modeWrap) modeWrap.style.display = 'none';
+          document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">통합 백업 데이터 구조가 올바르지 않습니다.</span>`;
+          document.getElementById('confirmImportTxBtn').disabled = true;
+          return;
+        }
+        const txCnt = ALL_TX_TYPES.reduce((s, k) => s + ((testNorm[DATA_TX_META[k].key] || []).length), 0);
+        pendingImportTxPayload = parsed;
+        if (modeWrap) modeWrap.style.display = 'none';
+        document.getElementById('importTxFileInfo').innerHTML =
+          `<strong>${escBackupHtml(file.name)}</strong> [통합 전체 백업]<br/>` +
+          `<span style="color:var(--col-teal);">${fStamp ? `백업 시점: ${fStamp} · ` : ''}거래 ${txCnt.toLocaleString('ko-KR')}건 · 금융사 ${(testNorm.accountHierarchy || []).length}개</span>`;
+        document.getElementById('confirmImportTxBtn').disabled = false;
+        return;
+      }
+
       if (parsed && parsed.type === 'smartview_settings_v1' && parsed.settings) {
         const cfg = parsed.settings;
         const secLabels = [];
@@ -1646,14 +1804,93 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     return;
   }
 
+  // Case 0: Unified Full Backup (.txt) (v37.14)
+  if (pendingImportTxPayload.type === 'smartview_full_v1' && pendingImportTxPayload.state) {
+    const fileStamp = parseBackupTimestampFromFilename(pendingImportFileName)
+      || formatLocalDateTime(pendingImportTxPayload.exportedAt, true)
+      || '시각 미상';
+    if (!confirm(`통합 백업본(${fileStamp})으로 현재 기기의 모든 설정과 데이터를 교체하시겠습니까?`)) return;
+
+    const restored = typeof normalizeLoadedState === 'function'
+      ? normalizeLoadedState(JSON.parse(JSON.stringify(pendingImportTxPayload.state)))
+      : JSON.parse(JSON.stringify(pendingImportTxPayload.state));
+    if (!restored) {
+      showToast('통합 백업 데이터를 해석하지 못했습니다.', { type: 'error', duration: 4800 });
+      return;
+    }
+    state = restored;
+    ensureCategoryHierarchy(state);
+    ensureTaxCategoryRules(state);
+    syncAccountRegistryToApp(state);
+    recomputeAllDerivedLedgers();
+
+    const saveRes = typeof flushSaveState === 'function'
+      ? await flushSaveState({ forceToast: true })
+      : (saveState(), { ok: true });
+
+    if (!saveRes || saveRes.ok !== false) {
+      saveBackupMeta({
+        lastRestoredAt: new Date().toISOString(),
+        restoredFileName: pendingImportFileName || '(파일명 없음)',
+        restoredFileStamp: fileStamp,
+        restoredType: 'full',
+        restoredAppVersion: pendingImportTxPayload.appVersion || ''
+      });
+    }
+
+    if (typeof resetExpEditMode === 'function') resetExpEditMode();
+    if (typeof resetIncEditMode === 'function') resetIncEditMode();
+    if (typeof resetPayrollEditMode === 'function') resetPayrollEditMode();
+    if (typeof resetDebtEditMode === 'function') resetDebtEditMode();
+    if (typeof resetAssetEditMode === 'function') resetAssetEditMode();
+    if (typeof resetSecEditMode === 'function') resetSecEditMode();
+    if (typeof resetGenEditMode === 'function') resetGenEditMode();
+    renderAll();
+
+    pendingImportTxPayload = null;
+    pendingImportFileName = '';
+    document.getElementById('importTxFileInput').value = '';
+    document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
+    document.getElementById('confirmImportTxBtn').disabled = true;
+    const modeWrap0 = document.getElementById('dataImportModeWrap');
+    if (modeWrap0) modeWrap0.style.display = 'none';
+    updateFullBackupSummary();
+    updateSettingsExportSummary();
+    updateTxExportSummary();
+    refreshStorageStatusUI(true);
+
+    if (saveRes && !saveRes.ok) {
+      showToast(`통합 복구 후 저장 실패: ${saveRes.error || '저장소 오류'}`, { type: 'error', duration: 5400 });
+    } else {
+      showToast(`통합 백업(${fileStamp})이 복구되어 저장되었습니다.`);
+    }
+    return;
+  }
+
   // Case A: Settings Backup (.txt)
   if (pendingImportTxPayload.type === 'smartview_settings_v1' && pendingImportTxPayload.settings) {
     if (!confirm('선택한 기본설정 .txt 파일로 해당 설정 항목을 복구하시겠습니까?')) return;
+    const setStamp = parseBackupTimestampFromFilename(pendingImportFileName)
+      || formatLocalDateTime(pendingImportTxPayload.exportedAt, true)
+      || '시각 미상';
+    const setFname = pendingImportFileName || '(파일명 없음)';
+    const setVer = pendingImportTxPayload.appVersion || '';
     applySettingsBackupPayload(pendingImportTxPayload);
     const setSaveRes = typeof flushSaveState === 'function' ? await flushSaveState({ forceToast: true }) : { ok: true };
+    if (!setSaveRes || setSaveRes.ok !== false) {
+      saveBackupMeta({
+        lastRestoredAt: new Date().toISOString(),
+        restoredFileName: setFname,
+        restoredFileStamp: setStamp,
+        restoredType: 'settings',
+        restoredAppVersion: setVer
+      });
+    }
     pendingImportTxPayload = null;
+    pendingImportFileName = '';
     document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
     document.getElementById('confirmImportTxBtn').disabled = true;
+    updateFullBackupSummary();
     updateSettingsExportSummary();
     refreshStorageStatusUI(true);
     if (setSaveRes && !setSaveRes.ok) {
@@ -1890,11 +2127,25 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
   resetSecEditMode();
   renderAll();
 
+  if (!saveRes || saveRes.ok !== false) {
+    const txStamp = parseBackupTimestampFromFilename(pendingImportFileName)
+      || formatLocalDateTime(pendingImportTxPayload && pendingImportTxPayload.exportedAt, true)
+      || '시각 미상';
+    saveBackupMeta({
+      lastRestoredAt: new Date().toISOString(),
+      restoredFileName: pendingImportFileName || '(파일명 없음)',
+      restoredFileStamp: txStamp,
+      restoredType: 'data',
+      restoredAppVersion: (pendingImportTxPayload && pendingImportTxPayload.appVersion) || ''
+    });
+  }
   pendingImportTxPayload = null;
+  pendingImportFileName = '';
   document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
   document.getElementById('confirmImportTxBtn').disabled = true;
   const modeWrap = document.getElementById('dataImportModeWrap');
   if (modeWrap) modeWrap.style.display = 'none';
+  updateFullBackupSummary();
   updateTxExportSummary();
   refreshStorageStatusUI(true);
   if (saveRes && !saveRes.ok) {
