@@ -1764,7 +1764,7 @@
       max-width: 1760px;
       margin-left: auto;
       margin-right: auto;
-      padding: 18px 0 132px !important;
+      padding: 74px 0 132px !important;
     }
     .dash-annual-chart-box svg {
       max-height: 255px;
@@ -3968,4 +3968,17 @@
     padding-bottom: 4px;
     border-bottom: 1px dashed var(--border);
   }
+}
+
+/* ================= v37.06: 투자분석 하위 3탭 1줄 고정 정렬 ================= */
+#investSubTabs.analysis-sub-bar {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 6px;
+}
+#investSubTabs .analysis-sub-btn {
+  min-width: 0;
+  white-space: nowrap;
+  padding-left: 6px;
+  padding-right: 6px;
 }
