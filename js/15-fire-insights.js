@@ -1,6 +1,6 @@
-/* js/15-fire-insights.js — #2 순자산 목표·은퇴·연금/ISA 인출 시뮬레이터 & #3 대시보드 고정비·이상지출 인사이트 (v37.07) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연봉상승률·DC 1/12·국민연금 자동추산·필요수익률 역산) & #3 대시보드 인사이트 (v37.10) */
 
-/* ================= #2. 순자산 목표 & 은퇴·연금 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
+/* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
 function getActiveLeaseMonthlyRentTotal() {
   const leases = (state.leaseContracts || []).filter(l => l && l.status === 'active');
@@ -14,6 +14,29 @@ function getActiveLeaseMonthlyRentTotal() {
     }
   });
   return Math.round(sum);
+}
+
+function getBaseSalary2026Auto() {
+  // 1) 2026년 급여명세서 세전 급여 연환산 우선
+  const p26 = (state.payrollRecords || []).filter(p => p && String(p.payYM || '').startsWith('2026-'));
+  if (p26.length > 0) {
+    const months = new Set(p26.map(p => p.payYM).filter(Boolean));
+    const grossSum = p26.reduce((s, p) => s + (Number(p.grossPay) || 0), 0);
+    if (grossSum > 0) {
+      return { amount: Math.round((grossSum / Math.max(1, months.size)) * 12), source: `2026 급여명세서(${months.size}개월)` };
+    }
+  }
+  if (Number(state.dsrSalaryOverride) > 0) return { amount: Math.round(Number(state.dsrSalaryOverride)), source: 'DSR 기준연봉' };
+  if (Number(state.annualSalaryOverride) > 0) return { amount: Math.round(Number(state.annualSalaryOverride)), source: '연말정산 기준연봉' };
+  const allPay = (state.payrollRecords || []).slice(-12);
+  if (allPay.length > 0) {
+    const months = new Set(allPay.map(p => p.payYM).filter(Boolean));
+    const grossSum = allPay.reduce((s, p) => s + (Number(p.grossPay) || 0), 0);
+    if (grossSum > 0) {
+      return { amount: Math.round((grossSum / Math.max(1, months.size)) * 12), source: '최근 급여명세서' };
+    }
+  }
+  return { amount: 80000000, source: '기본값(8,000만)' };
 }
 
 function getAutoPensionAndIsaBuckets() {
@@ -63,7 +86,6 @@ function getAutoPensionAndIsaBuckets() {
 
 function getActualUserFinanceSnapshot() {
   const { currentYear: y, currentMonth: m } = state;
-  // 1) 최근 최대 12개월 실제 현금수입 / 지출 중앙값(Median · 일시적 고액지출 왜곡 방지) (v37.09)
   const calcMedian = (arr) => {
     if (!arr.length) return 0;
     const s = arr.slice().sort((a, b) => a - b);
@@ -89,7 +111,6 @@ function getActualUserFinanceSnapshot() {
   const avgSave = Math.max(0, avgCashInc - avgExp);
   const saveRatePct = avgCashInc > 0 ? (avgSave / avgCashInc) * 100 : 0;
 
-  // 2) 연금 · ISA 계좌별 실제 평가수익률 (보유 종목 매입가 대비 현재가)
   const penGrp = (state.assetDetails || []).find(g => g.catId === 'ast_pen' || g.type === 'pension');
   const secGrp = (state.assetDetails || []).find(g => g.catId === 'ast_sec' || g.type === 'securities');
   const bCost = { sevIrp: 0, dcSeed: 0, genIrp: 0, penSav: 0, isa: 0 };
@@ -154,30 +175,30 @@ function getActualUserFinanceSnapshot() {
 function getFireConfig() {
   const cfg = (state.fireSimConfig && typeof state.fireSimConfig === 'object') ? state.fireSimConfig : {};
   const autoRent = getActiveLeaseMonthlyRentTotal();
+  const autoSal = getBaseSalary2026Auto();
   return {
     curAge: Math.max(20, Math.min(80, Number(cfg.curAge) || 43)),
     retireAge: Math.max(30, Math.min(85, Number(cfg.retireAge) || 55)),
     lifeExpectancy: Math.max(65, Math.min(105, Number(cfg.lifeExpectancy) || 90)),
+    baseSalary2026: Number(cfg.baseSalary2026) > 0 ? Math.round(Number(cfg.baseSalary2026)) : autoSal.amount,
+    salarySource: Number(cfg.baseSalary2026) > 0 ? '직접입력' : autoSal.source,
+    salaryGrowthPct: cfg.salaryGrowthPct !== undefined ? Math.max(0, Math.min(15, Number(cfg.salaryGrowthPct) || 0)) : 3.0,
     monthlySave: cfg.monthlySave !== undefined ? Math.max(0, Number(cfg.monthlySave) || 0) : 2500000,
     targetNetWorth: Number(cfg.targetNetWorth) > 0 ? Number(cfg.targetNetWorth) : 2000000000,
     retireMonthlySpend: Number(cfg.retireMonthlySpend) > 0 ? Number(cfg.retireMonthlySpend) : 4000000,
-    postRetireRate: Number(cfg.postRetireRate) > 0 ? Number(cfg.postRetireRate) : 4.5,
     lumpYear: Math.max(0, Number(cfg.lumpYear) || 0),
     lumpAmount: Number(cfg.lumpAmount) || 0,
-    // 기타 월 현금흐름 (임대 월세 자동연동 + 배당/기타 직접입력)
     useAutoRent: cfg.useAutoRent !== false,
     extraMonthlyRent: cfg.extraMonthlyRent !== undefined ? Math.max(0, Number(cfg.extraMonthlyRent) || 0) : autoRent,
     extraMonthlyDiv: Math.max(0, Number(cfg.extraMonthlyDiv) || 0),
-    // 국민연금
     npsStartAge: Math.max(60, Math.min(70, Number(cfg.npsStartAge) || 65)),
-    npsMonthly: cfg.npsMonthly !== undefined ? Math.max(0, Number(cfg.npsMonthly) || 0) : 1300000,
-    // 전략 프리셋
-    preset: cfg.preset || 'min_tax', // 'min_tax' | 'div_50m' | 'bridge_focus' | 'custom'
-    // 계좌별 운용수익률(%) & 은퇴 후 연 인출률(%)
+    useAutoNps: cfg.useAutoNps !== false,
+    npsMonthlyManual: cfg.npsMonthlyManual !== undefined ? Math.max(0, Number(cfg.npsMonthlyManual) || 0) : 1300000,
+    preset: cfg.preset || 'min_tax',
     buckets: (() => {
       const defaults = {
         sevIrp: { rate: 4.5, annualAdd: 0,       drawRate: 8.0,  startAge: 55 },
-        dcSeed: { rate: 5.0, annualAdd: 5000000, drawRate: 5.0,  startAge: 55 },
+        dcSeed: { rate: 5.0, annualAdd: 0,       drawRate: 5.0,  startAge: 55 }, // DC는 연봉 1/12 자동 계산
         genIrp: { rate: 5.0, annualAdd: 3000000, drawRate: 4.0,  startAge: 55 },
         penSav: { rate: 5.5, annualAdd: 6000000, drawRate: 4.0,  startAge: 55 },
         isa:    { rate: 6.0, annualAdd: 0,       drawRate: 10.0, startAge: 55 }
@@ -191,6 +212,103 @@ function getFireConfig() {
   };
 }
 
+function projectDcAndNpsToRetire(cfg, autoBuckets) {
+  const yearsToRetire = Math.max(0, cfg.retireAge - cfg.curAge);
+  const g = (Number(cfg.salaryGrowthPct) || 0) / 100;
+  const dcRate = (Number(cfg.buckets.dcSeed && cfg.buckets.dcSeed.rate) || 5.0) / 100;
+
+  let dcVal = autoBuckets.dcSeed || 0;
+  let dcTotalAdd = 0;
+  let npsAccum = autoBuckets.npsTotal || 0;
+  const npsCapBase = 6170000; // 국민연금 기준소득월액 상한(약 617만원)
+  const dcYearlyList = [];
+
+  for (let yr = 1; yr <= yearsToRetire; yr++) {
+    const sal = cfg.baseSalary2026 * Math.pow(1 + g, yr - 1);
+    const dcAdd = Math.round(sal / 12); // DC(푸른씨앗) = 연봉의 1/12
+    dcYearlyList.push(dcAdd);
+    dcTotalAdd += dcAdd;
+    dcVal = dcVal * (1 + dcRate) + dcAdd;
+
+    // 국민연금: 본인 4.5% + 회사 4.5% = 9% (상한액 연 2% 물가연동 가정)
+    const capY = npsCapBase * Math.pow(1.02, yr - 1);
+    const monthlyBase = Math.min(capY, sal / 12);
+    npsAccum += Math.round(monthlyBase * 0.09 * 12);
+  }
+
+  // 은퇴 시점 국민연금 누적 납입액 기준 65세 예상 월 수령액 추정 (누적액의 약 1.05%/월 경험식)
+  const estNpsMonthly = Math.round(npsAccum * 0.0105);
+  return {
+    dcFirstYearAdd: Math.round(cfg.baseSalary2026 / 12),
+    dcLastYearAdd: dcYearlyList.length ? dcYearlyList[dcYearlyList.length - 1] : Math.round(cfg.baseSalary2026 / 12),
+    dcTotalAdd: Math.round(dcTotalAdd),
+    dcProjectedVal: Math.round(dcVal),
+    dcYearlyList,
+    npsProjectedTotal: Math.round(npsAccum),
+    estNpsMonthly
+  };
+}
+
+function solveRequiredPostRetireRate(retireNetWorth, cfg, effOtherMonthly, effNpsMonthly) {
+  const postYears = Math.max(1, cfg.lifeExpectancy - cfg.retireAge);
+  const evalEnd = (annualRatePct) => {
+    const rM = (annualRatePct / 100) / 12;
+    let cur = retireNetWorth;
+    for (let yr = 1; yr <= postYears; yr++) {
+      const age = cfg.retireAge + yr;
+      const monthlyIn = age >= cfg.npsStartAge ? (effOtherMonthly + effNpsMonthly) : effOtherMonthly;
+      const netDrawM = cfg.retireMonthlySpend - monthlyIn;
+      for (let mo = 0; mo < 12; mo++) {
+        cur = cur * (1 + rM) - netDrawM;
+      }
+    }
+    return cur;
+  };
+  if (evalEnd(0) >= 0) return 0.0;
+  if (evalEnd(25) < 0) return 25.0;
+  let lo = 0, hi = 25;
+  for (let i = 0; i < 45; i++) {
+    const mid = (lo + hi) / 2;
+    if (evalEnd(mid) >= 0) hi = mid;
+    else lo = mid;
+  }
+  return Number(hi.toFixed(2));
+}
+
+function solveRequiredOverallRate(curNetWorth, cfg, dcYearlyList, effOtherMonthly, effNpsMonthly) {
+  const totalYears = Math.max(1, cfg.lifeExpectancy - cfg.curAge);
+  const evalEnd = (annualRatePct) => {
+    const rM = (annualRatePct / 100) / 12;
+    let cur = curNetWorth;
+    for (let yr = 1; yr <= totalYears; yr++) {
+      const age = cfg.curAge + yr;
+      if (age <= cfg.retireAge) {
+        const dcAddM = (dcYearlyList[yr - 1] || 0) / 12;
+        for (let mo = 0; mo < 12; mo++) {
+          cur = cur * (1 + rM) + cfg.monthlySave + dcAddM;
+        }
+        if (cfg.lumpYear === yr && cfg.lumpAmount !== 0) cur += cfg.lumpAmount;
+      } else {
+        const monthlyIn = age >= cfg.npsStartAge ? (effOtherMonthly + effNpsMonthly) : effOtherMonthly;
+        const netDrawM = cfg.retireMonthlySpend - monthlyIn;
+        for (let mo = 0; mo < 12; mo++) {
+          cur = cur * (1 + rM) - netDrawM;
+        }
+      }
+    }
+    return cur;
+  };
+  if (evalEnd(0) >= 0) return 0.0;
+  if (evalEnd(25) < 0) return 25.0;
+  let lo = 0, hi = 25;
+  for (let i = 0; i < 45; i++) {
+    const mid = (lo + hi) / 2;
+    if (evalEnd(mid) >= 0) hi = mid;
+    else lo = mid;
+  }
+  return Number(hi.toFixed(2));
+}
+
 function applyFirePreset(presetKey) {
   const cfg = getFireConfig();
   cfg.preset = presetKey;
@@ -199,7 +317,7 @@ function applyFirePreset(presetKey) {
     cfg.retireMonthlySpend = 3800000;
     cfg.buckets = {
       sevIrp: { rate: 4.5, annualAdd: keepAdd('sevIrp', 0),       drawRate: 10.0, startAge: cfg.retireAge },
-      dcSeed: { rate: 5.0, annualAdd: keepAdd('dcSeed', 5000000), drawRate: 3.5,  startAge: cfg.retireAge },
+      dcSeed: { rate: 5.0, annualAdd: 0,                          drawRate: 3.5,  startAge: cfg.retireAge },
       genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), drawRate: 3.5,  startAge: cfg.retireAge },
       penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), drawRate: 3.5,  startAge: cfg.retireAge },
       isa:    { rate: 6.0, annualAdd: keepAdd('isa', 0),          drawRate: 10.0, startAge: cfg.retireAge }
@@ -209,7 +327,7 @@ function applyFirePreset(presetKey) {
     cfg.extraMonthlyDiv = Math.max(cfg.extraMonthlyDiv, 1500000);
     cfg.buckets = {
       sevIrp: { rate: 5.0, annualAdd: keepAdd('sevIrp', 0),       drawRate: 7.0, startAge: cfg.retireAge },
-      dcSeed: { rate: 5.5, annualAdd: keepAdd('dcSeed', 5000000), drawRate: 5.0, startAge: cfg.retireAge },
+      dcSeed: { rate: 5.5, annualAdd: 0,                          drawRate: 5.0, startAge: cfg.retireAge },
       genIrp: { rate: 5.5, annualAdd: keepAdd('genIrp', 3000000), drawRate: 5.0, startAge: cfg.retireAge },
       penSav: { rate: 6.0, annualAdd: keepAdd('penSav', 6000000), drawRate: 5.0, startAge: cfg.retireAge },
       isa:    { rate: 6.5, annualAdd: keepAdd('isa', 5000000),    drawRate: 6.0, startAge: cfg.retireAge }
@@ -218,7 +336,7 @@ function applyFirePreset(presetKey) {
     cfg.retireMonthlySpend = 4000000;
     cfg.buckets = {
       sevIrp: { rate: 4.5, annualAdd: keepAdd('sevIrp', 0),       drawRate: 12.0, startAge: cfg.retireAge },
-      dcSeed: { rate: 5.0, annualAdd: keepAdd('dcSeed', 5000000), drawRate: 4.0,  startAge: cfg.npsStartAge },
+      dcSeed: { rate: 5.0, annualAdd: 0,                          drawRate: 4.0,  startAge: cfg.npsStartAge },
       genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), drawRate: 4.0,  startAge: cfg.npsStartAge },
       penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), drawRate: 4.5,  startAge: cfg.npsStartAge },
       isa:    { rate: 6.0, annualAdd: keepAdd('isa', 5000000),    drawRate: 12.0, startAge: cfg.retireAge }
@@ -227,16 +345,15 @@ function applyFirePreset(presetKey) {
     const snap = getActualUserFinanceSnapshot();
     if (snap.avgSave > 0) cfg.monthlySave = snap.avgSave;
     if (snap.avgExp >= 500000) cfg.retireMonthlySpend = snap.avgExp;
-    cfg.postRetireRate = Number(Math.max(3.0, Math.min(6.5, snap.overallSimRate * 0.8)).toFixed(1));
     cfg.buckets = {
       sevIrp: { rate: snap.bucketRates.sevIrp.sim, annualAdd: keepAdd('sevIrp', 0),       drawRate: 8.0, startAge: cfg.retireAge },
-      dcSeed: { rate: snap.bucketRates.dcSeed.sim, annualAdd: keepAdd('dcSeed', 5000000), drawRate: 4.5, startAge: cfg.retireAge },
+      dcSeed: { rate: snap.bucketRates.dcSeed.sim, annualAdd: 0,                          drawRate: 4.5, startAge: cfg.retireAge },
       genIrp: { rate: snap.bucketRates.genIrp.sim, annualAdd: keepAdd('genIrp', 3000000), drawRate: 4.0, startAge: cfg.retireAge },
       penSav: { rate: snap.bucketRates.penSav.sim, annualAdd: keepAdd('penSav', 6000000), drawRate: 4.0, startAge: cfg.retireAge },
       isa:    { rate: snap.bucketRates.isa.sim,    annualAdd: keepAdd('isa', 0),          drawRate: 8.0, startAge: cfg.retireAge }
     };
     if (typeof showToast === 'function') {
-      showToast(`내 현황 반영 완료 (월저축 ${fmtCompact(cfg.monthlySave)} · 기대수익률 ${snap.overallSimRate}%)`);
+      showToast(`내 현황 반영 완료 (중앙값 월저축 ${fmtCompact(cfg.monthlySave)} · 수익률 ${snap.overallSimRate}%)`);
     }
   }
   state.fireSimConfig = cfg;
@@ -244,16 +361,20 @@ function applyFirePreset(presetKey) {
   renderGoalRetirementTab();
 }
 
-function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, accumRatePct) {
+function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, accumRatePct, postRatePct) {
   const yearsToRetire = Math.max(0, cfg.retireAge - cfg.curAge);
   const totalYears = Math.max(1, cfg.lifeExpectancy - cfg.curAge);
   const effRent = cfg.useAutoRent ? getActiveLeaseMonthlyRentTotal() : cfg.extraMonthlyRent;
   const effOtherMonthly = effRent + cfg.extraMonthlyDiv;
+  const effNpsMonthly = cfg.useAutoNps ? dcNps.estNpsMonthly : cfg.npsMonthlyManual;
 
-  // Project each pension/ISA bucket to retireAge (with annualAdd compound contributions) (v37.09)
   const projAtRetire = {};
-  let totalAnnualBucketAdd = 0;
+  let totalAnnualBucketAdd = dcNps.dcFirstYearAdd;
   ['sevIrp', 'dcSeed', 'genIrp', 'penSav', 'isa'].forEach(k => {
+    if (k === 'dcSeed') {
+      projAtRetire.dcSeed = dcNps.dcProjectedVal;
+      return;
+    }
     const bCfg = cfg.buckets[k] || { rate: 5, annualAdd: 0, drawRate: 4, startAge: cfg.retireAge };
     const startVal = autoBuckets[k] || 0;
     const annAdd = Math.max(0, Number(bCfg.annualAdd) || 0);
@@ -266,7 +387,6 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, accumRatePct
     projAtRetire[k] = Math.round(fvStart + fvAdd);
   });
 
-  // Annual draw estimates at retireAge
   const drawAtRetire = {};
   ['sevIrp', 'dcSeed', 'genIrp', 'penSav', 'isa'].forEach(k => {
     const bCfg = cfg.buckets[k] || { rate: 5, drawRate: 4, startAge: cfg.retireAge };
@@ -274,37 +394,35 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, accumRatePct
     drawAtRetire[k] = Math.round((projAtRetire[k] || 0) * dr);
   });
 
-  // Tax & Health Insurance check (사적연금 과세 = dcSeed + genIrp + penSav)
   const privateTaxableAnnual = (cfg.buckets.dcSeed.startAge <= cfg.retireAge ? drawAtRetire.dcSeed : 0)
     + (cfg.buckets.genIrp.startAge <= cfg.retireAge ? drawAtRetire.genIrp : 0)
     + (cfg.buckets.penSav.startAge <= cfg.retireAge ? drawAtRetire.penSav : 0);
   const taxFreeOrReducedAnnual = (cfg.buckets.sevIrp.startAge <= cfg.retireAge ? drawAtRetire.sevIrp : 0)
     + (cfg.buckets.isa.startAge <= cfg.retireAge ? drawAtRetire.isa : 0);
 
-  // If preset === 'min_tax', cap privateTaxableAnnual display note at 15M
   const bridgeMonthlyIn = Math.round((privateTaxableAnnual + taxFreeOrReducedAnnual) / 12) + effOtherMonthly;
   const post65PrivateAnnual = drawAtRetire.dcSeed + drawAtRetire.genIrp + drawAtRetire.penSav;
-  const post65MonthlyIn = Math.round((post65PrivateAnnual + drawAtRetire.sevIrp + drawAtRetire.isa) / 12) + effOtherMonthly + cfg.npsMonthly;
+  const post65MonthlyIn = Math.round((post65PrivateAnnual + drawAtRetire.sevIrp + drawAtRetire.isa) / 12) + effOtherMonthly + effNpsMonthly;
 
-  // Full life-cycle net worth curve (curAge -> lifeExpectancy)
   const pts = [{ age: cfg.curAge, val: Math.round(curNetWorth) }];
   let cur = curNetWorth;
   let retireNetWorth = Math.round(curNetWorth);
   let depletedAge = null;
   const rAccM = (accumRatePct / 100) / 12;
-  const rPostM = (cfg.postRetireRate / 100) / 12;
+  const rPostM = (postRatePct / 100) / 12;
 
   for (let yr = 1; yr <= totalYears; yr++) {
     const age = cfg.curAge + yr;
     if (age <= cfg.retireAge) {
+      const dcAddM = (dcNps.dcYearlyList[yr - 1] || 0) / 12;
       for (let mo = 0; mo < 12; mo++) {
-        cur = cur * (1 + rAccM) + cfg.monthlySave;
+        cur = cur * (1 + rAccM) + cfg.monthlySave + dcAddM;
       }
       if (cfg.lumpYear === yr && cfg.lumpAmount !== 0) cur += cfg.lumpAmount;
       if (age === cfg.retireAge) retireNetWorth = Math.round(cur);
     } else {
-      const monthlyIn = age >= cfg.npsStartAge ? (effOtherMonthly + cfg.npsMonthly) : effOtherMonthly;
-      const netDrawM = cfg.retireMonthlySpend - monthlyIn; // net withdrawal from portfolio
+      const monthlyIn = age >= cfg.npsStartAge ? (effOtherMonthly + effNpsMonthly) : effOtherMonthly;
+      const netDrawM = cfg.retireMonthlySpend - monthlyIn;
       for (let mo = 0; mo < 12; mo++) {
         cur = cur * (1 + rPostM) - netDrawM;
       }
@@ -323,6 +441,7 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, accumRatePct
     depletedAge,
     effRent,
     effOtherMonthly,
+    effNpsMonthly,
     projAtRetire,
     totalAnnualBucketAdd,
     drawAtRetire,
@@ -347,18 +466,31 @@ function renderGoalRetirementTab() {
   const cfg = getFireConfig();
   const autoBuckets = getAutoPensionAndIsaBuckets();
   const autoRent = getActiveLeaseMonthlyRentTotal();
-
   const snap = getActualUserFinanceSnapshot();
-  const simLow  = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, 3);
-  const simBase = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, cfg.preset === 'my_actual' ? snap.overallSimRate : 5);
-  const simHigh = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, 7);
-  const baseRateLabel = cfg.preset === 'my_actual' ? `내 현황 ${snap.overallSimRate}%` : '기본 5%';
+  const dcNps = projectDcAndNpsToRetire(cfg, autoBuckets);
 
-  const bridgeGap = simBase.bridgeMonthlyIn - cfg.retireMonthlySpend;
-  const post65Gap = simBase.post65MonthlyIn - cfg.retireMonthlySpend;
+  const effRent = cfg.useAutoRent ? autoRent : cfg.extraMonthlyRent;
+  const effOtherMonthly = effRent + cfg.extraMonthlyDiv;
+  const effNpsMonthly = cfg.useAutoNps ? dcNps.estNpsMonthly : cfg.npsMonthlyManual;
 
-  // Build life-cycle SVG (curAge -> lifeExpectancy) with retireAge vertical marker
-  const allVals = [...simLow.pts, ...simBase.pts, ...simHigh.pts].map(p => p.val).concat([cfg.targetNetWorth]);
+  // 역산 1: 은퇴 전·후 통합 필요 수익률 (납입금 + 퇴직시기 기준 90세까지 유지하기 위한 최소 연 수익률)
+  const reqOverallRate = solveRequiredOverallRate(curNetWorth, cfg, dcNps.dcYearlyList, effOtherMonthly, effNpsMonthly);
+
+  // 기준 축적 수익률로 은퇴 시점 자본 산출 후 -> 역산 2: 은퇴 후 필요 수익률
+  const baseAccRate = cfg.preset === 'my_actual' ? snap.overallSimRate : 5.0;
+  const simBasePre = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, baseAccRate, 4.0);
+  const reqPostRate = solveRequiredPostRetireRate(simBasePre.retireNetWorth, cfg, effOtherMonthly, effNpsMonthly);
+
+  // 그래프용 3개 곡선: 보수(3%), 필요수익률(역산 r*), 적극(7%)
+  const simLow  = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, 3.0, Math.max(3.0, reqPostRate));
+  const simReq  = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, reqOverallRate, reqOverallRate);
+  const simHigh = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, 7.0, Math.max(4.5, reqPostRate));
+
+  const bridgeGap = simReq.bridgeMonthlyIn - cfg.retireMonthlySpend;
+  const post65Gap = simReq.post65MonthlyIn - cfg.retireMonthlySpend;
+
+  // Build life-cycle SVG
+  const allVals = [...simLow.pts, ...simReq.pts, ...simHigh.pts].map(p => p.val);
   const maxV = Math.max(...allVals, 1);
   const hi = maxV * 1.08, lo = 0;
   const w = 640, h = 215, lx = 50, rx = 615, ty = 18, by = 182;
@@ -366,7 +498,6 @@ function renderGoalRetirementTab() {
   const mapX = (age) => lx + ((age - cfg.curAge) / spanAge) * (rx - lx);
   const mapY = (v) => by - ((v - lo) / Math.max(1, hi - lo)) * (by - ty);
   const toPoly = (arr) => arr.map(p => `${mapX(p.age).toFixed(1)},${mapY(p.val).toFixed(1)}`).join(' ');
-  const tgtY = mapY(cfg.targetNetWorth);
   const retX = mapX(cfg.retireAge);
   const npsX = mapX(cfg.npsStartAge);
 
@@ -375,21 +506,34 @@ function renderGoalRetirementTab() {
     xLabels.push(`<text x="${mapX(a).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text-muted)">${a}세</text>`);
   }
 
+  // 계좌별 목표 수익률 배분 가이드 (역산된 통합 필요수익률 reqOverallRate 기준)
+  const clampR = (v) => Number(Math.max(2.0, Math.min(12.0, v)).toFixed(1));
+  const suggestedRates = {
+    sevIrp: clampR(reqOverallRate - 1.0),
+    dcSeed: clampR(reqOverallRate - 0.5),
+    genIrp: clampR(reqOverallRate),
+    penSav: clampR(reqOverallRate + 0.5),
+    isa:    clampR(reqOverallRate + 1.0)
+  };
+
   const bucketMeta = [
-    { key: 'sevIrp', name: '퇴직금 IRP', tag: '퇴직세 감면 · 한도제외 · 건보료제외', col: '#0d9488' },
-    { key: 'dcSeed', name: '퇴직연금 DC (푸른씨앗)', tag: '사적연금 1,500만 한도 포함', col: '#2563eb' },
-    { key: 'genIrp', name: '일반 퇴직연금 / IRP', tag: '사적연금 1,500만 한도 포함', col: '#4f46e5' },
-    { key: 'penSav', name: '연금저축 1 · 2', tag: '사적연금 1,500만 한도 포함', col: '#7c3aed' },
-    { key: 'isa',    name: 'ISA 계좌', tag: '비과세·9.9% 분리 · 건보료제외', col: '#16a34a' }
+    { key: 'sevIrp', name: '퇴직금 IRP', tag: '퇴직세 감면 · 건보료제외', col: '#0d9488' },
+    { key: 'dcSeed', name: '퇴직연금 DC (푸른씨앗)', tag: `연봉 1/12 자동 (연 ${cfg.salaryGrowthPct}%↑)`, col: '#2563eb', isDcAuto: true },
+    { key: 'genIrp', name: '일반 퇴직연금 / IRP', tag: '사적연금 1,500만 한도', col: '#4f46e5' },
+    { key: 'penSav', name: '연금저축 1 · 2', tag: '사적연금 1,500만 한도', col: '#7c3aed' },
+    { key: 'isa',    name: 'ISA 계좌', tag: '비과세·9.9% · 건보료제외', col: '#16a34a' }
   ];
   const totalBucketCur = bucketMeta.reduce((s, b) => s + (autoBuckets[b.key] || 0), 0);
 
   const bucketRowsHtml = bucketMeta.map(b => {
     const curV = autoBuckets[b.key] || 0;
     const share = totalBucketCur > 0 ? (curV / totalBucketCur) * 100 : 0;
-    const bCfg = cfg.buckets[b.key] || { rate: 5, drawRate: 4, startAge: cfg.retireAge };
-    const retV = simBase.projAtRetire[b.key] || 0;
-    const annDraw = simBase.drawAtRetire[b.key] || 0;
+    const bCfg = cfg.buckets[b.key] || { rate: 5, annualAdd: 0, drawRate: 4, startAge: cfg.retireAge };
+    const retV = simReq.projAtRetire[b.key] || 0;
+    const annDraw = simReq.drawAtRetire[b.key] || 0;
+    const addCell = b.isDcAuto
+      ? `<div style="font-size:11px; font-weight:800; color:var(--col-asset);">${fmtCompact(dcNps.dcFirstYearAdd)}~${fmtCompact(dcNps.dcLastYearAdd)}</div><div style="font-size:9.5px; color:var(--text-muted);">연봉 1/12 자동</div>`
+      : `<input type="number" step="50" min="0" data-fb-add="${b.key}" value="${Math.round((Number(bCfg.annualAdd) || 0) / 10000)}" style="width:56px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />만`;
     return `
       <tr>
         <td>
@@ -400,18 +544,17 @@ function renderGoalRetirementTab() {
           <div style="font-weight:800;">${fmtCompact(curV)}</div>
           <div style="font-size:10px; color:var(--text-muted);">${share.toFixed(1)}%</div>
         </td>
+        <td style="text-align:center;">${addCell}</td>
         <td style="text-align:center;">
-          <input type="number" step="50" min="0" data-fb-add="${b.key}" value="${Math.round((Number(bCfg.annualAdd) || 0) / 10000)}" style="width:58px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />만
-        </td>
-        <td style="text-align:center;">
-          <input type="number" step="0.5" data-fb-rate="${b.key}" value="${bCfg.rate}" style="width:50px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />%
+          <input type="number" step="0.5" data-fb-rate="${b.key}" value="${bCfg.rate}" style="width:48px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />%
+          <div style="font-size:9.5px; color:var(--col-teal);">권장 ${suggestedRates[b.key]}%</div>
         </td>
         <td style="text-align:right; font-weight:800; color:${b.col}; font-variant-numeric:tabular-nums;">${fmtCompact(retV)}</td>
         <td style="text-align:center;">
-          <input type="number" step="0.5" data-fb-draw="${b.key}" value="${bCfg.drawRate}" style="width:52px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />%
+          <input type="number" step="0.5" data-fb-draw="${b.key}" value="${bCfg.drawRate}" style="width:48px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />%
         </td>
         <td style="text-align:center;">
-          <input type="number" min="55" max="75" data-fb-age="${b.key}" value="${bCfg.startAge}" style="width:48px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />세
+          <input type="number" min="55" max="75" data-fb-age="${b.key}" value="${bCfg.startAge}" style="width:46px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />세
         </td>
         <td style="text-align:right; font-weight:800; font-variant-numeric:tabular-nums;">
           <div>월 ${fmtCompact(Math.round(annDraw / 12))}</div>
@@ -420,6 +563,9 @@ function renderGoalRetirementTab() {
       </tr>
     `;
   }).join('');
+
+  const reqOverallTone = reqOverallRate <= 4.5 ? 'var(--col-income)' : (reqOverallRate <= 7.0 ? '#d97706' : 'var(--col-expense)');
+  const reqPostTone = reqPostRate <= 4.5 ? 'var(--col-income)' : (reqPostRate <= 7.0 ? '#d97706' : 'var(--col-expense)');
 
   container.innerHTML = `
     <!-- 전략 프리셋 바 -->
@@ -432,88 +578,92 @@ function renderGoalRetirementTab() {
         <button type="button" class="btn-mini ${cfg.preset === 'bridge_focus' ? 'accent' : ''}" data-fire-preset="bridge_focus">③ 55~64세 크레바스 집중</button>
       </div>
       <div style="width:100%; font-size:11px; color:var(--text-muted); padding-top:5px; border-top:1px dashed var(--border); display:flex; gap:12px; flex-wrap:wrap;">
-        <span>📊 <strong>내 실적 참고(${snap.validMonths}개월 중앙값 · 일시지출 제외):</strong> 월 저축 <strong style="color:var(--col-income);">${fmtCompact(snap.avgSave)}</strong> (저축률 ${snap.saveRatePct}%)</span>
+        <span>📊 <strong>내 실적 참고(${snap.validMonths}개월 중앙값):</strong> 월 저축 <strong style="color:var(--col-income);">${fmtCompact(snap.avgSave)}</strong> (${snap.saveRatePct}%)</span>
         <span>· 월 지출 <strong>${fmtCompact(snap.avgExp)}</strong></span>
-        <span>· 연금/ISA 평가수익률 <strong style="color:var(--col-asset);">${snap.rawOverallRet >= 0 ? '+' : ''}${snap.rawOverallRet}%</strong>${snap.rawOverallRet !== snap.overallSimRate ? ` (시뮬 반영 ${snap.overallSimRate}%)` : ''}</span>
+        <span>· 연금/ISA 평가수익률 <strong style="color:var(--col-asset);">${snap.rawOverallRet >= 0 ? '+' : ''}${snap.rawOverallRet}%</strong></span>
       </div>
     </div>
 
-    <!-- 상단 KPI 4칸 -->
+    <!-- 상단 핵심 결과 KPI 4칸 (역산된 목표 수익률이 메인 답!) -->
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(215px, 1fr)); gap:10px; margin-bottom:12px;">
-      <div class="kpi-card" style="--kpi-accent: var(--col-asset);">
-        <div class="kpi-label">${cfg.retireAge}세 은퇴 시점 예상 순자산 (${baseRateLabel})</div>
+      <div class="kpi-card" style="--kpi-accent: ${reqOverallTone};">
+        <div class="kpi-label">★ 목표 필요 수익률 (은퇴 전·후 통합 역산)</div>
         <div class="kpi-val-row">
-          <div class="kpi-val" style="color:var(--col-asset);">${fmtCompact(simBase.retireNetWorth)}원</div>
-          <div class="kpi-sub">현재 ${fmtCompact(curNetWorth)} · ${Math.max(0, cfg.retireAge - cfg.curAge)}년 후</div>
+          <div class="kpi-val" style="color:${reqOverallTone};">${reqOverallRate === 0 ? '0.0% (충분)' : `연 ${reqOverallRate.toFixed(2)}%`}</div>
+          <div class="kpi-sub">${cfg.retireAge}세 은퇴 · ${cfg.lifeExpectancy}세까지 월 ${fmtCompact(cfg.retireMonthlySpend)} 유지</div>
+        </div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent: ${reqPostTone};">
+        <div class="kpi-label">은퇴 후 필요 수익률 (${cfg.retireAge}→${cfg.lifeExpectancy}세)</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:${reqPostTone};">${reqPostRate === 0 ? '0.0% (원금충분)' : `연 ${reqPostRate.toFixed(2)}%`}</div>
+          <div class="kpi-sub">은퇴시점 자본 ${fmtCompact(simBasePre.retireNetWorth)} (연 ${baseAccRate}% 축적 시)</div>
+        </div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent: var(--col-asset);">
+        <div class="kpi-label">국민연금 자동추산 (${cfg.npsStartAge}세 개시)</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:var(--col-asset);">월 ${fmtCompact(effNpsMonthly)}원</div>
+          <div class="kpi-sub">${cfg.retireAge}세 누적예상 ${fmtCompact(dcNps.npsProjectedTotal)} (현재 ${fmtCompact(autoBuckets.npsTotal)})</div>
         </div>
       </div>
 
       <div class="kpi-card" style="--kpi-accent: ${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">
-        <div class="kpi-label">${cfg.retireAge}~${cfg.npsStartAge - 1}세 크레바스 월 현금흐름</div>
+        <div class="kpi-label">${cfg.retireAge}~${cfg.npsStartAge - 1}세 크레바스 월 흐름</div>
         <div class="kpi-val-row">
-          <div class="kpi-val" style="color:${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">${fmtCompact(simBase.bridgeMonthlyIn)}원/월</div>
-          <div class="kpi-sub">목표 대비 ${bridgeGap >= 0 ? '+' : '-'}${fmtCompact(Math.abs(bridgeGap))} (연금+ISA+기타)</div>
-        </div>
-      </div>
-
-      <div class="kpi-card" style="--kpi-accent: ${post65Gap >= 0 ? 'var(--col-income)' : 'var(--col-expense)'};">
-        <div class="kpi-label">${cfg.npsStartAge}세+ 국민연금 개시 후 월 흐름</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val" style="color:${post65Gap >= 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${fmtCompact(simBase.post65MonthlyIn)}원/월</div>
-          <div class="kpi-sub">국민연금 ${fmtCompact(cfg.npsMonthly)} 포함</div>
-        </div>
-      </div>
-
-      <div class="kpi-card" style="--kpi-accent: ${simBase.depletedAge ? 'var(--col-expense)' : 'var(--col-purple)'};">
-        <div class="kpi-label">${cfg.lifeExpectancy}세 시점 자산 유지 여부</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val" style="color:${simBase.depletedAge ? 'var(--col-expense)' : 'var(--col-purple)'};">${simBase.depletedAge ? `${simBase.depletedAge}세 고갈` : `${fmtCompact(simBase.endNetWorth)}원 잔여`}</div>
-          <div class="kpi-sub">은퇴 후 연 ${cfg.postRetireRate}% 운용 · 월 ${fmtCompact(cfg.retireMonthlySpend)} 지출</div>
+          <div class="kpi-val" style="color:${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">${fmtCompact(simReq.bridgeMonthlyIn)}원/월</div>
+          <div class="kpi-sub">65세+ 월 ${fmtCompact(simReq.post65MonthlyIn)} (목표 ${fmtCompact(cfg.retireMonthlySpend)})</div>
         </div>
       </div>
     </div>
 
     <!-- 세금 · 건보료 리스크 체크 바 -->
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
-      <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simBase.isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'}; border-color:${simBase.isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'};">
-        ${simBase.isPrivateOver15M ? '⚠ 사적연금 과세 인출 연 1,500만 초과' : '✓ 사적연금 저율분리과세(3.3~5.5%) 구간'} (연 ${fmtCompact(simBase.privateTaxableAnnual)})
+      <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simReq.isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'}; border-color:${simReq.isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'};">
+        ${simReq.isPrivateOver15M ? '⚠ 사적연금 과세 인출 연 1,500만 초과' : '✓ 사적연금 저율분리과세(3.3~5.5%) 구간'} (연 ${fmtCompact(simReq.privateTaxableAnnual)})
       </span>
-      <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simBase.isDivOver20M ? 'var(--col-expense)' : 'var(--col-teal)'}; border-color:${simBase.isDivOver20M ? 'var(--col-expense)' : 'var(--col-teal)'};">
-        ${simBase.isDivOver20M ? '⚠ 금융소득(배당) 연 2,000만 초과 (건보료·종소세 주의)' : '✓ 배당 금융소득종합과세 2,000만 이하'} (연 ${fmtCompact(cfg.extraMonthlyDiv * 12)})
+      <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-teal)'}; border-color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-teal)'};">
+        ${simReq.isDivOver20M ? '⚠ 배당 연 2,000만 초과 (건보료·종소세 주의)' : '✓ 배당 금융소득종합과세 2,000만 이하'} (연 ${fmtCompact(cfg.extraMonthlyDiv * 12)})
       </span>
       <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:var(--col-asset); border-color:var(--col-asset);">
-        비과세·감면 인출(ISA+퇴직금IRP): 연 ${fmtCompact(simBase.taxFreeOrReducedAnnual)} (건보료 제외)
+        DC(푸른씨앗) 은퇴까지 자동적립: 총 ${fmtCompact(dcNps.dcTotalAdd)} (연봉 1/12)
       </span>
     </div>
 
-    <!-- 은퇴 시점 · 생활비 · 기타 월 현금흐름 설정 패널 -->
+    <!-- 컨트롤 변수 설정 패널 (퇴직시기 · 연봉상승률 · 납입금 · 생활비 · 월세/국민연금) -->
     <div class="tax-salary-bar" style="margin-bottom:12px; flex-direction:column; align-items:stretch; gap:8px;">
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px;">
-        <label>현재 <input type="number" id="fireCurAge" min="20" max="80" value="${cfg.curAge}" style="width:48px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
-        <label>은퇴 <input type="number" id="fireRetAge" min="30" max="85" value="${cfg.retireAge}" style="width:48px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
-        <label>수명 <input type="number" id="fireLifeAge" min="65" max="105" value="${cfg.lifeExpectancy}" style="width:48px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
-        <label>월 저축 <input type="text" inputmode="numeric" id="fireSaveInp" value="${fmtNum(cfg.monthlySave)}" style="width:98px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
-        <label>은퇴 월생활비 <input type="text" inputmode="numeric" id="fireSpendInp" value="${fmtNum(cfg.retireMonthlySpend)}" style="width:98px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
-        <label>은퇴후 수익률 <input type="number" step="0.5" id="firePostRate" value="${cfg.postRetireRate}" style="width:48px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
+        <label>현재 <input type="number" id="fireCurAge" min="20" max="80" value="${cfg.curAge}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
+        <label>은퇴 <input type="number" id="fireRetAge" min="30" max="85" value="${cfg.retireAge}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
+        <label>수명 <input type="number" id="fireLifeAge" min="65" max="105" value="${cfg.lifeExpectancy}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
+        <label>26년 연봉 <input type="text" inputmode="numeric" id="fireSal26Inp" value="${fmtNum(cfg.baseSalary2026)}" style="width:105px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
+        <label>연봉상승률 <input type="number" step="0.5" id="fireSalGrowInp" value="${cfg.salaryGrowthPct}" style="width:48px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
+        <label>월 저축 <input type="text" inputmode="numeric" id="fireSaveInp" value="${fmtNum(cfg.monthlySave)}" style="width:94px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
+        <label>은퇴 월생활비 <input type="text" inputmode="numeric" id="fireSpendInp" value="${fmtNum(cfg.retireMonthlySpend)}" style="width:94px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
       </div>
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; padding-top:6px; border-top:1px dashed var(--border);">
         <label style="display:inline-flex; align-items:center; gap:4px; font-weight:700; color:var(--col-teal);">
-          <input type="checkbox" id="fireAutoRentChk" ${cfg.useAutoRent ? 'checked' : ''} /> 부동산 월세 자동연동 (${fmtNum(autoRent)}원)
+          <input type="checkbox" id="fireAutoRentChk" ${cfg.useAutoRent ? 'checked' : ''} /> 월세 자동(${fmtCompact(autoRent)})
         </label>
-        <label>월세 직접 <input type="text" inputmode="numeric" id="fireRentInp" value="${fmtNum(cfg.useAutoRent ? autoRent : cfg.extraMonthlyRent)}" ${cfg.useAutoRent ? 'disabled' : ''} style="width:92px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
-        <label>배당·기타 월흐름 <input type="text" inputmode="numeric" id="fireDivInp" value="${fmtNum(cfg.extraMonthlyDiv)}" style="width:92px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
-        <label>국민연금(${cfg.npsStartAge}세) <input type="text" inputmode="numeric" id="fireNpsInp" value="${fmtNum(cfg.npsMonthly)}" style="width:92px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
-        <button type="button" class="btn-mini accent" id="fireApplyBtn" style="margin-left:auto;">시뮬레이션 적용</button>
+        <input type="text" inputmode="numeric" id="fireRentInp" value="${fmtNum(effRent)}" ${cfg.useAutoRent ? 'disabled' : ''} style="width:86px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+        <label>배당·기타 <input type="text" inputmode="numeric" id="fireDivInp" value="${fmtNum(cfg.extraMonthlyDiv)}" style="width:86px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
+        <label style="display:inline-flex; align-items:center; gap:4px; font-weight:700; color:var(--col-asset);">
+          <input type="checkbox" id="fireAutoNpsChk" ${cfg.useAutoNps ? 'checked' : ''} /> 국민연금 자동(${fmtCompact(dcNps.estNpsMonthly)})
+        </label>
+        <input type="text" inputmode="numeric" id="fireNpsInp" value="${fmtNum(effNpsMonthly)}" ${cfg.useAutoNps ? 'disabled' : ''} style="width:86px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+        <button type="button" class="btn-mini accent" id="fireApplyBtn" style="margin-left:auto;">역산 · 적용</button>
       </div>
     </div>
 
-    <!-- 은퇴 전·후 통합 순자산 곡선 -->
+    <!-- 생애 순자산 축적·인출 곡선 (역산 목표수익률 기준선 강조) -->
     <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 16px; margin-bottom:12px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
-        <span style="font-size:13px; font-weight:800; color:var(--text);">■ 생애 순자산 축적 · 인출 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)</span>
+        <span style="font-size:13px; font-weight:800; color:var(--text);">■ 생애 순자산 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)</span>
         <span style="font-size:11px; font-weight:700; display:flex; gap:10px; flex-wrap:wrap;">
           <span style="color:var(--col-teal);">● 보수 3%</span>
-          <span style="color:var(--col-income);">● ${baseRateLabel}</span>
+          <span style="color:var(--col-income);">● 목표 역산 ${reqOverallRate.toFixed(1)}%</span>
           <span style="color:var(--col-purple);">● 적극 7%</span>
           <span style="color:var(--col-debt);">┆ ${cfg.retireAge}세 은퇴</span>
           <span style="color:var(--col-asset);">┆ ${cfg.npsStartAge}세 국민연금</span>
@@ -522,9 +672,8 @@ function renderGoalRetirementTab() {
       <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:220px; display:block;">
         <line x1="${retX.toFixed(1)}" y1="${ty}" x2="${retX.toFixed(1)}" y2="${by}" stroke="var(--col-debt)" stroke-width="1.5" stroke-dasharray="4 3" />
         <line x1="${npsX.toFixed(1)}" y1="${ty}" x2="${npsX.toFixed(1)}" y2="${by}" stroke="var(--col-asset)" stroke-width="1.2" stroke-dasharray="3 3" />
-        <line x1="${lx}" y1="${tgtY.toFixed(1)}" x2="${rx}" y2="${tgtY.toFixed(1)}" stroke="var(--col-expense)" stroke-width="1.1" stroke-dasharray="5 4" opacity="0.7" />
         <polyline fill="none" stroke="var(--col-teal)" stroke-width="2" points="${toPoly(simLow.pts)}" />
-        <polyline fill="none" stroke="var(--col-income)" stroke-width="2.8" points="${toPoly(simBase.pts)}" />
+        <polyline fill="none" stroke="var(--col-income)" stroke-width="2.8" points="${toPoly(simReq.pts)}" />
         <polyline fill="none" stroke="var(--col-purple)" stroke-width="2" points="${toPoly(simHigh.pts)}" />
         <text x="${lx - 4}" y="${ty + 6}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${fmtCompact(hi)}</text>
         <text x="${lx - 4}" y="${by}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">0원</text>
@@ -532,20 +681,23 @@ function renderGoalRetirementTab() {
       </svg>
     </div>
 
-    <!-- 세분화 연금 · ISA 계좌별 운용 & 인출 시뮬레이터 -->
+    <!-- 세분화 연금 · ISA 계좌별 운용 및 목표수익률 배분 테이블 -->
     <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-        <span style="font-size:13px; font-weight:800; color:var(--text);">■ 세분화 연금 · ISA 계좌별 운용 및 출금 시뮬레이션</span>
-        <span style="font-size:11px; color:var(--text-muted);">현재 합계 ${fmtCompact(totalBucketCur)} · 연 추가납입 합계 ${fmtCompact(simBase.totalAnnualBucketAdd)} · 국민연금 ${fmtCompact(autoBuckets.npsTotal)}</span>
+        <span style="font-size:13px; font-weight:800; color:var(--text);">■ 세분화 연금 · ISA 계좌별 목표수익률 배분 및 출금</span>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:11px; color:var(--text-muted);">현재 합계 ${fmtCompact(totalBucketCur)} · 연 추가납입 ${fmtCompact(simReq.totalAnnualBucketAdd)}</span>
+          <button type="button" class="btn-mini accent" id="fireApplySuggestedRatesBtn">권장 목표수익률 일괄적용</button>
+        </div>
       </div>
       <div style="overflow-x:auto;">
-        <table class="detail-table" style="width:100%; min-width:560px;">
+        <table class="detail-table" style="width:100%; min-width:600px;">
           <thead>
             <tr>
               <th>계좌 구분</th>
               <th style="text-align:right;">현재 잔액</th>
               <th style="text-align:center;">연 추가납입</th>
-              <th style="text-align:center;">운용수익률</th>
+              <th style="text-align:center;">목표수익률</th>
               <th style="text-align:right;">${cfg.retireAge}세 예상</th>
               <th style="text-align:center;">연 출금률</th>
               <th style="text-align:center;">개시 나이</th>
@@ -558,13 +710,13 @@ function renderGoalRetirementTab() {
     </div>
   `;
 
-  // Bind preset buttons
+  // Bind presets
   container.querySelectorAll('[data-fire-preset]').forEach(btn => {
     btn.addEventListener('click', () => applyFirePreset(btn.dataset.firePreset));
   });
 
   // Comma formatting
-  ['fireSaveInp', 'fireSpendInp', 'fireRentInp', 'fireDivInp', 'fireNpsInp'].forEach(id => {
+  ['fireSal26Inp', 'fireSaveInp', 'fireSpendInp', 'fireRentInp', 'fireDivInp', 'fireNpsInp'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('input', () => { const f = formatCommaInputStr(el.value, false); if (el.value !== f) el.value = f; });
   });
@@ -578,6 +730,28 @@ function renderGoalRetirementTab() {
     });
   }
 
+  const autoNpsChk = document.getElementById('fireAutoNpsChk');
+  const npsInp = document.getElementById('fireNpsInp');
+  if (autoNpsChk && npsInp) {
+    autoNpsChk.addEventListener('change', () => {
+      npsInp.disabled = autoNpsChk.checked;
+      if (autoNpsChk.checked) npsInp.value = fmtNum(dcNps.estNpsMonthly);
+    });
+  }
+
+  const applySuggBtn = document.getElementById('fireApplySuggestedRatesBtn');
+  if (applySuggBtn) {
+    applySuggBtn.addEventListener('click', () => {
+      ['sevIrp', 'dcSeed', 'genIrp', 'penSav', 'isa'].forEach(k => {
+        if (cfg.buckets[k]) cfg.buckets[k].rate = suggestedRates[k];
+      });
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+      if (typeof showToast === 'function') showToast(`목표 역산(${reqOverallRate.toFixed(1)}%) 기준 계좌별 권장 수익률이 적용되었습니다.`);
+    });
+  }
+
   const applyBtn = document.getElementById('fireApplyBtn');
   if (applyBtn) {
     applyBtn.addEventListener('click', () => {
@@ -588,7 +762,7 @@ function renderGoalRetirementTab() {
         const dEl = container.querySelector(`[data-fb-draw="${k}"]`);
         const aEl = container.querySelector(`[data-fb-age="${k}"]`);
         nextBuckets[k] = {
-          annualAdd: Math.max(0, Math.round((Number(addEl && addEl.value) || 0) * 10000)),
+          annualAdd: k === 'dcSeed' ? 0 : Math.max(0, Math.round((Number(addEl && addEl.value) || 0) * 10000)),
           rate: Math.max(0, Math.min(20, Number(rEl && rEl.value) || 0)),
           drawRate: Math.max(0, Math.min(30, Number(dEl && dEl.value) || 0)),
           startAge: Math.max(55, Math.min(75, Number(aEl && aEl.value) || 55))
@@ -600,18 +774,20 @@ function renderGoalRetirementTab() {
         curAge: Math.max(20, Math.min(80, Number(document.getElementById('fireCurAge').value) || 43)),
         retireAge: Math.max(30, Math.min(85, Number(document.getElementById('fireRetAge').value) || 55)),
         lifeExpectancy: Math.max(65, Math.min(105, Number(document.getElementById('fireLifeAge').value) || 90)),
+        baseSalary2026: Math.max(10000000, parseNum(document.getElementById('fireSal26Inp').value)),
+        salaryGrowthPct: Math.max(0, Math.min(15, Number(document.getElementById('fireSalGrowInp').value) || 0)),
         monthlySave: Math.max(0, parseNum(document.getElementById('fireSaveInp').value)),
         retireMonthlySpend: Math.max(500000, parseNum(document.getElementById('fireSpendInp').value)),
-        postRetireRate: Math.max(0, Math.min(15, Number(document.getElementById('firePostRate').value) || 4.5)),
         useAutoRent: !!(autoRentChk && autoRentChk.checked),
         extraMonthlyRent: Math.max(0, parseNum(rentInp ? rentInp.value : 0)),
         extraMonthlyDiv: Math.max(0, parseNum(document.getElementById('fireDivInp').value)),
-        npsMonthly: Math.max(0, parseNum(document.getElementById('fireNpsInp').value)),
+        useAutoNps: !!(autoNpsChk && autoNpsChk.checked),
+        npsMonthlyManual: Math.max(0, parseNum(npsInp ? npsInp.value : 0)),
         buckets: nextBuckets
       };
       if (typeof saveState === 'function') saveState();
       renderGoalRetirementTab();
-      if (typeof showToast === 'function') showToast('은퇴 · 연금 인출 시뮬레이션이 반영되었습니다.');
+      if (typeof showToast === 'function') showToast('역산 시뮬레이션이 갱신되었습니다.');
     });
   }
 }
