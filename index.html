@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.13" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.13" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.13" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.13" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.13" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.13" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.14" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.14" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.14" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.14" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.14" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.14" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.13</span>
+      <span class="version-text">v37.14</span>
     </div>
   </header>
 
@@ -2016,6 +2016,16 @@
             <span id="storageLastSavedVal">정상 연결됨</span>
             <span>브라우저 초기화 대비 주기적 .txt 백업 권장</span>
           </div>
+          <div id="storageBackupMetaBox" style="margin-top:7px; padding-top:7px; border-top:1px dashed var(--border); display:flex; flex-direction:column; gap:3px; font-size:11px; color:var(--text-muted);">
+            <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <span>마지막 복구: <strong id="storageLastRestoreVal" style="color:var(--text);">기록 없음</strong></span>
+              <span>적용 백업본: <strong id="storageRestoredStampVal" style="color:var(--col-teal);">-</strong></span>
+            </div>
+            <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <span id="storageRestoredFileVal" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%;">파일: -</span>
+              <span>최근 백업 생성: <strong id="storageLastExportVal" style="color:var(--text);">-</strong></span>
+            </div>
+          </div>
           <div id="storageErrorBox" class="storage-error-box" style="display:none;"></div>
           <div id="storageLegacyRow" class="storage-legacy-row" style="display:none;">
             <span id="storageLegacyText" class="storage-legacy-text">구버전 localStorage 사본 감지</span>
@@ -2030,8 +2040,21 @@
           <button type="button" class="data-sub-tab" data-dsub="reset">초기화</button>
         </div>
 
-        <!-- 4-1. 백업 (기본설정 .txt + 입력데이터 .txt) -->
+        <!-- 4-1. 백업 (통합 전체 .txt 백업 + 구형 분할 백업 접이식) (v37.14) -->
         <div id="data-sub-backup" class="data-subpanel active">
+          <!-- 통합 전체 백업 (v37.14) -->
+          <div class="cat-editor-box" style="margin-bottom:10px; border-left:3px solid var(--col-teal);">
+            <div style="font-size:13.5px; font-weight:800; margin-bottom:4px;">통합 전체 .txt 백업 (설정 + 데이터)</div>
+            <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:8px; line-height:1.45;">
+              카테고리·계좌·카드(온누리 포함)·사용자·연말정산·거래내역·은퇴/DSR/버퍼 시뮬레이션 값까지 <code>.txt</code> 파일 <strong>1개</strong>로 백업합니다.
+            </div>
+            <div id="dataFullBackupSummary" class="auto-class-banner" style="margin-top:0; margin-bottom:9px; border-left-color:var(--col-teal);"></div>
+            <button type="button" id="exportFullTxtBtn" class="btn-primary" style="width:100%; background:var(--col-teal); border-color:var(--col-teal);">통합 전체 .txt 백업 저장</button>
+          </div>
+
+          <details style="border:1px solid var(--border); border-radius:10px; padding:8px 10px; background:var(--surface-2);">
+            <summary style="font-size:11.5px; font-weight:700; color:var(--text-muted); cursor:pointer; user-select:none;">개별 항목 · 기간만 따로 백업하기 (구형 분할 백업)</summary>
+            <div style="margin-top:10px;">
           <!-- 기본설정 백업 -->
           <div class="cat-editor-box" style="margin-bottom:10px;">
             <div style="font-size:13px; font-weight:800; margin-bottom:4px;">기본설정 .txt 백업</div>
@@ -2096,6 +2119,8 @@
             <div id="dataExpMatchSummary" class="auto-class-banner" style="margin-top:0; margin-bottom:9px; border-left-color:var(--col-asset);"></div>
             <button type="button" id="exportTxTxtBtn" class="btn-primary" style="width:100%;">선택한 데이터 .txt 백업</button>
           </div>
+            </div>
+          </details>
         </div>
 
         <!-- 4-2. 복구 (기본설정 .txt / 데이터 .txt 자동 판별 통합 복구) -->
@@ -2103,7 +2128,7 @@
           <div class="cat-editor-box" style="margin-bottom:0;">
             <div style="font-size:13px; font-weight:800; margin-bottom:4px;">.txt 백업 파일 복구</div>
             <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px; line-height:1.45;">
-              백업해 둔 <strong>기본설정 .txt</strong> 또는 <strong>데이터 .txt</strong> 파일을 선택하면 형식을 자동으로 판별해 복구합니다.
+              백업해 둔 <strong>통합 전체 .txt</strong> (또는 구형 <strong>기본설정 / 데이터 .txt</strong>) 파일을 선택하면 형식을 자동으로 판별해 복구합니다.
             </div>
 
             <div class="data-file-drop" style="margin-bottom:9px;">
@@ -2382,20 +2407,20 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.13"></script>
-  <script src="js/02-ledger-utils.js?v=37.13"></script>
-  <script src="js/03-dashboard.js?v=37.13"></script>
-  <script src="js/04-analysis.js?v=37.13"></script>
-  <script src="js/05-invest.js?v=37.13"></script>
-  <script src="js/06-input-expense.js?v=37.13"></script>
-  <script src="js/07-input-income-payroll.js?v=37.13"></script>
-  <script src="js/08-input-asset-debt.js?v=37.13"></script>
-  <script src="js/09-input-securities.js?v=37.13"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.13"></script>
-  <script src="js/11-settings-user-data.js?v=37.13"></script>
-  <script src="js/13-cashflow.js?v=37.13"></script>
-  <script src="js/14-debt-analysis.js?v=37.13"></script>
-  <script src="js/15-fire-insights.js?v=37.13"></script>
-  <script src="js/12-app-init.js?v=37.13"></script>
+  <script src="js/01-state.js?v=37.14"></script>
+  <script src="js/02-ledger-utils.js?v=37.14"></script>
+  <script src="js/03-dashboard.js?v=37.14"></script>
+  <script src="js/04-analysis.js?v=37.14"></script>
+  <script src="js/05-invest.js?v=37.14"></script>
+  <script src="js/06-input-expense.js?v=37.14"></script>
+  <script src="js/07-input-income-payroll.js?v=37.14"></script>
+  <script src="js/08-input-asset-debt.js?v=37.14"></script>
+  <script src="js/09-input-securities.js?v=37.14"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.14"></script>
+  <script src="js/11-settings-user-data.js?v=37.14"></script>
+  <script src="js/13-cashflow.js?v=37.14"></script>
+  <script src="js/14-debt-analysis.js?v=37.14"></script>
+  <script src="js/15-fire-insights.js?v=37.14"></script>
+  <script src="js/12-app-init.js?v=37.14"></script>
 </body>
 </html>
