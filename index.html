@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.04" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.04" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.04" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.04" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.04" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.04" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.05" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.05" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.05" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.05" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.05" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.05" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.04</span>
+      <span class="version-text">v37.05</span>
     </div>
   </header>
 
@@ -40,6 +40,7 @@
     <section id="tab-dashboard" class="tab-panel active">
       <div id="dashUserFilterBar" class="user-filter-bar"></div>
       <div id="dashboardContainer" class="dashboard-stack"></div>
+      <div id="dashboardInsightsSlot" style="margin-top:10px;"></div>
       <div id="dashboardAnnualAnalysis" class="dash-annual-section"></div>
     </section>
 
@@ -60,9 +61,11 @@
       <div id="investSubTabs" class="analysis-sub-bar" style="margin-bottom:10px;">
         <button type="button" class="analysis-sub-btn active" data-isub="asset" style="--sub-accent: var(--col-asset);">자산 분석</button>
         <button type="button" class="analysis-sub-btn" data-isub="debt" style="--sub-accent: var(--col-debt);">부채 분석 · DSR</button>
+        <button type="button" class="analysis-sub-btn" data-isub="goal" style="--sub-accent: var(--col-purple);">목표 · 은퇴</button>
       </div>
       <div id="investAnalysisContainer"></div>
       <div id="debtAnalysisContainer" style="display:none;"></div>
+      <div id="goalAnalysisContainer" style="display:none;"></div>
     </section>
 
     <!-- 4. 입력 (4종류: 지출 / 수입 / 증권 / 자산·부채) -->
@@ -2364,19 +2367,20 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.04"></script>
-  <script src="js/02-ledger-utils.js?v=37.04"></script>
-  <script src="js/03-dashboard.js?v=37.04"></script>
-  <script src="js/04-analysis.js?v=37.04"></script>
-  <script src="js/05-invest.js?v=37.04"></script>
-  <script src="js/06-input-expense.js?v=37.04"></script>
-  <script src="js/07-input-income-payroll.js?v=37.04"></script>
-  <script src="js/08-input-asset-debt.js?v=37.04"></script>
-  <script src="js/09-input-securities.js?v=37.04"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.04"></script>
-  <script src="js/11-settings-user-data.js?v=37.04"></script>
-  <script src="js/13-cashflow.js?v=37.04"></script>
-  <script src="js/14-debt-analysis.js?v=37.04"></script>
-  <script src="js/12-app-init.js?v=37.04"></script>
+  <script src="js/01-state.js?v=37.05"></script>
+  <script src="js/02-ledger-utils.js?v=37.05"></script>
+  <script src="js/03-dashboard.js?v=37.05"></script>
+  <script src="js/04-analysis.js?v=37.05"></script>
+  <script src="js/05-invest.js?v=37.05"></script>
+  <script src="js/06-input-expense.js?v=37.05"></script>
+  <script src="js/07-input-income-payroll.js?v=37.05"></script>
+  <script src="js/08-input-asset-debt.js?v=37.05"></script>
+  <script src="js/09-input-securities.js?v=37.05"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.05"></script>
+  <script src="js/11-settings-user-data.js?v=37.05"></script>
+  <script src="js/13-cashflow.js?v=37.05"></script>
+  <script src="js/14-debt-analysis.js?v=37.05"></script>
+  <script src="js/15-fire-insights.js?v=37.05"></script>
+  <script src="js/12-app-init.js?v=37.05"></script>
 </body>
 </html>

@@ -428,8 +428,44 @@ function renderDebtAnalysisTab() {
       <div style="font-size:13px; font-weight:800; color:var(--text);">■ 부채 종류별 총괄 요약 (${groups.length}개 부채군 · 개별 DSR 포함/제외 토글)</div>
       <span style="font-size:11px; color:var(--text-muted);">※ 참고용 시뮬레이션 (마통은 한도 전액 5년 분할 기준)</span>
     </div>
-    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(310px, 1fr)); gap:10px;">
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(310px, 1fr)); gap:10px; margin-bottom:14px;">
       ${groupCardsHtml}
+    </div>
+
+    <!-- #1: 부채 상환 우선순위 & 갈아타기(대환) 시뮬레이터 (v37.05) -->
+    <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 16px;">
+      <div style="font-size:13px; font-weight:800; color:var(--text); margin-bottom:10px;">■ 부채 상환 우선순위 & 갈아타기(대환) 시뮬레이터</div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:12px;">
+        <!-- (A) 여유자금 상환 우선순위 -->
+        <div style="background:var(--surface-2); border-radius:10px; padding:12px;">
+          <div style="font-size:12px; font-weight:800; color:var(--text); margin-bottom:6px;">① 여유자금 상환 시 이자·DSR 절감 효과</div>
+          <div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+            <span style="font-size:11.5px; color:var(--text-muted); font-weight:700;">여유 상환액</span>
+            <input type="text" inputmode="numeric" id="debtSimExtraAmt" value="${fmtNum(Number(state.debtSimExtraAmt) || 10000000)}" style="width:120px; padding:4px 8px; font-size:12px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+            <span style="font-size:11.5px;">원</span>
+          </div>
+          <div id="debtSimPayoffResult" style="font-size:12px; line-height:1.55;"></div>
+        </div>
+
+        <!-- (B) 갈아타기(대환) 손익분기 -->
+        <div style="background:var(--surface-2); border-radius:10px; padding:12px;">
+          <div style="font-size:12px; font-weight:800; color:var(--text); margin-bottom:6px;">② 갈아타기(대환) 손익분기 계산기</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px; font-size:11.5px;">
+            <div style="grid-column:span 2;">
+              <select id="debtRefiTargetSel" style="width:100%; padding:4px 8px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);"></select>
+            </div>
+            <label style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+              <span style="color:var(--text-muted); font-weight:700;">새 금리(%)</span>
+              <input type="number" step="0.05" id="debtRefiNewRate" value="3.5" style="width:64px; padding:3px 6px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+            </label>
+            <label style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+              <span style="color:var(--text-muted); font-weight:700;">중도수수료(%)</span>
+              <input type="number" step="0.1" id="debtRefiFeeRate" value="0.7" style="width:64px; padding:3px 6px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+            </label>
+          </div>
+          <div id="debtRefiResult" style="font-size:12px; line-height:1.55;"></div>
+        </div>
+      </div>
     </div>
   `;
 
@@ -494,19 +530,109 @@ function renderDebtAnalysisTab() {
       showToast(`'${tx.account || tx.category}' DSR ${tx.dsrInclude ? '포함' : '제외'}으로 변경되었습니다.`);
     });
   });
+
+  // Bind #1: 상환 우선순위 & 갈아타기 시뮬레이터 (v37.05)
+  const rateLoans = model.items.filter(it => it.category !== '임대보증금' && it.id !== '__card_inst__' && (it.balance > 0 || (it.isCL && it.creditLimit > 0)));
+  const extraInp = document.getElementById('debtSimExtraAmt');
+  const payoffResEl = document.getElementById('debtSimPayoffResult');
+  const updatePayoffSim = () => {
+    if (!payoffResEl) return;
+    const extra = Math.max(0, parseNum(extraInp ? extraInp.value : 0));
+    if (!rateLoans.length || extra <= 0) {
+      payoffResEl.innerHTML = '<span style="color:var(--text-muted);">이자 발생 대출이 없거나 여유 상환액이 0원입니다.</span>';
+      return;
+    }
+    const byHighRate = rateLoans.slice().sort((a, b) => (b.rate || 0) - (a.rate || 0));
+    let rem = extra, savedInt = 0, savedDsrAnnual = 0;
+    const steps = [];
+    byHighRate.forEach(l => {
+      if (rem <= 0) return;
+      const targetAmt = l.balance > 0 ? l.balance : (l.isCL ? l.creditLimit : 0);
+      if (!(targetAmt > 0)) return;
+      const pay = Math.min(rem, targetAmt);
+      rem -= pay;
+      const annualIntSave = Math.round(pay * ((l.rate || 0) / 100));
+      savedInt += annualIntSave;
+      if (l.dsrOn) {
+        savedDsrAnnual += Math.round((pay / 5) + annualIntSave);
+      }
+      steps.push(`<strong>${l.title}</strong> (${l.rate.toFixed(2)}%) ${fmtCompact(pay)} 상환 → 연 이자 <strong>-${fmtNum(annualIntSave)}원</strong>`);
+    });
+    const dsrDropPct = (savedDsrAnnual / Math.max(1, model.annualIncome)) * 100;
+    payoffResEl.innerHTML = `
+      <div style="margin-bottom:4px;">${steps.join('<br/>')}</div>
+      <div style="padding-top:5px; border-top:1px dashed var(--border); font-weight:800; color:var(--col-income);">
+        합계: 연 이자 절감 +${fmtNum(savedInt)}원${dsrDropPct > 0 ? ` · DSR -${dsrDropPct.toFixed(2)}%p` : ''}
+      </div>
+    `;
+  };
+  if (extraInp) {
+    extraInp.addEventListener('input', () => {
+      const fmt = formatCommaInputStr(extraInp.value, false);
+      if (extraInp.value !== fmt) extraInp.value = fmt;
+      state.debtSimExtraAmt = parseNum(extraInp.value);
+      updatePayoffSim();
+    });
+  }
+  updatePayoffSim();
+
+  const refiSel = document.getElementById('debtRefiTargetSel');
+  const refiNewRate = document.getElementById('debtRefiNewRate');
+  const refiFeeRate = document.getElementById('debtRefiFeeRate');
+  const refiResEl = document.getElementById('debtRefiResult');
+  if (refiSel) {
+    if (rateLoans.length) {
+      refiSel.innerHTML = rateLoans.map(l => {
+        const amt = l.balance > 0 ? l.balance : l.creditLimit;
+        return `<option value="${l.id}" data-amt="${amt}" data-rate="${l.rate}">${l.title} (${fmtCompact(amt)} · 연 ${l.rate.toFixed(2)}%)</option>`;
+      }).join('');
+    } else {
+      refiSel.innerHTML = '<option value="">대상 대출 없음</option>';
+    }
+  }
+  const updateRefiSim = () => {
+    if (!refiResEl || !refiSel) return;
+    const opt = refiSel.options[refiSel.selectedIndex];
+    const amt = Number(opt && opt.dataset.amt) || 0;
+    const oldR = Number(opt && opt.dataset.rate) || 0;
+    const newR = Number(refiNewRate && refiNewRate.value) || 0;
+    const feeR = Number(refiFeeRate && refiFeeRate.value) || 0;
+    if (!(amt > 0)) {
+      refiResEl.innerHTML = '<span style="color:var(--text-muted);">갈아타기 비교할 대출이 없습니다.</span>';
+      return;
+    }
+    const diffR = oldR - newR;
+    if (diffR <= 0) {
+      refiResEl.innerHTML = `<span style="color:var(--col-expense); font-weight:700;">새 금리(${newR.toFixed(2)}%)가 현재 금리(${oldR.toFixed(2)}%)보다 낮지 않아 실익이 없습니다.</span>`;
+      return;
+    }
+    const monthlySave = Math.round(amt * (diffR / 100) / 12);
+    const feeAmt = Math.round(amt * (feeR / 100));
+    const breakEvenM = monthlySave > 0 ? Math.ceil(feeAmt / monthlySave) : 0;
+    refiResEl.innerHTML = `
+      <div>월 이자 절감: <strong style="color:var(--col-income);">+${fmtNum(monthlySave)}원/월</strong> (연 +${fmtNum(monthlySave * 12)}원)</div>
+      <div>중도상환수수료: <strong>${fmtNum(feeAmt)}원</strong> → 손익분기 <strong style="color:var(--col-asset);">${breakEvenM}개월</strong></div>
+    `;
+  };
+  [refiSel, refiNewRate, refiFeeRate].forEach(el => { if (el) el.addEventListener('change', updateRefiSim); if (el) el.addEventListener('input', updateRefiSim); });
+  updateRefiSim();
 }
 
 function setInvestSubTab(subKey) {
-  activeInvestSubTab = subKey === 'debt' ? 'debt' : 'asset';
+  activeInvestSubTab = (subKey === 'debt' || subKey === 'goal') ? subKey : 'asset';
   document.querySelectorAll('#investSubTabs .analysis-sub-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.isub === activeInvestSubTab);
   });
   const astEl = document.getElementById('investAnalysisContainer');
   const dbtEl = document.getElementById('debtAnalysisContainer');
+  const goalEl = document.getElementById('goalAnalysisContainer');
   if (astEl) astEl.style.display = activeInvestSubTab === 'asset' ? '' : 'none';
   if (dbtEl) dbtEl.style.display = activeInvestSubTab === 'debt' ? '' : 'none';
+  if (goalEl) goalEl.style.display = activeInvestSubTab === 'goal' ? '' : 'none';
   if (activeInvestSubTab === 'debt') {
     renderDebtAnalysisTab();
+  } else if (activeInvestSubTab === 'goal' && typeof renderGoalRetirementTab === 'function') {
+    renderGoalRetirementTab();
   } else if (typeof renderInvestAnalysis === 'function') {
     renderInvestAnalysis();
   }

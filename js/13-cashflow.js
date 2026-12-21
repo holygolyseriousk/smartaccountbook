@@ -1021,9 +1021,13 @@ function renderCashflowCalendarTab() {
     const pExpCnt = d.projExpenses.filter(x => !x.isSkipped).length;
     const spCnt = d.actualSpends.length;
 
+    const cfBufAmt = Math.max(0, Number(state.cfBufferAmount) || 0);
+    const isBelowBuf = cfBufAmt > 0 && d.endBalance >= 0 && d.endBalance < cfBufAmt;
     const balLabel = d.endBalance < 0
       ? `<span class="cf-bal-neg">마통 ${cfFmtShort(Math.abs(d.endBalance))}</span>`
-      : `<span class="cf-bal-ok">${cfFmtShort(d.endBalance)}</span>`;
+      : (isBelowBuf
+          ? `<span style="background:rgba(245,158,11,0.18); color:#d97706; border-radius:4px; padding:0 4px; font-weight:800; font-size:10.5px;" title="비상금 버퍼(${fmtNum(cfBufAmt)}원) 미달">주의 ${cfFmtShort(d.endBalance)}</span>`
+          : `<span class="cf-bal-ok">${cfFmtShort(d.endBalance)}</span>`);
 
     // Row 2: 실수입 (녹색)
     const rowInc = d.incomeSum > 0
@@ -1126,9 +1130,16 @@ function renderCashflowCalendarTab() {
       <!-- 상단 요약 KPI (CMA · 한도대출 · 13~14일 결제일 리스크) -->
       <div class="cf-kpi-grid">
         <div class="cf-kpi-card" style="--cf-col: var(--col-teal);">
-          <div class="cf-kpi-lbl">기준 CMA 잔고 (${pool.cmaAccounts.length}개)</div>
+          <div class="cf-kpi-lbl" style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
+            <span>기준 CMA 잔고 (${pool.cmaAccounts.length}개)</span>
+            <span style="font-size:10px; color:var(--text-muted); font-weight:700;">비상금 버퍼</span>
+          </div>
           <div class="cf-kpi-val" style="color:var(--col-teal);">${fmtNum(pool.cmaTotal)}원</div>
-          <div class="cf-kpi-sub">${pool.cmaAccounts.slice(0, 2).map(a => `${cfEsc(a.label)} ${cfFmtShort(a.balance)}`).join(' · ') || '연동 계좌 없음'}</div>
+          <div class="cf-kpi-sub" style="display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-top:3px;">
+            <input type="text" inputmode="numeric" id="cfBufferInput" value="${(Number(state.cfBufferAmount) || 0) > 0 ? fmtNum(state.cfBufferAmount) : ''}" placeholder="버퍼(예: 5,000,000)" style="width:112px; padding:2px 6px; font-size:11px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />
+            <button type="button" class="btn-mini accent" id="cfSaveBufferBtn" style="padding:2px 6px; font-size:10.5px;">적용</button>
+            ${(Number(state.cfBufferAmount) || 0) > 0 ? `<button type="button" class="btn-mini" id="cfClearBufferBtn" style="padding:2px 5px; font-size:10.5px;">해제</button>` : ''}
+          </div>
         </div>
         <div class="cf-kpi-card" style="--cf-col: ${billShortfall > 0 ? 'var(--col-expense)' : 'var(--col-asset)'};">
           <div class="cf-kpi-lbl">카드결제일 (${maxBillDay}일) 예정 대금</div>
@@ -1140,10 +1151,14 @@ function renderCashflowCalendarTab() {
           <div class="cf-kpi-val" style="color:var(--col-debt);">${pool.clInfo ? `${fmtNum(clRem)}원` : '미등록'}</div>
           <div class="cf-kpi-sub">${pool.clInfo ? `${cfEsc(pool.clInfo.label)} · 연 ${clRate.toFixed(2)}%${maxClDraw > 0 ? ` · 최대차입 ${cfFmtShort(maxClDraw)}` : ''}` : '부채에 한도대출 등록 시 자동 연동'}</div>
         </div>
-        <div class="cf-kpi-card" style="--cf-col: ${minBalance < 0 ? 'var(--col-expense)' : 'var(--col-income)'};">
+        <div class="cf-kpi-card" style="--cf-col: ${minBalance < 0 ? 'var(--col-expense)' : ((Number(state.cfBufferAmount) || 0) > 0 && minBalance < Number(state.cfBufferAmount) ? '#d97706' : 'var(--col-income)')};">
           <div class="cf-kpi-lbl">${m}월 최저 예상 잔고 (${minBalanceDay}일)</div>
-          <div class="cf-kpi-val" style="color:${minBalance < 0 ? 'var(--col-expense)' : 'var(--col-income)'};">${fmtNum(minBalance)}원</div>
-          <div class="cf-kpi-sub">실사용 ${cfFmtShort(monthTotSpend)} · 수입 ${cfFmtShort(monthTotInc + monthTotProjInc)} · 출금 ${cfFmtShort(monthTotExp + monthTotProjExp)}</div>
+          <div class="cf-kpi-val" style="color:${minBalance < 0 ? 'var(--col-expense)' : ((Number(state.cfBufferAmount) || 0) > 0 && minBalance < Number(state.cfBufferAmount) ? '#d97706' : 'var(--col-income)')};">${fmtNum(minBalance)}원</div>
+          <div class="cf-kpi-sub">${(Number(state.cfBufferAmount) || 0) > 0
+            ? (minBalance < Number(state.cfBufferAmount)
+                ? `<span style="color:#d97706; font-weight:700;">버퍼 대비 -${cfFmtShort(Number(state.cfBufferAmount) - minBalance)} 부족</span> · 월말잉여 ${cfFmtShort(Math.max(0, days[days.length - 1].endBalance - Number(state.cfBufferAmount)))}`
+                : `<span style="color:var(--col-income); font-weight:700;">버퍼 안전 (+${cfFmtShort(minBalance - Number(state.cfBufferAmount))})</span> · 월말잉여 ${cfFmtShort(Math.max(0, days[days.length - 1].endBalance - Number(state.cfBufferAmount)))}`)
+            : `실사용 ${cfFmtShort(monthTotSpend)} · 수입 ${cfFmtShort(monthTotInc + monthTotProjInc)} · 출금 ${cfFmtShort(monthTotExp + monthTotProjExp)}`}</div>
         </div>
       </div>
 
@@ -1222,6 +1237,34 @@ function renderCashflowCalendarTab() {
         const [py, pm] = String(pickedYM || '').split('-').map(Number);
         if (py && pm) applyCashflowTargetYM(py, pm);
       });
+    });
+  }
+
+  // Bind CMA 비상금 버퍼 설정 (v37.05)
+  const bufInp = document.getElementById('cfBufferInput');
+  if (bufInp) {
+    bufInp.addEventListener('input', () => {
+      const fmt = formatCommaInputStr(bufInp.value, false);
+      if (bufInp.value !== fmt) bufInp.value = fmt;
+    });
+  }
+  const saveBufBtn = document.getElementById('cfSaveBufferBtn');
+  if (saveBufBtn) {
+    saveBufBtn.addEventListener('click', () => {
+      const v = Math.max(0, parseNum(bufInp ? bufInp.value : 0));
+      state.cfBufferAmount = v;
+      if (typeof saveState === 'function') saveState();
+      renderCashflowSubAnalysis();
+      if (typeof showToast === 'function') showToast(v > 0 ? `비상금 버퍼가 ${fmtNum(v)}원으로 설정되었습니다.` : '비상금 버퍼가 해제되었습니다.');
+    });
+  }
+  const clrBufBtn = document.getElementById('cfClearBufferBtn');
+  if (clrBufBtn) {
+    clrBufBtn.addEventListener('click', () => {
+      state.cfBufferAmount = 0;
+      if (typeof saveState === 'function') saveState();
+      renderCashflowSubAnalysis();
+      if (typeof showToast === 'function') showToast('비상금 버퍼가 해제되었습니다.');
     });
   }
 
