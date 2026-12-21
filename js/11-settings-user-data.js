@@ -1106,9 +1106,20 @@ function buildSettingsBackupPayload(selectedSet = null) {
       settingsObj.taxExtraInputs = JSON.parse(JSON.stringify(state.taxExtraInputs));
     }
   }
+  // v37.11: 은퇴·DSR·비상금 버퍼 시뮬레이션 설정 백업 포함
+  if (state.fireSimConfig && typeof state.fireSimConfig === 'object' && Object.keys(state.fireSimConfig).length) {
+    settingsObj.fireSimConfig = JSON.parse(JSON.stringify(state.fireSimConfig));
+  }
+  if (Number(state.dsrSalaryOverride) > 0) settingsObj.dsrSalaryOverride = Number(state.dsrSalaryOverride);
+  if (typeof state.dsrStressAdd === 'number' && state.dsrStressAdd >= 0) settingsObj.dsrStressAdd = state.dsrStressAdd;
+  if (Number(state.dsrMortRate) > 0) settingsObj.dsrMortRate = Number(state.dsrMortRate);
+  if (Number(state.dsrCredRate) > 0) settingsObj.dsrCredRate = Number(state.dsrCredRate);
+  if (Number(state.debtSimExtraAmt) > 0) settingsObj.debtSimExtraAmt = Number(state.debtSimExtraAmt);
+  if (Number(state.cfBufferAmount) > 0) settingsObj.cfBufferAmount = Number(state.cfBufferAmount);
+
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.10',
+    appVersion: 'v37.11',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1149,6 +1160,16 @@ function applySettingsBackupPayload(parsed) {
       }
     });
   }
+  // v37.11: 은퇴·DSR·비상금 버퍼 시뮬레이션 설정 복원
+  if (cfg.fireSimConfig && typeof cfg.fireSimConfig === 'object') {
+    state.fireSimConfig = JSON.parse(JSON.stringify(cfg.fireSimConfig));
+  }
+  if (typeof cfg.dsrSalaryOverride === 'number' && cfg.dsrSalaryOverride >= 0) state.dsrSalaryOverride = cfg.dsrSalaryOverride;
+  if (typeof cfg.dsrStressAdd === 'number' && cfg.dsrStressAdd >= 0) state.dsrStressAdd = cfg.dsrStressAdd;
+  if (typeof cfg.dsrMortRate === 'number' && cfg.dsrMortRate > 0) state.dsrMortRate = cfg.dsrMortRate;
+  if (typeof cfg.dsrCredRate === 'number' && cfg.dsrCredRate > 0) state.dsrCredRate = cfg.dsrCredRate;
+  if (typeof cfg.debtSimExtraAmt === 'number' && cfg.debtSimExtraAmt >= 0) state.debtSimExtraAmt = cfg.debtSimExtraAmt;
+  if (typeof cfg.cfBufferAmount === 'number' && cfg.cfBufferAmount >= 0) state.cfBufferAmount = cfg.cfBufferAmount;
   // 1. Categories: restore structure while preserving existing history for matched id/name
   if (cfg.categories && typeof cfg.categories === 'object') {
     ['income', 'expense', 'asset', 'debt'].forEach(sec => {
@@ -1520,10 +1541,20 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
   if (state.cashflowSkips && typeof state.cashflowSkips === 'object' && Object.keys(state.cashflowSkips).length) {
     extraMeta.cashflowSkips = JSON.parse(JSON.stringify(state.cashflowSkips));
   }
+  // v37.11: 은퇴·DSR·비상금 버퍼 시뮬레이션 설정 메타 백업
+  if (state.fireSimConfig && typeof state.fireSimConfig === 'object' && Object.keys(state.fireSimConfig).length) {
+    extraMeta.fireSimConfig = JSON.parse(JSON.stringify(state.fireSimConfig));
+  }
+  if (Number(state.dsrSalaryOverride) > 0) extraMeta.dsrSalaryOverride = Number(state.dsrSalaryOverride);
+  if (typeof state.dsrStressAdd === 'number' && state.dsrStressAdd >= 0) extraMeta.dsrStressAdd = state.dsrStressAdd;
+  if (Number(state.dsrMortRate) > 0) extraMeta.dsrMortRate = Number(state.dsrMortRate);
+  if (Number(state.dsrCredRate) > 0) extraMeta.dsrCredRate = Number(state.dsrCredRate);
+  if (Number(state.debtSimExtraAmt) > 0) extraMeta.debtSimExtraAmt = Number(state.debtSimExtraAmt);
+  if (Number(state.cfBufferAmount) > 0) extraMeta.cfBufferAmount = Number(state.cfBufferAmount);
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.10',
+    appVersion: 'v37.11',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1780,6 +1811,16 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
         }
       });
     }
+    // v37.11: 은퇴·DSR·비상금 버퍼 시뮬레이션 설정 복원
+    if (meta.fireSimConfig && typeof meta.fireSimConfig === 'object') {
+      state.fireSimConfig = JSON.parse(JSON.stringify(meta.fireSimConfig));
+    }
+    if (typeof meta.dsrSalaryOverride === 'number' && meta.dsrSalaryOverride >= 0) state.dsrSalaryOverride = meta.dsrSalaryOverride;
+    if (typeof meta.dsrStressAdd === 'number' && meta.dsrStressAdd >= 0) state.dsrStressAdd = meta.dsrStressAdd;
+    if (typeof meta.dsrMortRate === 'number' && meta.dsrMortRate > 0) state.dsrMortRate = meta.dsrMortRate;
+    if (typeof meta.dsrCredRate === 'number' && meta.dsrCredRate > 0) state.dsrCredRate = meta.dsrCredRate;
+    if (typeof meta.debtSimExtraAmt === 'number' && meta.debtSimExtraAmt >= 0) state.debtSimExtraAmt = meta.debtSimExtraAmt;
+    if (typeof meta.cfBufferAmount === 'number' && meta.cfBufferAmount >= 0) state.cfBufferAmount = meta.cfBufferAmount;
   }
 
   ensureCategoryHierarchy(state);
