@@ -1,0 +1,529 @@
+/* js/14-debt-analysis.js — 투자분석 [부채 분석 · DSR] 서브탭 (v37.04) */
+
+let activeInvestSubTab = 'asset'; // 'asset' | 'debt'
+
+function getDsrAnnualIncomeEstimate() {
+  if (Number(state.dsrSalaryOverride) > 0) {
+    return { amount: Math.round(Number(state.dsrSalaryOverride)), source: '직접입력' };
+  }
+  if (Number(state.annualSalaryOverride) > 0) {
+    return { amount: Math.round(Number(state.annualSalaryOverride)), source: '연말정산 기준연봉' };
+  }
+  const y = Number(state.currentYear) || new Date().getFullYear();
+  const yearPrefix = `${y}-`;
+  const curYearPay = (state.payrollRecords || []).filter(p => p && String(p.payYM || '').startsWith(yearPrefix));
+  const usePay = curYearPay.length ? curYearPay : (state.payrollRecords || []).slice(-12);
+  if (usePay.length > 0) {
+    const months = new Set(usePay.map(p => p.payYM || (p.payDate || '').slice(0, 7)).filter(Boolean));
+    const grossSum = usePay.reduce((s, p) => s + (Number(p.grossPay) || 0), 0);
+    const cnt = Math.max(1, months.size);
+    if (grossSum > 0) {
+      return { amount: Math.round((grossSum / cnt) * 12), source: `급여명세서 ${cnt}개월 연환산` };
+    }
+  }
+  const wageCat = (state.categories && state.categories.income || []).find(c => c.name === '근로소득');
+  if (wageCat && typeof getCatValue === 'function') {
+    const curW = getCatValue(wageCat, state.currentYear, state.currentMonth);
+    if (curW > 0) return { amount: Math.round(curW * 12 * 1.15), source: '근로소득 추정' };
+  }
+  return { amount: 60000000, source: '기본값(6,000만)' };
+}
+
+function isDefaultDsrIncluded(tx) {
+  if (!tx) return false;
+  if (tx.dsrInclude === true) return true;
+  if (tx.dsrInclude === false) return false;
+  if (tx.category === '임대보증금') return false;
+  if (tx.loanKind === 'collateral' && tx.collateralType === '예적금') return false;
+  return true;
+}
+
+function calcAnnuityPrincipalFromAnnualPmt(annualPmt, annualRatePct, years) {
+  if (!(annualPmt > 0) || !(years > 0)) return 0;
+  const r = (Number(annualRatePct) || 0) / 100 / 12;
+  const n = Math.round(years * 12);
+  const mPmt = annualPmt / 12;
+  if (r <= 0) return Math.round(mPmt * n);
+  const pow = Math.pow(1 + r, n);
+  return Math.round(mPmt * (pow - 1) / (r * pow));
+}
+
+function computeDebtDsrModel() {
+  const { currentYear: y, currentMonth: m } = state;
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO();
+  const stressAdd = Number(state.dsrStressAdd) || 0;
+  const mortRate = Number(state.dsrMortRate) > 0 ? Number(state.dsrMortRate) : 4.5;
+  const credRate = Number(state.dsrCredRate) > 0 ? Number(state.dsrCredRate) : 5.5;
+  const incInfo = getDsrAnnualIncomeEstimate();
+  const annualIncome = Math.max(1, incInfo.amount);
+
+  const allTxs = state.debtTransactions || [];
+  const items = [];
+  let totalDebtBal = 0;
+  let totalMonthlyInt = 0;
+  let totalDsrAnnualPmt = 0;
+
+  allTxs.forEach(tx => {
+    if (!tx || (tx.action || 'start') !== 'start') return;
+    if (tx.startDate && tx.startDate > cutoffIso) return;
+    const isCL = tx.repayType === 'credit_line';
+    const remBal = tx._remainingBalance !== undefined ? Math.max(0, Number(tx._remainingBalance) || 0) : Math.max(0, Number(tx.amount) || 0);
+    const effRate = tx._effectiveRate !== undefined ? Number(tx._effectiveRate) : (Number(tx.rate) || 0);
+    const effLim = tx._effectiveCreditLimit !== undefined ? Number(tx._effectiveCreditLimit) : (Number(tx.creditLimit) || 0);
+    const effEnd = tx._effectiveEndDate || tx.endDate || '';
+    const isDone = !!tx._isFullyRepaid || !!tx._isClosed;
+
+    // Skip fully repaid non-credit-line loans, or closed credit lines
+    if (isDone) return;
+    if (!isCL && remBal <= 0) return;
+
+    const dsrOn = isDefaultDsrIncluded(tx);
+    const applyRate = Math.max(0, effRate + (dsrOn ? stressAdd : 0));
+
+    let monthlyInt = 0;
+    if (tx.category !== '임대보증금' && remBal > 0 && effRate > 0) {
+      monthlyInt = Math.round(remBal * (effRate / 100) / 12);
+    }
+
+    // Annual DSR recognized payment (원리금)
+    let dsrAnnualPmt = 0;
+    let dsrNote = '';
+    if (dsrOn) {
+      if (isCL) {
+        // 마통: 사용잔액과 무관하게 약정한도 전액을 5년 분할상환 + 연 이자로 산정
+        const baseLim = effLim > 0 ? effLim : remBal;
+        const annualPrin = baseLim / 5;
+        const annualInt = baseLim * (applyRate / 100);
+        dsrAnnualPmt = Math.round(annualPrin + annualInt);
+        dsrNote = `한도 ${fmtCompact(baseLim)} ÷ 5년 + 연 ${applyRate.toFixed(2)}%`;
+      } else if (tx.repayType === 'equal' || tx.repayType === 'principal') {
+        let totalM = 12;
+        if (tx.startDate && effEnd && effEnd > tx.startDate) {
+          const [sy, sm] = tx.startDate.split('-').map(Number);
+          const [ey, em] = effEnd.split('-').map(Number);
+          if (sy && sm && ey && em) totalM = Math.max(1, (ey - sy) * 12 + (em - sm));
+        }
+        const mRate = (applyRate / 100) / 12;
+        const origAmt = Number(tx.amount) || remBal;
+        if (tx.repayType === 'equal') {
+          const mPmt = mRate > 0
+            ? origAmt * (mRate * Math.pow(1 + mRate, totalM)) / (Math.pow(1 + mRate, totalM) - 1)
+            : (origAmt / totalM);
+          dsrAnnualPmt = Math.round(mPmt * 12);
+          dsrNote = `원리금균등 ${totalM}개월 · 연 ${applyRate.toFixed(2)}%`;
+        } else {
+          const annualPrin = (origAmt / totalM) * 12;
+          const annualInt = remBal * (applyRate / 100);
+          dsrAnnualPmt = Math.round(annualPrin + annualInt);
+          dsrNote = `원금균등 ${totalM}개월 · 연 ${applyRate.toFixed(2)}%`;
+        }
+      } else {
+        // 일반 만기일시 신용/기타대출: 5년 가상분할 + 연 이자
+        const annualPrin = remBal / 5;
+        const annualInt = remBal * (applyRate / 100);
+        dsrAnnualPmt = Math.round(annualPrin + annualInt);
+        dsrNote = `5년 분할환산 + 연 ${applyRate.toFixed(2)}%`;
+      }
+      totalDsrAnnualPmt += dsrAnnualPmt;
+    } else {
+      dsrNote = tx.category === '임대보증금'
+        ? '임대보증금 (DSR 제외)'
+        : ((tx.loanKind === 'collateral' && tx.collateralType === '예적금') ? '예적금 담보 (DSR 제외)' : '사용자 제외 설정');
+    }
+
+    totalDebtBal += remBal;
+    totalMonthlyInt += monthlyInt;
+
+    items.push({
+      id: tx.id,
+      category: tx.category || '일반대출',
+      groupKey: isCL ? '한도대출(마통)' : (tx.category || '일반대출'),
+      title: `${tx.bank || ''} ${tx.account || tx.propertyName || tx.category || '대출'}`.trim(),
+      balance: remBal,
+      creditLimit: effLim,
+      rate: effRate,
+      endDate: effEnd,
+      repayType: tx.repayType || 'bullet',
+      isCL,
+      monthlyInt,
+      dsrOn,
+      dsrAnnualPmt,
+      dsrNote
+    });
+  });
+
+  // Add 카드할부 from Dashboard debt category
+  const cardCat = (state.categories && state.categories.debt || []).find(c => c.id === 'dbt_3' || c.name === '카드할부');
+  const cardBal = cardCat && typeof getCatValue === 'function' ? Math.max(0, Number(getCatValue(cardCat, y, m)) || 0) : 0;
+  if (cardBal > 0) {
+    totalDebtBal += cardBal;
+    items.push({
+      id: '__card_inst__',
+      category: '카드할부',
+      groupKey: '카드할부',
+      title: '신용카드 할부 잔여원금',
+      balance: cardBal,
+      creditLimit: 0,
+      rate: 0,
+      endDate: '',
+      repayType: 'card',
+      isCL: false,
+      monthlyInt: 0,
+      dsrOn: false,
+      dsrAnnualPmt: 0,
+      dsrNote: '카드할부 (DSR 미포함)'
+    });
+  }
+
+  const dsrPct = (totalDsrAnnualPmt / annualIncome) * 100;
+  const maxAnnual40 = Math.round(annualIncome * 0.40);
+  const remAnnualCap = Math.max(0, maxAnnual40 - totalDsrAnnualPmt);
+  const overAnnual = Math.max(0, totalDsrAnnualPmt - maxAnnual40);
+
+  const mortCap = calcAnnuityPrincipalFromAnnualPmt(remAnnualCap, mortRate + stressAdd, 30);
+  const credCap = calcAnnuityPrincipalFromAnnualPmt(remAnnualCap, credRate + stressAdd, 5);
+
+  return {
+    annualIncome,
+    incomeSource: incInfo.source,
+    stressAdd,
+    mortRate,
+    credRate,
+    totalDebtBal: Math.round(totalDebtBal),
+    totalMonthlyInt: Math.round(totalMonthlyInt),
+    totalDsrAnnualPmt: Math.round(totalDsrAnnualPmt),
+    dsrPct,
+    maxAnnual40,
+    remAnnualCap,
+    overAnnual,
+    mortCap,
+    credCap,
+    items
+  };
+}
+
+function buildDebtDonutSvg(groups, totalBal) {
+  const palette = ['#f59e0b', '#ef4444', '#8b5cf6', '#0ea5e9', '#10b981', '#64748b'];
+  const r = 56, cx = 74, cy = 74, circ = 2 * Math.PI * r;
+  let offset = 0;
+  const slices = groups.filter(g => g.balance > 0).map((g, idx) => {
+    const pct = totalBal > 0 ? g.balance / totalBal : 0;
+    const len = pct * circ;
+    const col = palette[idx % palette.length];
+    const el = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${col}" stroke-width="22" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" />`;
+    offset += len;
+    return { el, col, name: g.name, balance: g.balance, pct: pct * 100 };
+  });
+
+  const svg = `
+    <svg viewBox="0 0 148 148" width="136" height="136" style="flex-shrink:0;">
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--surface-2)" stroke-width="22" />
+      ${slices.map(s => s.el).join('')}
+      <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-size="10.5" fill="var(--text-muted)" font-weight="700">총부채</text>
+      <text x="${cx}" y="${cy + 13}" text-anchor="middle" font-size="13.5" fill="var(--text)" font-weight="800">${fmtCompact(totalBal)}</text>
+    </svg>
+  `;
+  const legend = slices.length
+    ? slices.map(s => `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; padding:3px 0;">
+          <span style="display:flex; align-items:center; gap:6px; font-weight:700; color:var(--text);">
+            <span style="width:9px; height:9px; border-radius:2px; background:${s.col}; display:inline-block;"></span>
+            <span>${s.name}</span>
+          </span>
+          <span style="font-variant-numeric:tabular-nums; font-weight:800; color:var(--text);">
+            ${s.pct.toFixed(1)}% <span style="color:var(--text-muted); font-weight:600;">${fmtCompact(s.balance)}</span>
+          </span>
+        </div>
+      `).join('')
+    : `<div style="font-size:12px; color:var(--text-muted);">보유 중인 부채가 없습니다.</div>`;
+
+  return `<div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">${svg}<div style="flex:1; min-width:150px;">${legend}</div></div>`;
+}
+
+function buildDebt6mTrendSvg() {
+  const { currentYear: y, currentMonth: m } = state;
+  const months = typeof getLastNMonths === 'function' ? getLastNMonths(y, m, 6) : [];
+  if (!months.length) return '';
+  const vals = months.map(mo => (typeof getSectionTotal === 'function' ? getSectionTotal('debt', mo.y, mo.m) : 0));
+  const maxV = Math.max(...vals, 1);
+  const minV = Math.min(...vals);
+  const pad = Math.max((maxV - minV) * 0.18, maxV * 0.08, 1);
+  const hi = maxV + pad, lo = Math.max(0, minV - pad);
+  const w = 340, h = 128, lx = 26, rx = 318, ty = 22, by = 98;
+
+  const pts = vals.map((v, i) => {
+    const px = lx + (i * (rx - lx)) / Math.max(1, vals.length - 1);
+    const py = by - ((v - lo) / Math.max(1, hi - lo)) * (by - ty);
+    return { px, py, v, label: months[i].short };
+  });
+  const poly = pts.map(p => `${p.px.toFixed(1)},${p.py.toFixed(1)}`).join(' ');
+  const diff6m = vals[vals.length - 1] - vals[0];
+  const diffTxt = `${diff6m > 0 ? '+' : (diff6m < 0 ? '-' : '')}${fmtCompact(Math.abs(diff6m))}`;
+
+  return `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+      <span style="font-size:12.5px; font-weight:800; color:var(--text);">최근 6개월 부채 변화</span>
+      <span style="font-size:11px; font-weight:800; color:${diff6m <= 0 ? 'var(--col-income)' : 'var(--col-expense)'};">6M ${diffTxt}</span>
+    </div>
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:132px; display:block;">
+      <polyline fill="none" stroke="var(--col-debt)" stroke-width="2.5" points="${poly}" />
+      ${pts.map(p => `
+        <circle cx="${p.px.toFixed(1)}" cy="${p.py.toFixed(1)}" r="4" fill="var(--surface)" stroke="var(--col-debt)" stroke-width="2.5" />
+        <text x="${p.px.toFixed(1)}" y="${(p.py - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--col-debt)">${fmtCompact(p.v)}</text>
+        <text x="${p.px.toFixed(1)}" y="${(h - 6).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text-muted)">${p.label}</text>
+      `).join('')}
+    </svg>
+  `;
+}
+
+function renderDebtAnalysisTab() {
+  const container = document.getElementById('debtAnalysisContainer');
+  if (!container) return;
+
+  const { currentYear: y, currentMonth: m } = state;
+  const prev = getPrevYM(y, m, 1);
+  const prevDebtTot = typeof getSectionTotal === 'function' ? getSectionTotal('debt', prev.y, prev.m) : 0;
+  const model = computeDebtDsrModel();
+  const debtDelta = formatDelta(model.totalDebtBal, prevDebtTot);
+
+  const dsrTone = model.dsrPct > 40 ? 'var(--col-expense)' : (model.dsrPct >= 30 ? '#d97706' : 'var(--col-income)');
+  const dsrBarW = Math.min(100, (model.dsrPct / 40) * 100);
+
+  // Group items by groupKey
+  const grpMap = new Map();
+  model.items.forEach(it => {
+    if (!grpMap.has(it.groupKey)) {
+      grpMap.set(it.groupKey, { name: it.groupKey, balance: 0, monthlyInt: 0, dsrAnnualPmt: 0, items: [] });
+    }
+    const g = grpMap.get(it.groupKey);
+    g.balance += it.balance;
+    g.monthlyInt += it.monthlyInt;
+    g.dsrAnnualPmt += it.dsrAnnualPmt;
+    g.items.push(it);
+  });
+  const groups = [...grpMap.values()].sort((a, b) => b.balance - a.balance);
+
+  const groupCardsHtml = groups.length
+    ? groups.map(g => {
+        const share = model.totalDebtBal > 0 ? (g.balance / model.totalDebtBal) * 100 : 0;
+        const rowsHtml = g.items.map(it => {
+          const canToggle = it.id !== '__card_inst__';
+          const toggleBtn = canToggle
+            ? `<button type="button" class="btn-mini ${it.dsrOn ? 'accent' : ''}" data-dsr-toggle="${it.id}" style="padding:2px 8px; font-size:10.5px; ${it.dsrOn ? 'background:var(--col-debt); border-color:var(--col-debt); color:#fff;' : ''}">${it.dsrOn ? 'DSR 포함' : 'DSR 제외'}</button>`
+            : `<span class="cat-mgr-count">DSR 제외</span>`;
+          const limHint = it.isCL && it.creditLimit > 0 ? ` · 한도 ${fmtCompact(it.creditLimit)}` : '';
+          const endHint = it.endDate ? ` · 만기 ${it.endDate}` : '';
+          return `
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 0; border-top:1px dashed var(--border); flex-wrap:wrap;">
+              <div style="min-width:160px; flex:1;">
+                <div style="font-size:12.5px; font-weight:800; color:var(--text);">${it.title}</div>
+                <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+                  ${it.rate > 0 ? `연 ${it.rate.toFixed(2)}%` : '무이자'}${limHint}${endHint} · ${it.dsrNote}
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <div style="text-align:right; font-variant-numeric:tabular-nums;">
+                  <div style="font-size:13px; font-weight:800; color:var(--text);">${fmtNum(it.balance)}원</div>
+                  <div style="font-size:10.5px; color:var(--text-muted);">${it.dsrOn ? `DSR 연 ${fmtCompact(it.dsrAnnualPmt)}` : (it.monthlyInt > 0 ? `월 이자 ${fmtNum(it.monthlyInt)}원` : '이자 없음')}</div>
+                </div>
+                ${toggleBtn}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px; border-top:3px solid var(--col-debt);">
+            <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:4px;">
+              <div style="font-size:13.5px; font-weight:800; color:var(--text);">${g.name} <span style="font-size:11px; font-weight:700; color:var(--text-muted);">${g.items.length}건</span></div>
+              <div style="font-size:11.5px; font-weight:800; color:var(--col-debt);">비중 ${share.toFixed(1)}%</div>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px;">
+              <div style="font-size:18px; font-weight:900; color:var(--text); font-variant-numeric:tabular-nums;">${fmtNum(g.balance)}원</div>
+              <div style="font-size:11px; color:var(--text-muted); font-weight:700;">${g.monthlyInt > 0 ? `월 이자 약 ${fmtNum(g.monthlyInt)}원` : (g.dsrAnnualPmt > 0 ? `DSR 연 ${fmtCompact(g.dsrAnnualPmt)}` : 'DSR 미반영')}</div>
+            </div>
+            <div>${rowsHtml}</div>
+          </div>
+        `;
+      }).join('')
+    : `<div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; text-align:center; color:var(--text-muted); font-size:13px;">현재 보유 중인 부채가 없습니다.</div>`;
+
+  container.innerHTML = `
+    <!-- 상단 핵심 KPI 4칸 -->
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-bottom:12px;">
+      <div class="kpi-card" style="--kpi-accent: var(--col-debt);">
+        <div class="kpi-label">총부채 (${y}.${pad2(m)})</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:var(--col-debt);">${fmtNum(model.totalDebtBal)}원</div>
+          <div class="kpi-sub ${debtDelta.cls}">${debtDelta.amountText}원 · 월 이자 ${fmtCompact(model.totalMonthlyInt)}</div>
+        </div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent: ${dsrTone};">
+        <div class="kpi-label">현재 DSR (40% 한도 기준${model.stressAdd > 0 ? ` · 스트레스 +${model.stressAdd}%` : ''})</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:${dsrTone};">${model.dsrPct.toFixed(1)}%</div>
+          <div class="kpi-sub">연 원리금 ${fmtCompact(model.totalDsrAnnualPmt)} / 연소득 ${fmtCompact(model.annualIncome)}</div>
+        </div>
+        <div class="tax-bar-track" style="margin-top:6px; height:6px;">
+          <div class="tax-bar-fill" style="width:${dsrBarW.toFixed(1)}%; background:${dsrTone};"></div>
+        </div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent: var(--col-teal);">
+        <div class="kpi-label">연 상환여력 (DSR 40%까지)</div>
+        <div class="kpi-val-row">
+          <div class="kpi-val" style="color:${model.overAnnual > 0 ? 'var(--col-expense)' : 'var(--col-teal)'};">${model.overAnnual > 0 ? `초과 -${fmtCompact(model.overAnnual)}` : `${fmtNum(model.remAnnualCap)}원`}</div>
+          <div class="kpi-sub">40% 상한 ${fmtCompact(model.maxAnnual40)}/년</div>
+        </div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent: var(--col-asset);">
+        <div class="kpi-label">추가 대출 가능 여력 (추정 원금)</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:4px;">
+          <div style="background:var(--surface-2); border-radius:8px; padding:6px 8px;">
+            <div style="font-size:10.5px; color:var(--text-muted); font-weight:700;">주담대 (30년 · ${(model.mortRate + model.stressAdd).toFixed(2)}%)</div>
+            <div style="font-size:15px; font-weight:900; color:var(--col-asset); font-variant-numeric:tabular-nums;">${fmtCompact(model.mortCap)}원</div>
+          </div>
+          <div style="background:var(--surface-2); border-radius:8px; padding:6px 8px;">
+            <div style="font-size:10.5px; color:var(--text-muted); font-weight:700;">신용대출 (5년 · ${(model.credRate + model.stressAdd).toFixed(2)}%)</div>
+            <div style="font-size:15px; font-weight:900; color:var(--col-purple); font-variant-numeric:tabular-nums;">${fmtCompact(model.credCap)}원</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- DSR 시뮬레이션 기준 설정 바 -->
+    <div class="tax-salary-bar" style="margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <span>📌 DSR 기준 연소득(세전)</span>
+        <span style="font-size:11px; color:var(--text-muted);">(${model.incomeSource})</span>
+        <input type="text" inputmode="numeric" id="dsrSalaryInput" value="${fmtNum(model.annualIncome)}" style="width:115px; padding:3px 7px; font-size:12px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+        <button type="button" class="btn-mini accent" id="dsrSaveSalaryBtn">적용</button>
+        ${Number(state.dsrSalaryOverride) > 0 ? `<button type="button" class="btn-mini" id="dsrResetSalaryBtn">자동</button>` : ''}
+      </div>
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11.5px;">
+        <span style="color:var(--text-muted); font-weight:700;">스트레스 가산:</span>
+        ${[0, 0.75, 1.5].map(st => `<button type="button" class="btn-mini ${model.stressAdd === st ? 'accent' : ''}" data-dsr-stress="${st}">+${st}%</button>`).join('')}
+        <span style="color:var(--text-muted); font-weight:700; margin-left:4px;">주담대</span>
+        <input type="number" step="0.1" id="dsrMortRateInp" value="${model.mortRate}" style="width:52px; padding:2px 5px; font-size:11.5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%
+        <span style="color:var(--text-muted); font-weight:700;">신용</span>
+        <input type="number" step="0.1" id="dsrCredRateInp" value="${model.credRate}" style="width:52px; padding:2px 5px; font-size:11.5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%
+      </div>
+    </div>
+
+    <!-- 중단 시각화: 부채 포트폴리오 도넛 + 최근 6개월 부채 변화 -->
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:10px; margin-bottom:14px;">
+      <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
+        <div style="font-size:12.5px; font-weight:800; color:var(--text); margin-bottom:8px;">부채 포트폴리오</div>
+        ${buildDebtDonutSvg(groups, model.totalDebtBal)}
+      </div>
+      <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
+        ${buildDebt6mTrendSvg()}
+      </div>
+    </div>
+
+    <!-- 하단: 부채 종류별 총괄 요약 -->
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <div style="font-size:13px; font-weight:800; color:var(--text);">■ 부채 종류별 총괄 요약 (${groups.length}개 부채군 · 개별 DSR 포함/제외 토글)</div>
+      <span style="font-size:11px; color:var(--text-muted);">※ 참고용 시뮬레이션 (마통은 한도 전액 5년 분할 기준)</span>
+    </div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(310px, 1fr)); gap:10px;">
+      ${groupCardsHtml}
+    </div>
+  `;
+
+  // Bind controls
+  const salInp = document.getElementById('dsrSalaryInput');
+  if (salInp) {
+    salInp.addEventListener('input', () => {
+      const fmt = formatCommaInputStr(salInp.value, false);
+      if (salInp.value !== fmt) salInp.value = fmt;
+    });
+  }
+  const saveSalBtn = document.getElementById('dsrSaveSalaryBtn');
+  if (saveSalBtn) {
+    saveSalBtn.addEventListener('click', () => {
+      const v = parseNum(document.getElementById('dsrSalaryInput').value);
+      if (!(v > 0)) { showToast('올바른 연소득을 입력하세요.'); return; }
+      state.dsrSalaryOverride = v;
+      saveState();
+      renderDebtAnalysisTab();
+      showToast(`DSR 기준 연소득이 ${fmtNum(v)}원으로 적용되었습니다.`);
+    });
+  }
+  const resetSalBtn = document.getElementById('dsrResetSalaryBtn');
+  if (resetSalBtn) {
+    resetSalBtn.addEventListener('click', () => {
+      state.dsrSalaryOverride = 0;
+      saveState();
+      renderDebtAnalysisTab();
+      showToast('DSR 기준 연소득을 자동 연동으로 복원했습니다.');
+    });
+  }
+  container.querySelectorAll('[data-dsr-stress]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.dsrStressAdd = Number(btn.dataset.dsrStress) || 0;
+      saveState();
+      renderDebtAnalysisTab();
+    });
+  });
+  const mortInp = document.getElementById('dsrMortRateInp');
+  if (mortInp) {
+    mortInp.addEventListener('change', () => {
+      const v = Number(mortInp.value);
+      if (v > 0 && v < 30) { state.dsrMortRate = v; saveState(); renderDebtAnalysisTab(); }
+    });
+  }
+  const credInp = document.getElementById('dsrCredRateInp');
+  if (credInp) {
+    credInp.addEventListener('change', () => {
+      const v = Number(credInp.value);
+      if (v > 0 && v < 30) { state.dsrCredRate = v; saveState(); renderDebtAnalysisTab(); }
+    });
+  }
+  container.querySelectorAll('[data-dsr-toggle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.dsrToggle;
+      const tx = (state.debtTransactions || []).find(t => t && t.id === id);
+      if (!tx) return;
+      const cur = isDefaultDsrIncluded(tx);
+      tx.dsrInclude = !cur;
+      saveState();
+      renderDebtAnalysisTab();
+      showToast(`'${tx.account || tx.category}' DSR ${tx.dsrInclude ? '포함' : '제외'}으로 변경되었습니다.`);
+    });
+  });
+}
+
+function setInvestSubTab(subKey) {
+  activeInvestSubTab = subKey === 'debt' ? 'debt' : 'asset';
+  document.querySelectorAll('#investSubTabs .analysis-sub-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.isub === activeInvestSubTab);
+  });
+  const astEl = document.getElementById('investAnalysisContainer');
+  const dbtEl = document.getElementById('debtAnalysisContainer');
+  if (astEl) astEl.style.display = activeInvestSubTab === 'asset' ? '' : 'none';
+  if (dbtEl) dbtEl.style.display = activeInvestSubTab === 'debt' ? '' : 'none';
+  if (activeInvestSubTab === 'debt') {
+    renderDebtAnalysisTab();
+  } else if (typeof renderInvestAnalysis === 'function') {
+    renderInvestAnalysis();
+  }
+}
+
+(function initDebtAnalysisTabHook() {
+  document.querySelectorAll('#investSubTabs .analysis-sub-btn').forEach(btn => {
+    btn.addEventListener('click', () => setInvestSubTab(btn.dataset.isub));
+  });
+  if (typeof renderInvestAnalysis === 'function') {
+    const _origRenderInvest = renderInvestAnalysis;
+    renderInvestAnalysis = function() {
+      const res = _origRenderInvest.apply(this, arguments);
+      if (activeInvestSubTab === 'debt') {
+        renderDebtAnalysisTab();
+      }
+      return res;
+    };
+  }
+})();
