@@ -1012,6 +1012,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
           perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
           perfExcludedCats: Array.isArray(p.perfExcludedCats) ? p.perfExcludedCats.slice() : [],
           ...(typeof p.excludeFromRecommend === 'boolean' ? { excludeFromRecommend: p.excludeFromRecommend } : {}),
+          ...(p.isOnnuriCard ? { isOnnuriCard: true, onnuriVoucherGroup: p.onnuriVoucherGroup || '', onnuriVoucherItem: p.onnuriVoucherItem || '' } : {}),
           benefitCategories: (p.benefitCategories || []).map(s => ({
             id: s.id,
             name: s.name,
@@ -1068,6 +1069,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
         name: p.name,
         perfBasis: (p.perfBasis === 'cur_bill' || p.perfBasis === 'prev_bill') ? 'cur_bill' : 'prev_perf',
         perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
+        ...(p.isOnnuriCard ? { isOnnuriCard: true, onnuriVoucherGroup: p.onnuriVoucherGroup || '', onnuriVoucherItem: p.onnuriVoucherItem || '' } : {}),
         benefitCategories: (p.benefitCategories || []).map(bc => ({
           name: bc.name,
           limit: Number(bc.limit) || 0,
@@ -1119,7 +1121,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.12',
+    appVersion: 'v37.13',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1215,6 +1217,7 @@ function applySettingsBackupPayload(parsed) {
             perfTiers: Array.isArray(p.perfTiers) ? JSON.parse(JSON.stringify(p.perfTiers)) : [],
             perfExcludedCats: Array.isArray(p.perfExcludedCats) ? p.perfExcludedCats.slice() : [],
             ...(typeof p.excludeFromRecommend === 'boolean' ? { excludeFromRecommend: p.excludeFromRecommend } : {}),
+            ...(p.isOnnuriCard ? { isOnnuriCard: true, onnuriVoucherGroup: p.onnuriVoucherGroup || '', onnuriVoucherItem: p.onnuriVoucherItem || '' } : {}),
             benefitCategories: (p.benefitCategories || []).map(s => ({
               id: s.id || `svc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
               name: s.name,
@@ -1292,6 +1295,7 @@ function applySettingsBackupPayload(parsed) {
               name: p.name,
               perfBasis: (p.perfBasis === 'cur_bill' || p.perfBasis === 'prev_bill') ? 'cur_bill' : 'prev_perf',
               perfTiers: JSON.parse(JSON.stringify(p.perfTiers || [])),
+              ...(p.isOnnuriCard ? { isOnnuriCard: true, onnuriVoucherGroup: p.onnuriVoucherGroup || '', onnuriVoucherItem: p.onnuriVoucherItem || '' } : {}),
               history: oldP && oldP.history ? JSON.parse(JSON.stringify(oldP.history)) : { [curKey]: 0 },
               perfHistory: oldP && oldP.perfHistory ? JSON.parse(JSON.stringify(oldP.perfHistory)) : { [curKey]: 0 },
               benefitCategories: (p.benefitCategories || []).map(bc => {
@@ -1554,7 +1558,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.12',
+    appVersion: 'v37.13',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
