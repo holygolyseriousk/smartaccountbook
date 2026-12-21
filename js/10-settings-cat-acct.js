@@ -820,6 +820,40 @@ function setAcctCardRecUI(mode) {
   });
 }
 
+function refreshAcctCardOnnuriTargets(preserveGroup = '', preserveItem = '') {
+  const sel = document.getElementById('acctCardOnnuriTargetSel');
+  if (!sel || typeof getPrepaidCatalog !== 'function') return;
+  const items = getPrepaidCatalog().filter(c => !c.isPoint);
+  if (!items.length) {
+    sel.innerHTML = '<option value="">등록된 상품권/선불 없음 (대체/기타자산에 추가)</option>';
+    return;
+  }
+  const wantKey = (preserveGroup && preserveItem) ? `${preserveGroup}|${preserveItem}` : '';
+  const autoOnnuri = items.find(c => /온누리/.test(`${c.group} ${c.item}`)) || items[0];
+  const pickKey = items.some(c => `${c.group}|${c.item}` === wantKey)
+    ? wantKey
+    : `${autoOnnuri.group}|${autoOnnuri.item}`;
+  sel.innerHTML = items.map(c => {
+    const k = `${c.group}|${c.item}`;
+    return `<option value="${k.replace(/"/g, '&quot;')}">${c.group} › ${c.item}</option>`;
+  }).join('');
+  sel.value = pickKey;
+}
+
+function setAcctCardOnnuriUI(isOn, preserveGroup = '', preserveItem = '') {
+  const val = isOn ? 'on' : 'off';
+  const hidden = document.getElementById('acctCardOnnuriVal');
+  if (hidden) hidden.value = val;
+  document.querySelectorAll('#acctCardOnnuriSeg .svc-seg-btn').forEach(btn => {
+    const act = btn.dataset.cardOnnuri === val;
+    btn.classList.toggle('active', act);
+    btn.classList.toggle('fixed-mode', act && val === 'on');
+  });
+  const wrap = document.getElementById('acctCardOnnuriTargetWrap');
+  if (wrap) wrap.style.display = isOn ? '' : 'none';
+  if (isOn) refreshAcctCardOnnuriTargets(preserveGroup, preserveItem);
+}
+
 function refreshAcctSvcLabels() {
   const bType = document.getElementById('acctSvcBenefitTypeVal').value === 'point' ? 'point' : 'discount';
   const cMode = document.getElementById('acctSvcCalcModeVal').value === 'fixed' ? 'fixed' : 'rate';
@@ -1163,6 +1197,7 @@ function resetAcctModalEditState() {
   setAcctCardBenefitTypeUI('discount');
   setAcctCardPerfBasisUI('prev_perf');
   setAcctCardRecUI('include');
+  setAcctCardOnnuriUI(false);
   setAcctSvcTierDiffUI(false);
 
   const inst = getActiveAcctInst();
@@ -1463,6 +1498,7 @@ function renderAccountSettingsModal() {
               <span class="auto-class-pill ${cType === '신용카드' ? 'card' : 'asset'}">${cType}</span>
               <span class="auto-class-pill ${isPointCard ? 'point' : 'card'}">${isPointCard ? '적립형' : '할인형'}</span>
               ${(isCurBillCard && (item.perfTiers || []).length) ? `<span class="auto-class-pill sec">금월회수 기준</span>` : ''}
+              ${item.isOnnuriCard ? `<span class="auto-class-pill sec">🎫 온누리(${item.onnuriVoucherItem || '상품권'})</span>` : ''}
               <span class="cat-mgr-count">서비스 ${svcCnt}</span>
               ${(() => {
                 const recOn = typeof isCardIncludedInRecommend === 'function'
@@ -1648,6 +1684,7 @@ function renderAccountSettingsModal() {
           ? isCardIncludedInRecommend(target, inst.name, target.cardType || '신용카드')
           : (target.excludeFromRecommend !== true);
         setAcctCardRecUI(curRecOn ? 'include' : 'exclude');
+        setAcctCardOnnuriUI(!!target.isOnnuriCard, target.onnuriVoucherGroup || '', target.onnuriVoucherItem || '');
         acctCardTierLimitsMap = {};
         (target.perfTiers || []).forEach(t => {
           if (Number(t.totalLimit) > 0) acctCardTierLimitsMap[Number(t.amount) || 0] = Number(t.totalLimit);
@@ -1761,6 +1798,9 @@ document.querySelectorAll('#acctCardPerfBasisSeg .svc-seg-btn').forEach(btn => {
 document.querySelectorAll('#acctCardRecSeg .svc-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setAcctCardRecUI(btn.dataset.cardRec));
 });
+document.querySelectorAll('#acctCardOnnuriSeg .svc-seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => setAcctCardOnnuriUI(btn.dataset.cardOnnuri === 'on'));
+});
 document.querySelectorAll('#acctSvcBenefitTypeSeg .svc-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setAcctSvcBenefitTypeUI(btn.dataset.svcBtype));
 });
@@ -1862,6 +1902,9 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
     const noPerfTotalLimit = perfTiers.length === 0 ? (Number(acctCardNoPerfTotalLimit) || 0) : 0;
     const perfExcludedCats = [...acctCardPerfExcludedCats];
     const excludeFromRecommend = (document.getElementById('acctCardRecVal') && document.getElementById('acctCardRecVal').value) === 'exclude';
+    const isOnnuriCard = (document.getElementById('acctCardOnnuriVal') && document.getElementById('acctCardOnnuriVal').value) === 'on';
+    const onnuriRaw = isOnnuriCard ? ((document.getElementById('acctCardOnnuriTargetSel') && document.getElementById('acctCardOnnuriTargetSel').value) || '') : '';
+    const [onnuriVoucherGroup, onnuriVoucherItem] = onnuriRaw.includes('|') ? onnuriRaw.split('|') : ['', ''];
 
     if (acctModalEditingId) {
       const target = inst.products.find(p => p.id === acctModalEditingId);
@@ -1875,6 +1918,9 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         target.noPerfTotalLimit = noPerfTotalLimit;
         target.perfExcludedCats = perfExcludedCats;
         target.excludeFromRecommend = excludeFromRecommend;
+        target.isOnnuriCard = isOnnuriCard;
+        target.onnuriVoucherGroup = isOnnuriCard ? onnuriVoucherGroup : '';
+        target.onnuriVoucherItem = isOnnuriCard ? onnuriVoucherItem : '';
         if (oldName !== name) {
           (state.expenseTransactions || []).forEach(t => { if (t.payInst === inst.name && t.payProd === oldName) t.payProd = name; });
         }
@@ -1891,6 +1937,9 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         perfTiers,
         perfExcludedCats,
         excludeFromRecommend,
+        isOnnuriCard,
+        onnuriVoucherGroup: isOnnuriCard ? onnuriVoucherGroup : '',
+        onnuriVoucherItem: isOnnuriCard ? onnuriVoucherItem : '',
         benefitCategories: []
       });
       const basisStr = perfBasis === 'cur_bill' ? '금월회수' : '전월실적';

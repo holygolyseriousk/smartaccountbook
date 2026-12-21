@@ -999,7 +999,8 @@ function getExpenseMonthlyEffects(tx) {
     }
   }
 
-  // 4) Card actual billing delta (신용카드: 익월 청구 + 할부 분할 + 취소 반영)
+  // 4) Card actual billing delta (신용카드: 익월 청구 + 할부 분할 + 취소 반영 · 온누리상품권 차감 시 카드청구 제외) (v37.12)
+  if (!tx.isOnnuriPay) {
   let cancelBillYM = '';
   if (cInfo.isCancelled && cInfo.cancelYM) {
     const [cy, cm] = cInfo.cancelYM.split('-').map(Number);
@@ -1066,9 +1067,12 @@ function getExpenseMonthlyEffects(tx) {
     }
   }
 
-  // 5) 전월 회수실적용 월별 청구(회수) 금액 (실적포함 거래의 billByYM 그대로 사용)
+  } // end if (!tx.isOnnuriPay)
+
+  // 5) 전월 회수실적용 월별 청구(회수) 금액 (실적포함 거래의 billByYM 사용 · 온누리차감 시 perfByYM 반영)
   if (tx.includePerf !== false) {
-    Object.entries(billByYM).forEach(([mk, amt]) => {
+    const perfSrcMap = tx.isOnnuriPay ? perfByYM : billByYM;
+    Object.entries(perfSrcMap).forEach(([mk, amt]) => {
       if (amt) addMap(billPerfByYM, mk, amt);
     });
   }
@@ -2900,9 +2904,13 @@ function computePrepaidAssetAccountsAsOf(cutoffIso, filterUserFn = null) {
       }
     }
 
-    // B) Spending via 상품권/선불 or 포인트
-    if ((tx.payType === '상품권/선불' || tx.payType === '포인트') && tx.syncAccountBalance !== false) {
-      const rec = ensureAcct(tx.payInst, tx.payProd, tx.payType === '포인트');
+    // B) Spending via 상품권/선불, 포인트, or 온누리카드(전통시장 자동 차감) (v37.12)
+    const isOnnuriSpend = !!tx.isOnnuriPay && !tx.isVoucherCharge && !!tx.onnuriVoucherGroup && !!tx.onnuriVoucherItem;
+    if (((tx.payType === '상품권/선불' || tx.payType === '포인트') && tx.syncAccountBalance !== false) || isOnnuriSpend) {
+      const ppGroup = isOnnuriSpend ? tx.onnuriVoucherGroup : tx.payInst;
+      const ppItem = isOnnuriSpend ? tx.onnuriVoucherItem : tx.payProd;
+      const ppIsPt = !isOnnuriSpend && tx.payType === '포인트';
+      const rec = ensureAcct(ppGroup, ppItem, ppIsPt);
       if (rec) {
         const net = Math.round(Math.max(0, Number(tx.netAmount) || 0));
         if (net > 0 && tx.date && tx.date <= cutoffIso) {
@@ -2913,7 +2921,7 @@ function computePrepaidAssetAccountsAsOf(cutoffIso, filterUserFn = null) {
             createdAt: Number(tx.createdAt) || 0,
             delta: -net,
             kind: 'spend',
-            label: `사용 · ${tx.cat3 || tx.cat2 || tx.cat1}${tx.memo ? ` (${tx.memo})` : ''}`
+            label: `${isOnnuriSpend ? `온누리카드(${tx.payProd})` : '사용'} · ${tx.cat3 || tx.cat2 || tx.cat1}${tx.memo ? ` (${tx.memo})` : ''}`
           });
         }
         if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {

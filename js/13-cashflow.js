@@ -382,7 +382,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     }
 
     // Direct cash outflow (신용카드·상품권·포인트·외화계좌는 통장/CMA 직접출금 아님)
-    const isDirectCash = tx.payType === '체크카드' || tx.payType === '계좌이체' || tx.payType === '현금';
+    const isDirectCash = !tx.isOnnuriPay && (tx.payType === '체크카드' || tx.payType === '계좌이체' || tx.payType === '현금');
     if (isDirectCash) {
       const cfItem = {
         id: tx.id,

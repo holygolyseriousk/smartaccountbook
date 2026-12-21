@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.11" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.11" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.11" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.11" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.11" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.11" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.12" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.12" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.12" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.12" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.12" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.12" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.11</span>
+      <span class="version-text">v37.12</span>
     </div>
   </header>
 
@@ -265,6 +265,9 @@
                 </div>
               </div>
             </div>
+
+            <!-- 온누리카드 + 전통시장 자동 차감 안내 바 (v37.12) -->
+            <div id="expOnnuriNoticeBox" style="display:none; margin-bottom:8px; padding:8px 11px; border-radius:10px; border:1px solid rgba(13,148,136,0.4); background:rgba(13,148,136,0.08); font-size:11.5px; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;"></div>
 
             <!-- 미리보기 바 -->
             <div id="expPreviewBox" class="sec-preview-box" style="border-left-color:var(--col-expense); margin-bottom:10px;"></div>
@@ -1827,6 +1830,18 @@
                 <input type="hidden" id="acctCardRecVal" value="include" />
               </div>
               <div class="field" style="grid-column: 1 / -1;">
+                <label>🎫 온누리카드 연결 (지출 입력 시 [전통] 체크 → 온누리상품권 잔고 차감 · 카드 실적/혜택 유지)</label>
+                <div class="svc-seg" id="acctCardOnnuriSeg">
+                  <button type="button" class="svc-seg-btn active" data-card-onnuri="off">미연결</button>
+                  <button type="button" class="svc-seg-btn" data-card-onnuri="on">🎫 온누리카드 연결</button>
+                </div>
+                <input type="hidden" id="acctCardOnnuriVal" value="off" />
+                <div id="acctCardOnnuriTargetWrap" style="display:none; margin-top:6px;">
+                  <label style="font-size:11px; color:var(--col-teal);">차감할 상품권/선불 잔고 (대체/기타자산)</label>
+                  <select id="acctCardOnnuriTargetSel"></select>
+                </div>
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
                 <label id="acctCardPerfLabel">전월실적 구간 (만원, 쉼표구분 · <strong>0 또는 비움 = 무실적 카드</strong>)</label>
                 <input type="text" id="acctCardPerfInput" placeholder="예: 30, 50, 100 (무실적 카드는 0 또는 비움)" />
                 <div id="acctCardTierLimitsBox" class="tier-editor-box" style="display:none;"></div>
@@ -2367,20 +2382,20 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.11"></script>
-  <script src="js/02-ledger-utils.js?v=37.11"></script>
-  <script src="js/03-dashboard.js?v=37.11"></script>
-  <script src="js/04-analysis.js?v=37.11"></script>
-  <script src="js/05-invest.js?v=37.11"></script>
-  <script src="js/06-input-expense.js?v=37.11"></script>
-  <script src="js/07-input-income-payroll.js?v=37.11"></script>
-  <script src="js/08-input-asset-debt.js?v=37.11"></script>
-  <script src="js/09-input-securities.js?v=37.11"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.11"></script>
-  <script src="js/11-settings-user-data.js?v=37.11"></script>
-  <script src="js/13-cashflow.js?v=37.11"></script>
-  <script src="js/14-debt-analysis.js?v=37.11"></script>
-  <script src="js/15-fire-insights.js?v=37.11"></script>
-  <script src="js/12-app-init.js?v=37.11"></script>
+  <script src="js/01-state.js?v=37.12"></script>
+  <script src="js/02-ledger-utils.js?v=37.12"></script>
+  <script src="js/03-dashboard.js?v=37.12"></script>
+  <script src="js/04-analysis.js?v=37.12"></script>
+  <script src="js/05-invest.js?v=37.12"></script>
+  <script src="js/06-input-expense.js?v=37.12"></script>
+  <script src="js/07-input-income-payroll.js?v=37.12"></script>
+  <script src="js/08-input-asset-debt.js?v=37.12"></script>
+  <script src="js/09-input-securities.js?v=37.12"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.12"></script>
+  <script src="js/11-settings-user-data.js?v=37.12"></script>
+  <script src="js/13-cashflow.js?v=37.12"></script>
+  <script src="js/14-debt-analysis.js?v=37.12"></script>
+  <script src="js/15-fire-insights.js?v=37.12"></script>
+  <script src="js/12-app-init.js?v=37.12"></script>
 </body>
 </html>

@@ -578,6 +578,9 @@ function syncAccountRegistryToApp(targetState = state) {
           perfTiers: Array.isArray(cp.perfTiers) ? JSON.parse(JSON.stringify(cp.perfTiers)) : [],
           perfExcludedCats: Array.isArray(cp.perfExcludedCats) ? cp.perfExcludedCats.slice() : [],
           excludeFromRecommend: typeof cp.excludeFromRecommend === 'boolean' ? cp.excludeFromRecommend : undefined,
+          isOnnuriCard: !!cp.isOnnuriCard,
+          onnuriVoucherGroup: cp.onnuriVoucherGroup || '',
+          onnuriVoucherItem: cp.onnuriVoucherItem || '',
           history: oldProd && oldProd.history ? JSON.parse(JSON.stringify(oldProd.history)) : { [curKey]: 0 },
           perfHistory: oldProd && oldProd.perfHistory ? JSON.parse(JSON.stringify(oldProd.perfHistory)) : { [curKey]: 0 },
           benefitCategories: nextBCs
@@ -1018,7 +1021,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.11'
+        appVersion: 'v37.12'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

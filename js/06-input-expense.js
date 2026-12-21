@@ -555,6 +555,31 @@ function syncExpPerfAutoFromCard(forceResetOverride = false) {
 }
 
 let expTradMarket = false;
+let expOnnuriForceCard = false;
+
+function resolveActiveOnnuriPayContext() {
+  const ptEl = document.getElementById('expPayType');
+  const instEl = document.getElementById('expPayInst');
+  const prodEl = document.getElementById('expPayProd');
+  const pt = ptEl ? ptEl.value : '';
+  const inst = instEl ? instEl.value : '';
+  const prod = prodEl ? prodEl.value : '';
+  if ((pt !== '신용카드' && pt !== '체크카드') || !expTradMarket || expVoucherCharge) {
+    return { eligible: false, active: false, group: '', item: '' };
+  }
+  const prodObj = getPayProdsByTypeAndInst(pt, inst).find(p => p.name === prod);
+  if (!prodObj || !prodObj.isOnnuriCard) {
+    return { eligible: false, active: false, group: '', item: '' };
+  }
+  let g = prodObj.onnuriVoucherGroup || '';
+  let it = prodObj.onnuriVoucherItem || '';
+  if ((!g || !it) && typeof getPrepaidCatalog === 'function') {
+    const list = getPrepaidCatalog().filter(c => !c.isPoint);
+    const hit = list.find(c => /온누리/.test(`${c.group} ${c.item}`)) || list[0];
+    if (hit) { g = hit.group; it = hit.item; }
+  }
+  return { eligible: !!(g && it), active: !!(g && it) && !expOnnuriForceCard, group: g, item: it };
+}
 let expOverseas = false;
 let expTaxBeforeOverseas = true;
 const LAST_FX_RATE_KEY = 'smartview_last_exp_fx_rate';
@@ -571,6 +596,7 @@ function setExpTaxUI(isOn) {
 
 function setExpTradMarketUI(isOn) {
   expTradMarket = !!isOn;
+  if (!expTradMarket) expOnnuriForceCard = false;
   const btn = document.getElementById('expTradMarketBtn');
   if (btn) {
     setColorToggleBtn(btn, expTradMarket, '전통', '전통');
@@ -972,6 +998,42 @@ function updateExpBenefitAndPreview() {
     const balTxt = livePP ? ` (${fmtNum(livePP.balance)} → ${fmtNum(livePP.balance + faceAmt)}원)` : '';
     voucherChargePreviewHtml = ` · <strong style="color:var(--col-purple);">[지출 0원] ${vg} › ${vi} +${fmtNum(faceAmt)}원${balTxt}</strong>`;
   }
+  const onnuriBox = document.getElementById('expOnnuriNoticeBox');
+  if (onnuriBox) {
+    const oCtx = resolveActiveOnnuriPayContext();
+    if (oCtx.eligible) {
+      const liveO = typeof getLivePrepaidBalance === 'function' ? getLivePrepaidBalance(oCtx.group, oCtx.item) : null;
+      const curB = liveO ? liveO.balance : 0;
+      const nxtB = curB - netAmt;
+      onnuriBox.style.display = 'flex';
+      if (oCtx.active) {
+        onnuriBox.style.borderColor = 'rgba(13,148,136,0.45)';
+        onnuriBox.style.background = 'rgba(13,148,136,0.08)';
+        onnuriBox.innerHTML = `
+          <span>🎫 <strong style="color:var(--col-teal);">${oCtx.group} › ${oCtx.item}</strong> 잔고에서 차감됩니다${liveO ? ` (${fmtNum(curB)} → <strong style="color:${nxtB < 0 ? 'var(--col-expense)' : 'var(--col-teal)'};">${fmtNum(nxtB)}원</strong>)` : ''} · 카드청구 제외 / 실적·혜택 유지</span>
+          <button type="button" class="btn-mini" id="expOnnuriToggleBtn">카드청구로 변경</button>
+        `;
+      } else {
+        onnuriBox.style.borderColor = 'var(--border)';
+        onnuriBox.style.background = 'var(--surface-2)';
+        onnuriBox.innerHTML = `
+          <span style="color:var(--text-muted);">💳 일반 카드 청구로 전환됨 (온누리 미가맹점 / 잔액부족 예외)</span>
+          <button type="button" class="btn-mini accent" id="expOnnuriToggleBtn">온누리 차감으로 복원</button>
+        `;
+      }
+      const oBtn = document.getElementById('expOnnuriToggleBtn');
+      if (oBtn) {
+        oBtn.addEventListener('click', () => {
+          expOnnuriForceCard = !expOnnuriForceCard;
+          updateExpBenefitAndPreview();
+        });
+      }
+    } else {
+      onnuriBox.style.display = 'none';
+      onnuriBox.innerHTML = '';
+    }
+  }
+
   document.getElementById('expPreviewBox').innerHTML = `
     <span>실결제금액: <strong style="color:var(--col-expense);">${fmtNum(netAmt)}원</strong>${fxNote}${discAmt > 0 ? ` (할인 -${fmtNum(discAmt)}원)` : ''}${monthlyPart}${voucherChargePreviewHtml}</span>
     <span>${bTypeLabel} 혜택: <strong style="color:${mutedBen ? 'var(--text-muted)' : (bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)')};">+${fmtNum(benAmt)}원</strong> ${previewNotes.join(' ')} · ${perfTxt}${taxBadgeHtml}</span>
@@ -1644,6 +1706,7 @@ function resetExpEditMode() {
   expTaxBeforeOverseas = true;
   setColorToggleBtn(document.getElementById('expTaxBtn'), true, '연말', '연말');
   expTradMarket = false;
+  expOnnuriForceCard = false;
   if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), false, '전통', '전통');
   setExpSyncBalUI(true, true);
   if (document.getElementById('expVoucherFaceInput')) document.getElementById('expVoucherFaceInput').value = '';
@@ -1705,6 +1768,7 @@ function startEditExpTx(txId) {
   expIncludeTax = tx.includeTax !== false;
   setColorToggleBtn(document.getElementById('expTaxBtn'), expIncludeTax, '연말', '연말');
   expTradMarket = !!tx.isTradMarket;
+  expOnnuriForceCard = !!tx.isTradMarket && !tx.isOnnuriPay;
   if (document.getElementById('expTradMarketBtn')) setColorToggleBtn(document.getElementById('expTradMarketBtn'), expTradMarket, '전통', '전통');
   setExpSyncBalUI(tx.syncAccountBalance !== false, true);
   setExpVoucherChargeUI(!!tx.isVoucherCharge, false, true);
@@ -1920,7 +1984,7 @@ function renderExpRecentLogs() {
     const discTag = tx.discountAmt > 0 ? ` · 할인 -${fmtNum(tx.discountAmt)}원` : '';
     const marketTag = tx.isTradMarket ? ' · 전통시장(40%)' : '';
     const overseasBadge = tx.isOverseas ? '<span class="overseas-pill">해외</span>' : '';
-    const vChargeBadge = tx.isVoucherCharge ? `<span class="voucher-charge-pill">충전→${tx.voucherItem || tx.voucherGroup}</span>` : '';
+    const vChargeBadge = tx.isVoucherCharge ? `<span class="voucher-charge-pill">충전→${tx.voucherItem || tx.voucherGroup}</span>` : (tx.isOnnuriPay ? `<span class="voucher-charge-pill" style="background:rgba(13,148,136,0.14); color:var(--col-teal); border-color:rgba(13,148,136,0.35);">🎫 온누리차감</span>` : '');
     const vChargeSub = tx.isVoucherCharge
       ? ` · 액면 ${fmtNum(tx.voucherFaceValue || tx.netAmount)}원${(tx.voucherFaceValue || tx.netAmount) > tx.netAmount ? ` (차익 +${fmtNum((tx.voucherFaceValue || 0) - tx.netAmount)}원)` : ''}`
       : '';
@@ -2246,6 +2310,12 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
     includePerf: expIncludePerf,
     includeTax: expIncludeTax,
     isTradMarket: expTradMarket,
+    ...(() => {
+      const oCtx = resolveActiveOnnuriPayContext();
+      return oCtx.active
+        ? { isOnnuriPay: true, onnuriVoucherGroup: oCtx.group, onnuriVoucherItem: oCtx.item, installment: 1, interestFree: false }
+        : { isOnnuriPay: false, onnuriVoucherGroup: '', onnuriVoucherItem: '' };
+    })(),
     syncAccountBalance: (document.getElementById('expPayType').value !== '신용카드' && document.getElementById('expPayType').value !== '체크카드') ? expSyncAccountBalance : false,
     isVoucherCharge: expVoucherCharge,
     voucherGroup: expVoucherCharge ? ((document.getElementById('expVoucherGroupSel') && document.getElementById('expVoucherGroupSel').value) || '') : '',
