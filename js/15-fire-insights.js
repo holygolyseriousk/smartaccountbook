@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.23 · 계좌 세분화 접기/펼치기 + AI 은퇴·자산 종합 분석 & Gemini 심층 코칭 카드) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.24 · 실적 지출 범위 토글(본인 지출만/전체 지출) 추가) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -296,14 +296,31 @@ function getAutoPensionDividendStats(autoBuckets) {
   };
 }
 
-function getActualUserFinanceSnapshot() {
+function getActualUserFinanceSnapshot(expScope = 'self') {
   const { currentYear: y, currentMonth: m } = state;
+  const scope = expScope === 'all' ? 'all' : 'self';
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
   const calcMedian = (arr) => {
     if (!arr.length) return 0;
     const s = arr.slice().sort((a, b) => a - b);
     const mid = Math.floor(s.length / 2);
     return s.length % 2 === 0 ? Math.round((s[mid - 1] + s[mid]) / 2) : Math.round(s[mid]);
   };
+
+  // 본인 지출만 월별 집계 (기타·타 사용자 일시성 지출 제외, 상품권 충전 이체 제외)
+  const selfExpByYM = {};
+  const hasExpTxs = Array.isArray(state.expenseTransactions) && state.expenseTransactions.length > 0;
+  if (scope === 'self' && hasExpTxs) {
+    state.expenseTransactions.forEach(tx => {
+      if (!tx || tx.isVoucherCharge) return;
+      const u = tx.user || primaryUser;
+      if (u !== primaryUser) return;
+      const ym = String(tx.date || '').slice(0, 7);
+      if (!ym) return;
+      selfExpByYM[ym] = (selfExpByYM[ym] || 0) + (Number(tx.amount) || 0);
+    });
+  }
+
   const incArr = [], expArr = [];
   let validMonths = 0;
   const months = typeof getLastNMonths === 'function' ? getLastNMonths(y, m, 12) : [];
@@ -311,7 +328,9 @@ function getActualUserFinanceSnapshot() {
     const totInc = typeof getSectionTotal === 'function' ? getSectionTotal('income', mo.y, mo.m) : 0;
     const virtInc = typeof getVirtualIncomeForMonth === 'function' ? getVirtualIncomeForMonth(mo.y, mo.m) : 0;
     const cashInc = Math.max(0, totInc - virtInc);
-    const exp = typeof getSectionTotal === 'function' ? getSectionTotal('expense', mo.y, mo.m) : 0;
+    const exp = (scope === 'self' && hasExpTxs)
+      ? Math.round(selfExpByYM[mo.key] || 0)
+      : (typeof getSectionTotal === 'function' ? getSectionTotal('expense', mo.y, mo.m) : 0);
     if (cashInc > 0 || exp > 0) {
       if (cashInc > 0) incArr.push(cashInc);
       if (exp > 0) expArr.push(exp);
@@ -364,6 +383,8 @@ function getActualUserFinanceSnapshot() {
   });
 
   return {
+    expScope: scope,
+    primaryUser,
     validMonths,
     avgCashInc,
     avgExp,
@@ -451,6 +472,7 @@ function getFireConfig() {
     lifeChartMode: cfg.lifeChartMode === 'buckets' ? 'buckets' : 'networth',
     showNpsInChart: cfg.showNpsInChart !== false,
     bucketsCollapsed: !!cfg.bucketsCollapsed,
+    actualExpScope: cfg.actualExpScope === 'all' ? 'all' : 'self',
     preset: cfg.preset || 'min_tax',
     buckets
   };
@@ -943,7 +965,7 @@ function applyFirePreset(presetKey) {
       genIrp:       { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'),       drawRate: 4.0,  startAge: cfg.npsStartAge, priority: 6 }
     };
   } else if (presetKey === 'my_actual') {
-    const snap = getActualUserFinanceSnapshot();
+    const snap = getActualUserFinanceSnapshot(cfg.actualExpScope);
     if (snap.avgSave > 0) cfg.monthlySave = snap.avgSave;
     if (snap.avgExp >= 500000) cfg.retireMonthlySpend = snap.avgExp;
     cfg.useAutoDiv = true;
@@ -1741,7 +1763,7 @@ function renderGoalRetirementTab() {
   const cfg = getFireConfig();
   const autoBuckets = getAutoPensionAndIsaBuckets();
   const autoRent = getActiveLeaseMonthlyRentTotal();
-  const snap = getActualUserFinanceSnapshot();
+  const snap = getActualUserFinanceSnapshot(cfg.actualExpScope);
   const dcNps = projectDcAndNpsToRetire(cfg, autoBuckets);
   const autoDivStats = getAutoPensionDividendStats(autoBuckets);
   const bucketProj = projectPensionBucketsAndDividends(cfg, autoBuckets, dcNps, autoDivStats);
@@ -2370,11 +2392,17 @@ function renderGoalRetirementTab() {
         <button type="button" class="btn-mini ${cfg.preset === 'div_50m' ? 'accent' : ''}" data-fire-preset="div_50m">② 연 5,000만 현금흐름</button>
         <button type="button" class="btn-mini ${cfg.preset === 'bridge_focus' ? 'accent' : ''}" data-fire-preset="bridge_focus">③ 55~64세 크레바스 집중</button>
       </div>
-      <div style="width:100%; font-size:11px; color:var(--text-muted); padding-top:5px; border-top:1px dashed var(--border); display:flex; gap:12px; flex-wrap:wrap;">
-        <span>📊 <strong>내 실적 참고(${snap.validMonths}개월 중앙값):</strong> 월 저축 <strong style="color:var(--col-income);">${fmtCompact(snap.avgSave)}</strong> (${snap.saveRatePct}%)</span>
-        <span>· 월 지출 <strong>${fmtCompact(snap.avgExp)}</strong></span>
-        <span>· 평가수익률 <strong style="color:var(--col-asset);">${snap.rawOverallRet >= 0 ? '+' : ''}${snap.rawOverallRet}%</strong></span>
-        <span>· 연금/ISA 배당률 <strong style="color:var(--col-purple);">연 ${autoDivStats.weightedCurYield.toFixed(2)}%</strong> (12개월 월 ${fmtCompact(autoDivStats.totalCurMonthlyDiv)})</span>
+      <div style="width:100%; font-size:11px; color:var(--text-muted); padding-top:5px; border-top:1px dashed var(--border); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+          <span>📊 <strong>내 실적 참고(${snap.expScope === 'self' ? `${snap.primaryUser} 지출` : '전체 지출'} · ${snap.validMonths}개월 중앙값):</strong> 월 저축 <strong style="color:var(--col-income);">${fmtCompact(snap.avgSave)}</strong> (${snap.saveRatePct}%)</span>
+          <span>· 월 지출 <strong>${fmtCompact(snap.avgExp)}</strong></span>
+          <span>· 평가수익률 <strong style="color:var(--col-asset);">${snap.rawOverallRet >= 0 ? '+' : ''}${snap.rawOverallRet}%</strong></span>
+          <span>· 연금/ISA 배당률 <strong style="color:var(--col-purple);">연 ${autoDivStats.weightedCurYield.toFixed(2)}%</strong> (12개월 월 ${fmtCompact(autoDivStats.totalCurMonthlyDiv)})</span>
+        </div>
+        <div style="display:inline-flex; gap:3px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border); flex-shrink:0;">
+          <button type="button" class="btn-mini ${cfg.actualExpScope !== 'all' ? 'accent' : ''}" data-fire-expscope="self" style="padding:2px 7px; font-size:10.5px; border:none;">${snap.primaryUser}만</button>
+          <button type="button" class="btn-mini ${cfg.actualExpScope === 'all' ? 'accent' : ''}" data-fire-expscope="all" style="padding:2px 7px; font-size:10.5px; border:none;">전체</button>
+        </div>
       </div>
     </div>
 
@@ -2582,6 +2610,23 @@ function renderGoalRetirementTab() {
   // Bind presets
   container.querySelectorAll('[data-fire-preset]').forEach(btn => {
     btn.addEventListener('click', () => applyFirePreset(btn.dataset.firePreset));
+  });
+
+  // Bind actual expense scope toggle (본인만 / 전체) (v37.24)
+  container.querySelectorAll('[data-fire-expscope]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextScope = btn.dataset.fireExpscope === 'all' ? 'all' : 'self';
+      if (cfg.actualExpScope === nextScope) return;
+      cfg.actualExpScope = nextScope;
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+      if (typeof showToast === 'function') {
+        showToast(nextScope === 'self'
+          ? `실적·AI 분석 지출 기준을 '${snap.primaryUser} 지출만'으로 변경했습니다.`
+          : '실적·AI 분석 지출 기준을 전체 지출(기타 포함)로 변경했습니다.');
+      }
+    });
   });
 
   // Bind collapsible buckets table toggle (v37.23)
