@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.19) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.20 · 생애 순자산/계좌별 잔고·출금 토글 곡선) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -378,6 +378,7 @@ function getFireConfig() {
       ? Math.max(0, Math.round(Number(cfg.penSavNonTaxPrincipalManual)))
       : null,
     drawMode: cfg.drawMode === 'rate' ? 'rate' : 'priority',
+    lifeChartMode: cfg.lifeChartMode === 'buckets' ? 'buckets' : 'networth',
     preset: cfg.preset || 'min_tax',
     buckets
   };
@@ -978,6 +979,7 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
 
 /* ================= 계좌별 미래 잔고·고갈 추이 모달 (v37.16) ================= */
 let _lastFireModalCtx = null;
+let _fireChartFocusKey = 'all';
 
 function closeFireBucketTrendModal() {
   const overlay = document.getElementById('fireBucketTrendModal');
@@ -1350,21 +1352,185 @@ function renderGoalRetirementTab() {
   const effPrivateTaxAnnual = traj.allStats.maxPrivateTaxableAnnual;
   const isPrivateOver15M = effPrivateTaxAnnual > 15000000;
 
-  // Build life-cycle SVG
-  const allVals = [...simLow.pts, ...simReq.pts, ...simHigh.pts].map(p => p.val);
-  const maxV = Math.max(...allVals, 1);
-  const hi = maxV * 1.08, lo = 0;
-  const w = 640, h = 215, lx = 50, rx = 615, ty = 18, by = 182;
+  // Build life-cycle SVG (Mode A: 생애 순자산 곡선 / Mode B: 계좌별 잔고 꺾은선 + 연간 출금 막대) (v37.20)
+  const isBucketsChart = cfg.lifeChartMode === 'buckets';
+  const focusKey = (_fireChartFocusKey !== 'all' && FIRE_BUCKET_KEYS.includes(_fireChartFocusKey)) ? _fireChartFocusKey : 'all';
+  const w = 640, h = isBucketsChart ? 232 : 215;
+  const lx = 52, rx = isBucketsChart ? 586 : 615, ty = 18, by = isBucketsChart ? 196 : 182;
   const spanAge = Math.max(1, cfg.lifeExpectancy - cfg.curAge);
   const mapX = (age) => lx + ((age - cfg.curAge) / spanAge) * (rx - lx);
-  const mapY = (v) => by - ((v - lo) / Math.max(1, hi - lo)) * (by - ty);
-  const toPoly = (arr) => arr.map(p => `${mapX(p.age).toFixed(1)},${mapY(p.val).toFixed(1)}`).join(' ');
   const retX = mapX(cfg.retireAge);
   const npsX = mapX(cfg.npsStartAge);
 
   const xLabels = [];
   for (let a = cfg.curAge; a <= cfg.lifeExpectancy; a += 5) {
     xLabels.push(`<text x="${mapX(a).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text-muted)">${a}세</text>`);
+  }
+
+  let lifeChartSvgInner = '';
+  let lifeChartLegendHtml = '';
+  let lifeChartSubFooterHtml = '';
+
+  if (!isBucketsChart) {
+    const allVals = [...simLow.pts, ...simReq.pts, ...simHigh.pts].map(p => p.val);
+    const maxV = Math.max(...allVals, 1);
+    const hi = maxV * 1.08;
+    const mapY = (v) => by - (Math.max(0, v) / Math.max(1, hi)) * (by - ty);
+    const toPoly = (arr) => arr.map(p => `${mapX(p.age).toFixed(1)},${mapY(p.val).toFixed(1)}`).join(' ');
+    const midY = mapY(hi * 0.5);
+
+    lifeChartLegendHtml = `
+      <span style="color:var(--col-teal);">● 보수 3%</span>
+      <span style="color:var(--col-income);">● 목표 역산 ${reqOverallRate.toFixed(1)}%</span>
+      <span style="color:var(--col-purple);">● 적극 7%</span>
+      <span style="color:var(--col-debt);">┆ ${cfg.retireAge}세 은퇴</span>
+      <span style="color:var(--col-asset);">┆ ${cfg.npsStartAge}세 국민연금</span>
+    `;
+    lifeChartSvgInner = `
+      <line x1="${lx}" y1="${midY.toFixed(1)}" x2="${rx}" y2="${midY.toFixed(1)}" stroke="var(--border)" stroke-width="0.8" stroke-dasharray="2 3" />
+      <line x1="${retX.toFixed(1)}" y1="${ty}" x2="${retX.toFixed(1)}" y2="${by}" stroke="var(--col-debt)" stroke-width="1.5" stroke-dasharray="4 3" />
+      <line x1="${npsX.toFixed(1)}" y1="${ty}" x2="${npsX.toFixed(1)}" y2="${by}" stroke="var(--col-asset)" stroke-width="1.2" stroke-dasharray="3 3" />
+      <polyline fill="none" stroke="var(--col-teal)" stroke-width="2" points="${toPoly(simLow.pts)}" />
+      <polyline fill="none" stroke="var(--col-income)" stroke-width="2.8" points="${toPoly(simReq.pts)}" />
+      <polyline fill="none" stroke="var(--col-purple)" stroke-width="2" points="${toPoly(simHigh.pts)}" />
+      <text x="${lx - 4}" y="${ty + 6}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${fmtCompact(hi)}</text>
+      <text x="${lx - 4}" y="${midY.toFixed(1)}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtCompact(Math.round(hi * 0.5))}</text>
+      <text x="${lx - 4}" y="${by}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">0원</text>
+      ${xLabels.join('')}
+    `;
+  } else {
+    const visibleKeys = focusKey === 'all' ? traj.priorityOrder : [focusKey];
+    let maxBal = 1;
+    visibleKeys.forEach(k => {
+      (traj.series[k] || []).forEach(p => { if (p.endBal > maxBal) maxBal = p.endBal; });
+    });
+    const hiBal = maxBal * 1.1;
+    const mapYBal = (v) => by - (Math.max(0, v) / Math.max(1, hiBal)) * (by - ty);
+
+    // 연간 출금 막대 스케일 (우측 보조축: 차트 높이의 최대 52%까지 차지해 꺾은선 가독성 유지)
+    let maxYearDraw = 0;
+    const yearCount = traj.allSeries.length;
+    for (let idx = 0; idx < yearCount; idx++) {
+      let yDraw = 0;
+      visibleKeys.forEach(k => {
+        const pt = traj.series[k] && traj.series[k][idx];
+        if (pt && pt.draw > 0) yDraw += pt.draw;
+      });
+      if (yDraw > maxYearDraw) maxYearDraw = yDraw;
+    }
+    const hiDraw = maxYearDraw > 0 ? Math.ceil(maxYearDraw * 1.15) : 1;
+    const maxBarPx = (by - ty) * 0.52;
+    const barW = Math.max(3.5, Math.min(11, ((rx - lx) / Math.max(1, spanAge)) * 0.62));
+
+    // 누적 출금 막대 (계좌 색상별 스택)
+    const drawBarsParts = [];
+    for (let idx = 0; idx < yearCount; idx++) {
+      const refPt = traj.allSeries[idx];
+      if (!refPt || refPt.age <= cfg.retireAge) continue;
+      const cx = mapX(refPt.age);
+      let accH = 0;
+      const tipParts = [];
+      let totalYearDraw = 0;
+      visibleKeys.forEach(k => {
+        const pt = traj.series[k] && traj.series[k][idx];
+        if (!pt || !(pt.draw > 0)) return;
+        const mObj = FIRE_BUCKET_META.find(x => x.key === k);
+        const segH = Math.max(1.5, (pt.draw / hiDraw) * maxBarPx);
+        const yTop = by - accH - segH;
+        accH += segH;
+        totalYearDraw += pt.draw;
+        tipParts.push(`${mObj ? mObj.shortName : k} ${fmtCompact(pt.draw)}`);
+        drawBarsParts.push(
+          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${segH.toFixed(1)}" rx="1" fill="${mObj ? mObj.col : '#e11d48'}" fill-opacity="0.30" stroke="${mObj ? mObj.col : '#e11d48'}" stroke-opacity="0.45" stroke-width="0.5"><title>${refPt.age}세(${refPt.calYear}) ${mObj ? mObj.shortName : k} 출금 ${fmtCompact(pt.draw)} (기말잔고 ${fmtCompact(pt.endBal)})</title></rect>`
+        );
+      });
+      if (totalYearDraw > 0 && visibleKeys.length > 1) {
+        drawBarsParts.push(
+          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(by - accH).toFixed(1)}" width="${barW.toFixed(1)}" height="${accH.toFixed(1)}" fill="transparent"><title>${refPt.age}세(${refPt.calYear}) 연간 총출금 ${fmtCompact(totalYearDraw)} (${tipParts.join(' + ')})</title></rect>`
+        );
+      }
+    }
+
+    // 계좌별 잔고 꺾은선 + 고갈 시점 마커
+    const lineParts = [];
+    const depMarkerParts = [];
+    visibleKeys.forEach(k => {
+      const mObj = FIRE_BUCKET_META.find(x => x.key === k);
+      const ser = traj.series[k] || [];
+      const st = traj.stats[k] || {};
+      if (!ser.length) return;
+      const hasAny = ser.some(p => p.endBal > 0);
+      if (!hasAny && focusKey === 'all') return;
+      const ptsStr = ser.map(p => `${mapX(p.age).toFixed(1)},${mapYBal(p.endBal).toFixed(1)}`).join(' ');
+      const col = mObj ? mObj.col : '#2563eb';
+      if (focusKey !== 'all') {
+        const areaStr = `${mapX(ser[0].age).toFixed(1)},${by} ${ptsStr} ${mapX(ser[ser.length - 1].age).toFixed(1)},${by}`;
+        lineParts.push(`<polygon points="${areaStr}" fill="${col}" fill-opacity="0.10" />`);
+      }
+      lineParts.push(
+        `<polyline fill="none" stroke="${col}" stroke-width="${focusKey !== 'all' ? '2.8' : '2.1'}" stroke-linejoin="round" stroke-linecap="round" points="${ptsStr}"><title>${mObj ? mObj.name : k} · 은퇴 ${fmtCompact(st.retireBal)} · ${st.depletedAge ? `${st.depletedAge}세 고갈` : `${cfg.lifeExpectancy}세 유지`}</title></polyline>`
+      );
+      if (st.depletedAge) {
+        const dx = mapX(st.depletedAge);
+        depMarkerParts.push(
+          `<circle cx="${dx.toFixed(1)}" cy="${by}" r="4" fill="${col}" stroke="#fff" stroke-width="1.3"><title>${mObj ? mObj.shortName : k} · ${st.depletedAge}세(${st.depletedYear}년) 고갈</title></circle>`
+        );
+        if (focusKey !== 'all') {
+          depMarkerParts.push(
+            `<line x1="${dx.toFixed(1)}" y1="${ty}" x2="${dx.toFixed(1)}" y2="${by}" stroke="${col}" stroke-width="1.2" stroke-dasharray="3 2" />` +
+            `<text x="${Math.min(rx - 28, Math.max(lx + 28, dx)).toFixed(1)}" y="${ty + 11}" text-anchor="middle" font-size="10.5" font-weight="800" fill="${col}">▼ ${st.depletedAge}세 고갈</text>`
+          );
+        }
+      }
+    });
+
+    const midY = mapYBal(hiBal * 0.5);
+    const drawTopY = by - maxBarPx;
+
+    lifeChartLegendHtml = `
+      <span style="color:var(--text-muted);">─ 계좌 잔고(좌축)</span>
+      <span style="color:var(--col-expense);">▮ 연간 출금(우축)</span>
+      <span style="color:var(--col-debt);">┆ ${cfg.retireAge}세 은퇴</span>
+      <span style="color:var(--col-asset);">┆ ${cfg.npsStartAge}세 국민연금</span>
+    `;
+
+    lifeChartSvgInner = `
+      <line x1="${lx}" y1="${midY.toFixed(1)}" x2="${rx}" y2="${midY.toFixed(1)}" stroke="var(--border)" stroke-width="0.8" stroke-dasharray="2 3" />
+      <line x1="${lx}" y1="${by}" x2="${rx}" y2="${by}" stroke="var(--border)" stroke-width="1" />
+      <line x1="${retX.toFixed(1)}" y1="${ty}" x2="${retX.toFixed(1)}" y2="${by}" stroke="var(--col-debt)" stroke-width="1.5" stroke-dasharray="4 3" />
+      <line x1="${npsX.toFixed(1)}" y1="${ty}" x2="${npsX.toFixed(1)}" y2="${by}" stroke="var(--col-asset)" stroke-width="1.2" stroke-dasharray="3 3" />
+      ${drawBarsParts.join('')}
+      ${lineParts.join('')}
+      ${depMarkerParts.join('')}
+      <text x="${lx - 4}" y="${ty + 6}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${fmtCompact(hiBal)}</text>
+      <text x="${lx - 4}" y="${midY.toFixed(1)}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtCompact(Math.round(hiBal * 0.5))}</text>
+      <text x="${lx - 4}" y="${by}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">0원</text>
+      ${maxYearDraw > 0 ? `
+        <text x="${rx + 4}" y="${(drawTopY + 3).toFixed(1)}" text-anchor="start" font-size="9" font-weight="700" fill="var(--col-expense)">출금 ${fmtCompact(hiDraw)}</text>
+        <text x="${rx + 4}" y="${by}" text-anchor="start" font-size="9" fill="var(--text-muted)">0원</text>
+      ` : ''}
+      ${xLabels.join('')}
+    `;
+
+    // 계좌별 필터 & 고갈 시점 칩 스트립
+    const focusChips = [
+      `<button type="button" data-fire-chart-focus="all" style="padding:3px 8px; border-radius:999px; font-size:11px; font-weight:800; cursor:pointer; border:1px solid ${focusKey === 'all' ? 'var(--col-asset)' : 'var(--border)'}; background:${focusKey === 'all' ? 'var(--col-asset)' : 'var(--surface-2)'}; color:${focusKey === 'all' ? '#fff' : 'var(--text)'};">전체 6계좌</button>`,
+      ...traj.priorityOrder.map(k => {
+        const mObj = FIRE_BUCKET_META.find(x => x.key === k);
+        const st = traj.stats[k] || {};
+        const prio = cfg.buckets[k] ? cfg.buckets[k].priority : '';
+        const isOn = focusKey === k;
+        const depTxt = st.depletedAge ? `${st.depletedAge}세 고갈` : (st.retireBal > 0 ? `${cfg.lifeExpectancy}세 유지` : '잔액없음');
+        return `<button type="button" data-fire-chart-focus="${k}" style="padding:3px 8px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; border:1px solid ${mObj.col}; background:${isOn ? mObj.col : 'var(--surface)'}; color:${isOn ? '#fff' : 'var(--text)'}; display:inline-flex; align-items:center; gap:4px;"><span style="width:7px; height:7px; border-radius:50%; background:${isOn ? '#fff' : mObj.col}; display:inline-block;"></span><span>${prio}.${mObj.shortName}</span><span style="font-size:10px; opacity:0.85;">(${depTxt})</span></button>`;
+      })
+    ].join('');
+
+    lifeChartSubFooterHtml = `
+      <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border); display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+        <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">${focusChips}</div>
+        <button type="button" class="btn-mini" data-fb-open-modal="${focusKey}" style="font-size:10.5px;">🔍 ${focusKey === 'all' ? '전체' : (FIRE_BUCKET_META.find(x => x.key === focusKey) || {}).shortName} 상세표 모달</button>
+      </div>
+    `;
   }
 
   const clampR = (v) => Number(Math.max(2.0, Math.min(12.0, v)).toFixed(1));
@@ -1698,28 +1864,28 @@ function renderGoalRetirementTab() {
       </div>
     </div>
 
-    <!-- 생애 순자산 축적·인출 곡선 -->
+    <!-- 생애 곡선 (토글: 순자산 곡선 / 계좌별 잔고·출금 곡선) (v37.20) -->
     <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 16px; margin-bottom:12px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
-        <span style="font-size:13px; font-weight:800; color:var(--text);">■ 생애 순자산 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)</span>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:13px; font-weight:800; color:var(--text);">
+            ${isBucketsChart
+              ? `■ 계좌별 잔고 · 출금 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`
+              : `■ 생애 순자산 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`}
+          </span>
+          <div style="display:inline-flex; gap:4px; background:var(--surface-2); padding:2px; border-radius:8px; border:1px solid var(--border);">
+            <button type="button" class="btn-mini ${!isBucketsChart ? 'accent' : ''}" data-fire-chartmode="networth" style="padding:3px 8px; font-size:11px; border:none;">순자산</button>
+            <button type="button" class="btn-mini ${isBucketsChart ? 'accent' : ''}" data-fire-chartmode="buckets" style="padding:3px 8px; font-size:11px; border:none;">계좌별 잔고·출금</button>
+          </div>
+        </div>
         <span style="font-size:11px; font-weight:700; display:flex; gap:10px; flex-wrap:wrap;">
-          <span style="color:var(--col-teal);">● 보수 3%</span>
-          <span style="color:var(--col-income);">● 목표 역산 ${reqOverallRate.toFixed(1)}%</span>
-          <span style="color:var(--col-purple);">● 적극 7%</span>
-          <span style="color:var(--col-debt);">┆ ${cfg.retireAge}세 은퇴</span>
-          <span style="color:var(--col-asset);">┆ ${cfg.npsStartAge}세 국민연금</span>
+          ${lifeChartLegendHtml}
         </span>
       </div>
-      <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:220px; display:block;">
-        <line x1="${retX.toFixed(1)}" y1="${ty}" x2="${retX.toFixed(1)}" y2="${by}" stroke="var(--col-debt)" stroke-width="1.5" stroke-dasharray="4 3" />
-        <line x1="${npsX.toFixed(1)}" y1="${ty}" x2="${npsX.toFixed(1)}" y2="${by}" stroke="var(--col-asset)" stroke-width="1.2" stroke-dasharray="3 3" />
-        <polyline fill="none" stroke="var(--col-teal)" stroke-width="2" points="${toPoly(simLow.pts)}" />
-        <polyline fill="none" stroke="var(--col-income)" stroke-width="2.8" points="${toPoly(simReq.pts)}" />
-        <polyline fill="none" stroke="var(--col-purple)" stroke-width="2" points="${toPoly(simHigh.pts)}" />
-        <text x="${lx - 4}" y="${ty + 6}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${fmtCompact(hi)}</text>
-        <text x="${lx - 4}" y="${by}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">0원</text>
-        ${xLabels.join('')}
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:${isBucketsChart ? '235px' : '220px'}; display:block;">
+        ${lifeChartSvgInner}
       </svg>
+      ${lifeChartSubFooterHtml}
     </div>
 
     <!-- 세분화 연금 · ISA 계좌별 종합과세 구분 · 출금 우선순위 · 고갈 추이 테이블 -->
@@ -1765,6 +1931,27 @@ function renderGoalRetirementTab() {
   // Bind presets
   container.querySelectorAll('[data-fire-preset]').forEach(btn => {
     btn.addEventListener('click', () => applyFirePreset(btn.dataset.firePreset));
+  });
+
+  // Bind life chart mode toggle (순자산 / 계좌별 잔고·출금) (v37.20)
+  container.querySelectorAll('[data-fire-chartmode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextChartMode = btn.dataset.fireChartmode === 'buckets' ? 'buckets' : 'networth';
+      if (cfg.lifeChartMode === nextChartMode) return;
+      cfg.lifeChartMode = nextChartMode;
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+    });
+  });
+
+  // Bind account focus filter chips inside buckets chart
+  container.querySelectorAll('[data-fire-chart-focus]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.fireChartFocus || 'all';
+      _fireChartFocusKey = (_fireChartFocusKey === target && target !== 'all') ? 'all' : target;
+      renderGoalRetirementTab();
+    });
   });
 
   // Bind draw mode toggle
