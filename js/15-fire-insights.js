@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(종합과세 구분·합계·출금 우선순위·계좌별 고갈 모달) & #3 대시보드 인사이트 (v37.16) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(종합과세 구분·합계·출금 우선순위·계좌별 고갈 모달) & #3 대시보드 인사이트 (v37.17) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -837,12 +837,21 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
 /* ================= 계좌별 미래 잔고·고갈 추이 모달 (v37.16) ================= */
 let _lastFireModalCtx = null;
 
+function closeFireBucketTrendModal() {
+  const overlay = document.getElementById('fireBucketTrendModal');
+  if (!overlay) return;
+  overlay.classList.remove('open');
+}
+
 function ensureFireBucketModalDOM() {
   let overlay = document.getElementById('fireBucketTrendModal');
   if (overlay) return overlay;
   overlay = document.createElement('div');
   overlay.id = 'fireBucketTrendModal';
-  overlay.className = 'modal-overlay';
+  overlay.className = 'modal-backdrop';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.style.zIndex = '380';
   overlay.innerHTML = `
     <div class="modal-window detail-modal" style="max-width:780px; width:96%;">
       <div class="modal-header">
@@ -850,17 +859,21 @@ function ensureFireBucketModalDOM() {
           <span id="fireBktModalTag" class="modal-tag">계좌 잔고 추이</span>
           <span id="fireBktModalTitle" class="modal-title">미래 기간별 잔고 시뮬레이션</span>
         </div>
-        <button type="button" class="modal-close" id="closeFireBktModal">&times;</button>
+        <button type="button" class="modal-close" id="closeFireBktModal" aria-label="닫기">&times;</button>
       </div>
       <div class="modal-body" id="fireBktModalBody" style="max-height:78vh; overflow-y:auto;"></div>
     </div>
   `;
   document.body.appendChild(overlay);
-  const closeFn = () => overlay.classList.remove('open');
-  overlay.querySelector('#closeFireBktModal').addEventListener('click', closeFn);
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeFn(); });
+  overlay.querySelector('#closeFireBktModal').addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeFireBucketTrendModal();
+  });
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeFireBucketTrendModal();
+  });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && overlay.classList.contains('open')) closeFn();
+    if (e.key === 'Escape' && overlay.classList.contains('open')) closeFireBucketTrendModal();
   });
   return overlay;
 }
@@ -874,6 +887,8 @@ function openFireBucketTrendModal(selectedKey = 'all') {
 
 function renderFireBucketTrendModalContent(selectedKey = 'all') {
   if (!_lastFireModalCtx) return;
+  const _ov = document.getElementById('fireBucketTrendModal');
+  if (_ov) _ov.dataset.activeKey = selectedKey;
   const { cfg, traj, bucketProj } = _lastFireModalCtx;
   const isAll = selectedKey === 'all';
   const meta = isAll
@@ -1124,6 +1139,10 @@ function renderGoalRetirementTab() {
   // 계좌별 미래 잔고·인출·고갈 타임라인 계산 (v37.16)
   const traj = simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent, effExtraOther, effDivMonthly, effNpsMonthly);
   _lastFireModalCtx = { cfg, autoBuckets, dcNps, bucketProj, traj };
+  const _openFireModal = document.getElementById('fireBucketTrendModal');
+  if (_openFireModal && _openFireModal.classList.contains('open')) {
+    renderFireBucketTrendModalContent(_openFireModal.dataset.activeKey || 'all');
+  }
 
   // 역산 1: 은퇴 전·후 통합 필요 수익률
   const reqOverallRate = solveRequiredOverallRate(curNetWorth, cfg, dcNps.dcYearlyList, effExternalMonthly, effNpsMonthly);
