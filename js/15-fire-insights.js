@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.22 · 은퇴 월생활비 만원 단위 · 연금수입 & 연간 예상 건보료 표시) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.23 · 계좌 세분화 접기/펼치기 + AI 은퇴·자산 종합 분석 & Gemini 심층 코칭 카드) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -450,6 +450,7 @@ function getFireConfig() {
     drawMode: cfg.drawMode === 'rate' ? 'rate' : 'priority',
     lifeChartMode: cfg.lifeChartMode === 'buckets' ? 'buckets' : 'networth',
     showNpsInChart: cfg.showNpsInChart !== false,
+    bucketsCollapsed: !!cfg.bucketsCollapsed,
     preset: cfg.preset || 'min_tax',
     buckets
   };
@@ -1361,6 +1362,373 @@ function renderFireBucketTrendModalContent(selectedKey = 'all') {
   });
 }
 
+/* ================= AI 은퇴 · 자산 종합 분석 & Gemini 심층 코칭 엔진 (v37.23) ================= */
+const FIRE_AI_REPORT_STORAGE_KEY = 'smartview_fire_ai_report_v1';
+let _fireAiLoading = false;
+let _fireAiError = '';
+
+function loadCachedFireAiReport() {
+  try {
+    const raw = localStorage.getItem(FIRE_AI_REPORT_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveCachedFireAiReport(obj) {
+  try {
+    localStorage.setItem(FIRE_AI_REPORT_STORAGE_KEY, JSON.stringify(obj));
+  } catch (e) {}
+}
+
+function escapeFireAiHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderSimpleFireMarkdown(mdText) {
+  const lines = String(mdText || '').split(/\r?\n/);
+  const out = [];
+  let inList = false;
+  const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
+  const inlineFmt = (s) => escapeFireAiHtml(s)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong style="color:var(--text);">$1</strong>')
+    .replace(/`([^`]+)`/g, '<code style="padding:1px 4px; border-radius:4px; background:var(--surface-2); font-size:11px;">$1</code>');
+
+  lines.forEach(raw => {
+    const line = raw.trim();
+    if (!line) {
+      closeList();
+      return;
+    }
+    if (/^#{1,4}\s+/.test(line)) {
+      closeList();
+      const txt = line.replace(/^#{1,4}\s+/, '');
+      out.push(`<div style="font-size:12.5px; font-weight:800; color:var(--col-asset); margin:10px 0 4px; padding-bottom:2px; border-bottom:1px dashed var(--border);">${inlineFmt(txt)}</div>`);
+      return;
+    }
+    if (/^[-*•]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
+      if (!inList) { out.push('<ul style="margin:3px 0 6px; padding-left:18px; display:flex; flex-direction:column; gap:3px;">'); inList = true; }
+      const txt = line.replace(/^([-*•]|\d+\.)\s+/, '');
+      out.push(`<li style="font-size:12px; line-height:1.5; color:var(--text);">${inlineFmt(txt)}</li>`);
+      return;
+    }
+    closeList();
+    out.push(`<p style="margin:4px 0; font-size:12px; line-height:1.55; color:var(--text);">${inlineFmt(line)}</p>`);
+  });
+  closeList();
+  return out.join('');
+}
+
+function buildFireAiContextAndInsights(ctx) {
+  const {
+    cfg, snap, totalAsset, totalDebt, curNetWorth,
+    autoBuckets, dcNps, bucketProj, traj,
+    autoRent, effRent, effDivMonthly, effExtraOther, effNpsMonthly,
+    reqOverallRate, reqPostRate, effPrivateTaxAnnual, isPrivateOver15M,
+    nhiBridge, nhiPost65
+  } = ctx;
+
+  const yearsToRetire = Math.max(1, cfg.retireAge - cfg.curAge);
+  const convRate = Number(state.rentConversionRate) > 0 ? Number(state.rentConversionRate) : 4.5;
+
+  // 1) 부동산 · 임대 현황 집계
+  const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+  const reItems = (reGrp && Array.isArray(reGrp.items)) ? reGrp.items : [];
+  const reMarketTotal = reItems.reduce((s, it) => s + Math.max(0, Number(it && it.currentValue) || 0), 0);
+  const reDepositTotal = reItems.reduce((s, it) => s + Math.max(0, Number(it && it.deposit) || 0), 0);
+  const activeLeases = (state.leaseContracts || []).filter(l => l && l.status === 'active');
+
+  // 2) 부채 현황 집계 (임대보증금 vs 일반대출/카드할부)
+  const debtTx = state.debtTransactions || [];
+  let nonDepositDebt = 0, depositDebt = 0;
+  const debtGrpList = (state.assetDetails || []).filter(g => g.section === 'debt');
+  if (debtGrpList.length) {
+    debtGrpList.forEach(g => {
+      (g.items || []).forEach(it => {
+        const amt = Math.max(0, Number(it.balance ?? it.amount ?? 0));
+        if (/보증금|전세/.test(`${g.name || ''} ${it.name || ''}`)) depositDebt += amt;
+        else nonDepositDebt += amt;
+      });
+    });
+  }
+  if (nonDepositDebt === 0 && depositDebt === 0 && totalDebt > 0) {
+    depositDebt = Math.min(totalDebt, reDepositTotal);
+    nonDepositDebt = Math.max(0, totalDebt - depositDebt);
+  }
+  const debtRatioPct = totalAsset > 0 ? (totalDebt / totalAsset) * 100 : 0;
+
+  // 3) 카드 1: 부동산 · 월세 운용 역산
+  const rentGap = Math.max(0, effRent - autoRent);
+  const rentCardLines = [];
+  let rentCardBadge = '안정';
+  let rentCardColor = 'var(--col-teal)';
+
+  if (effRent > 0 && rentGap > 0) {
+    const annGap = rentGap * 12;
+    const cap4 = Math.round(annGap / 0.04);
+    const cap5 = Math.round(annGap / 0.05);
+    const cap6 = Math.round(annGap / 0.06);
+    const convDepCut = Math.round(annGap / (convRate / 100));
+    rentCardBadge = `월 ${fmtCompact(rentGap)} 확보 필요`;
+    rentCardColor = '#d97706';
+    rentCardLines.push(`목표 월세 <strong>${fmtCompact(effRent)}</strong> 대비 현재 임대 월세는 <strong>${fmtCompact(autoRent)}</strong>으로, <strong>월 ${fmtCompact(rentGap)} (연 ${fmtCompact(annGap)})</strong> 추가 확보가 필요합니다.`);
+    rentCardLines.push(`<strong>신규 매입 역산:</strong> 순수익률 연 4% 기준 <strong>${fmtCompact(cap4)}</strong> · 연 5% 기준 <strong>${fmtCompact(cap5)}</strong> · 연 6% 기준 <strong>${fmtCompact(cap6)}</strong> 규모 수익형 부동산(또는 리츠·채권)이 필요합니다.`);
+    if (reMarketTotal > 0) {
+      rentCardLines.push(`<strong>보유 부동산 활용:</strong> 현재 보유 부동산(${fmtCompact(reMarketTotal)}${reDepositTotal > 0 ? ` · 보증금 ${fmtCompact(reDepositTotal)}` : ''})을 전월세전환율 <strong>연 ${convRate}%</strong> 기준으로 반전세·월세 전환 시, 보증금을 약 <strong>${fmtCompact(convDepCut)}</strong> 낮추면 신규 매입 없이 목표 월세를 만들 수 있습니다.`);
+    }
+  } else if (effRent > 0 && autoRent >= effRent) {
+    const grossYield = reMarketTotal > 0 ? ((autoRent * 12) / reMarketTotal) * 100 : 0;
+    rentCardBadge = '목표 충족';
+    rentCardColor = 'var(--col-income)';
+    rentCardLines.push(`현재 활성 임대계약 월세(<strong>${fmtCompact(autoRent)}</strong>)가 은퇴 계획 목표(${fmtCompact(effRent)})를 충족 중입니다.${grossYield > 0 ? ` (보유 부동산 시세 대비 연 <strong>${grossYield.toFixed(2)}%</strong>)` : ''}`);
+    rentCardLines.push(`은퇴 전 만기 갱신 시 공실·수선비(연 1~2개월치) 예비비를 확보하고, 임대소득은 필요경비 50% 공제 후 지역 건보료에 반영되므로 보증금/월세 비율을 함께 점검하세요.`);
+  } else {
+    rentCardBadge = '월세 미반영';
+    rentCardColor = 'var(--text-muted)';
+    if (reMarketTotal > 0) {
+      const estMonthlyIfHalf = Math.round((reMarketTotal * 0.3 * (convRate / 100)) / 12);
+      rentCardLines.push(`현재 은퇴 계획에 월세 수입이 0원으로 설정되어 있습니다. 보유 부동산(${fmtCompact(reMarketTotal)}) 중 일부(예: 30% 수준)를 연 ${convRate}%로 월세화하면 약 <strong>월 ${fmtCompact(estMonthlyIfHalf)}</strong>의 고정 현금흐름을 만들 수 있습니다.`);
+    } else {
+      rentCardLines.push(`월세 수입 없이 금융자산(연금·ISA)과 국민연금 중심으로 설계되어 있습니다. 은퇴 후 월세 수입을 추가하려면 상단 <strong>월세 자동</strong> 체크를 풀고 목표 월세를 입력해 역산해 보세요.`);
+    }
+  }
+
+  // 4) 카드 2: 연금 · ISA 추가 납입 & 세액공제 전략
+  const penSavAdd = Math.max(0, Number(cfg.buckets.penSav && cfg.buckets.penSav.annualAdd) || 0);
+  const genIrpAdd = Math.max(0, Number(cfg.buckets.genIrp && cfg.buckets.genIrp.annualAdd) || 0);
+  const penSavNonTaxAdd = Math.max(0, Number(cfg.buckets.penSavNonTax && cfg.buckets.penSavNonTax.annualAdd) || 0);
+  const isaAdd = Math.max(0, Number(cfg.buckets.isa && cfg.buckets.isa.annualAdd) || 0);
+  const taxCreditUsed = Math.min(6000000, penSavAdd) + Math.min(9000000 - Math.min(6000000, penSavAdd), genIrpAdd);
+  const taxCreditRemain = Math.max(0, 9000000 - taxCreditUsed);
+  const creditRate = cfg.baseSalary2026 <= 55000000 ? 0.165 : 0.132;
+  const maxRefundExtra = Math.round(taxCreditRemain * creditRate);
+
+  const penCardLines = [];
+  let penCardBadge = '최적화 양호';
+  let penCardColor = 'var(--col-income)';
+
+  if (taxCreditRemain > 0) {
+    penCardBadge = `세액공제 ${fmtCompact(taxCreditRemain)} 여력`;
+    penCardColor = 'var(--col-asset)';
+    penCardLines.push(`현재 연금저축1(${fmtCompact(penSavAdd)}) + 일반 IRP(${fmtCompact(genIrpAdd)}) 세액공제 한도(900만) 중 <strong>연 ${fmtCompact(taxCreditRemain)}</strong> 여력이 남아 있습니다. 한도를 채우면 매년 약 <strong>${fmtCompact(maxRefundExtra)}</strong>(${(creditRate * 100).toFixed(1)}%) 환급이 가능합니다.`);
+  } else {
+    penCardLines.push(`연금 세액공제 한도(<strong>연 900만</strong>: 연금저축 600만 + IRP 300만)를 100% 활용 중입니다. 추가 여유자금은 <strong>ISA(연 2,000만)</strong> 또는 <strong>연금저축2(비과세 원금)</strong>로 배분하는 게 절세에 유리합니다.`);
+  }
+
+  if (traj.allStats.totalShortfallYears > 0 || traj.allStats.depletedAge) {
+    penCardBadge = `${traj.allStats.depletedAge || traj.allStats.firstShortfallAge}세 자금부족`;
+    penCardColor = 'var(--col-expense)';
+    const shortfallAnnual = Math.max(0, (cfg.retireMonthlySpend - effRent - effExtraOther - effNpsMonthly) * 12);
+    const neededLump = Math.round(shortfallAnnual * Math.max(1, traj.allStats.totalShortfallYears) * 0.78);
+    const r5 = 0.05;
+    const fvFactor = (Math.pow(1 + r5, yearsToRetire) - 1) / r5;
+    const extraAnnNeeded = fvFactor > 0 ? Math.round(neededLump / fvFactor) : 0;
+    penCardLines.push(`<strong>고갈 대응 역산:</strong> 현재 설정으로는 <strong>${traj.allStats.depletedAge || traj.allStats.firstShortfallAge}세</strong>부터 ${traj.allStats.totalShortfallYears}년간 생활비 부족이 발생합니다. 연 5% 복리 기준 은퇴까지 <strong>연 약 ${fmtCompact(extraAnnNeeded)} (월 ${fmtCompact(Math.round(extraAnnNeeded / 12))})</strong>을 ISA·연금저축2에 추가 납입하거나 은퇴 월생활비를 소폭 조정하세요.`);
+  } else if (reqOverallRate > 6.5) {
+    penCardBadge = `목표수익률 ${reqOverallRate.toFixed(1)}% 높음`;
+    penCardColor = '#d97706';
+    penCardLines.push(`통합 필요 수익률이 <strong>연 ${reqOverallRate.toFixed(1)}%</strong>로 다소 공격적입니다. ISA(현재 연 ${fmtCompact(isaAdd)})·연금저축2(현재 연 ${fmtCompact(penSavNonTaxAdd)}) 납입을 늘리면 필요 수익률을 5%대 안정 구간으로 낮출 수 있습니다.`);
+  } else {
+    penCardLines.push(`현재 연금·ISA 적립 추세로 <strong>${cfg.lifeExpectancy}세까지 고갈 없이 유지</strong>됩니다. (은퇴 시점 예상 합계 <strong>${fmtCompact(bucketProj.totalProjBuckets)}</strong> · 예상 배당 <strong>월 ${fmtCompact(bucketProj.autoRetireMonthlyDiv)}</strong>)`);
+  }
+
+  if (isPrivateOver15M) {
+    penCardLines.push(`<strong>⚠ 1,500만 한도 경고:</strong> ${traj.allStats.maxPrivateTaxableAge ? `${traj.allStats.maxPrivateTaxableAge}세에 ` : ''}사적연금 과세 인출이 <strong>연 ${fmtCompact(effPrivateTaxAnnual)}</strong>으로 1,500만 원을 넘습니다. 연금저축2·ISA·퇴직금 계좌 비중을 키우거나 사적연금 개시 나이를 늦춰 한도 이내로 분산하세요.`);
+  }
+
+  // 5) 카드 3: 현금흐름 · 저축 갭 & 부채 현황
+  const saveGap = cfg.monthlySave - snap.avgSave;
+  const cfCardLines = [];
+  let cfCardBadge = '저축 달성 중';
+  let cfCardColor = 'var(--col-income)';
+
+  if (snap.validMonths > 0 && saveGap > 100000) {
+    const trimPct = snap.avgExp > 0 ? (saveGap / snap.avgExp) * 100 : 0;
+    cfCardBadge = `월 ${fmtCompact(saveGap)} 부족`;
+    cfCardColor = 'var(--col-expense)';
+    cfCardLines.push(`최근 ${snap.validMonths}개월 중앙값 월저축(<strong>${fmtCompact(snap.avgSave)}</strong>)이 시뮬레이션 목표(<strong>${fmtCompact(cfg.monthlySave)}</strong>)보다 <strong>월 ${fmtCompact(saveGap)}</strong> 부족합니다.`);
+    cfCardLines.push(`현재 월지출(${fmtCompact(snap.avgExp)})의 약 <strong>${trimPct.toFixed(1)}%</strong>를 줄이거나 부수입을 확보해야 계획한 은퇴 시점 자본에 도달할 수 있습니다.`);
+  } else if (snap.validMonths > 0) {
+    const surplus = Math.max(0, snap.avgSave - cfg.monthlySave);
+    cfCardBadge = surplus > 100000 ? `월 ${fmtCompact(surplus)} 여유` : '목표 일치';
+    cfCardColor = 'var(--col-income)';
+    cfCardLines.push(`최근 ${snap.validMonths}개월 실제 월저축(<strong>${fmtCompact(snap.avgSave)}</strong> · 저축률 ${snap.saveRatePct}%)이 계획(${fmtCompact(cfg.monthlySave)})을 충족 중입니다.${surplus > 100000 ? ` 남는 <strong>월 ${fmtCompact(surplus)}</strong>을 ISA/연금저축2에 자동이체하면 은퇴 시점을 앞당길 수 있습니다.` : ''}`);
+  } else {
+    cfCardLines.push(`최근 수지 데이터가 부족해 시뮬레이션 입력값(월저축 ${fmtCompact(cfg.monthlySave)}) 기준으로 평가했습니다.`);
+  }
+
+  if (nonDepositDebt > 0) {
+    const payPerYear = Math.round(nonDepositDebt / yearsToRetire);
+    cfCardLines.push(`<strong>부채 점검:</strong> 총부채 ${fmtCompact(totalDebt)} (자산 대비 ${debtRatioPct.toFixed(1)}%) 중 보증금 외 대출이 약 <strong>${fmtCompact(nonDepositDebt)}</strong>입니다. ${cfg.retireAge}세 은퇴 전 완납하려면 연 약 <strong>${fmtCompact(payPerYear)}</strong> 원금 상환 계획이 필요합니다.`);
+  } else if (totalDebt > 0) {
+    cfCardLines.push(`<strong>부채 점검:</strong> 총부채 ${fmtCompact(totalDebt)} (자산 대비 ${debtRatioPct.toFixed(1)}%)가 대부분 임대보증금 성격입니다. 만기 반환 유동성(전세금 반환 버퍼)만 별도 관리하면 됩니다.`);
+  } else {
+    cfCardLines.push(`<strong>부채 점검:</strong> 현재 무부채 상태(순자산 ${fmtCompact(curNetWorth)})로 은퇴 후 원리금 상환 부담이 없습니다.`);
+  }
+
+  // 6) 카드 4: 건보료 · 은퇴 실행 체크리스트
+  const nhiRatioPct = cfg.retireMonthlySpend > 0 ? (nhiPost65.monthlyTotal / cfg.retireMonthlySpend) * 100 : 0;
+  const taxCardLines = [
+    `<strong>지역 건보료 부담:</strong> ${cfg.retireAge}~${cfg.npsStartAge - 1}세 연 <strong>${fmtCompact(nhiBridge.annualTotal)}</strong>(월 ${fmtCompact(nhiBridge.monthlyTotal)}) → ${cfg.npsStartAge}세+ 국민연금 개시 후 연 <strong>${fmtCompact(nhiPost65.annualTotal)}</strong>(월 ${fmtCompact(nhiPost65.monthlyTotal)}, 생활비의 ${nhiRatioPct.toFixed(1)}%).`,
+    `<strong>절세 인출 순서:</strong> <strong>1순위 연금저축2 비과세 원금(0%)</strong>(홈택스 <em>소득·세액공제 확인서</em> 제출 필수) → <strong>2순위 ISA(비과세·9.9%)</strong> → <strong>3~4순위 퇴직금 IRP·푸른씨앗 DC 원금</strong> 순으로 크레바스를 넘기면 건보료·종소세를 최소화할 수 있습니다.`,
+    `<strong>은퇴 직전 준비:</strong> 푸른씨앗(DC)은 퇴직 시 개인 IRP로 이전해 일시금 대신 연금 개시(퇴직소득세 30~40% 감면)하고, 일반계좌 금융소득은 연 1,000만 원 이하(건보료 기준)로 관리하세요.`
+  ];
+
+  // Gemini 프롬프트용 구조화 요약 객체
+  const aiPayloadSummary = {
+    ages: { current: cfg.curAge, retire: cfg.retireAge, lifeExpectancy: cfg.lifeExpectancy, npsStart: cfg.npsStartAge },
+    actualFinance: {
+      totalAsset, totalDebt, curNetWorth,
+      debtRatioPct: Number(debtRatioPct.toFixed(1)),
+      nonDepositDebt, depositDebt,
+      medianMonthlyIncome: snap.avgCashInc,
+      medianMonthlyExpense: snap.avgExp,
+      medianMonthlySave: snap.avgSave,
+      saveRatePct: snap.saveRatePct,
+      pensionEvalReturnPct: snap.rawOverallRet
+    },
+    realEstateAndRent: {
+      propertyCount: reItems.length,
+      totalMarketValue: reMarketTotal,
+      totalDeposit: reDepositTotal,
+      activeLeaseCount: activeLeases.length,
+      currentAutoMonthlyRent: autoRent,
+      plannedMonthlyRent: effRent,
+      rentGapMonthly: rentGap,
+      rentConversionRatePct: convRate
+    },
+    retirementPlan: {
+      baseSalary2026: cfg.baseSalary2026,
+      salaryGrowthPct: cfg.salaryGrowthPct,
+      plannedMonthlySave: cfg.monthlySave,
+      retireMonthlySpend: cfg.retireMonthlySpend,
+      plannedMonthlyDiv: effDivMonthly,
+      useAutoDiv: cfg.useAutoDiv,
+      plannedMonthlyOther: effExtraOther,
+      estimatedNpsMonthly: effNpsMonthly,
+      reqOverallRatePct: reqOverallRate,
+      reqPostRetireRatePct: reqPostRate,
+      drawMode: cfg.drawMode
+    },
+    buckets: traj.priorityOrder.map(k => {
+      const m = FIRE_BUCKET_META.find(x => x.key === k);
+      const b = cfg.buckets[k];
+      const st = traj.stats[k];
+      return {
+        priority: b.priority,
+        name: m.name,
+        taxGroup: m.taxLabel,
+        curBal: st.curBal,
+        annualAdd: k === 'dcSeed' ? dcNps.dcFirstYearAdd : b.annualAdd,
+        targetRatePct: b.rate,
+        retireBal: st.retireBal,
+        divYieldPct: bucketProj.effDivRateByBucket[k],
+        depletedAge: st.depletedAge,
+        gainTaxStartAge: st.gainTaxStartAge
+      };
+    }),
+    riskAndTax: {
+      allDepletedAge: traj.allStats.depletedAge,
+      shortfallYears: traj.allStats.totalShortfallYears,
+      maxPrivateTaxableAnnual: effPrivateTaxAnnual,
+      maxPrivateTaxableAge: traj.allStats.maxPrivateTaxableAge,
+      isPrivateOver15M,
+      nhiBridgeAnnual: nhiBridge.annualTotal,
+      nhiPost65Annual: nhiPost65.annualTotal
+    }
+  };
+
+  return {
+    cards: [
+      { icon: '🏠', title: '부동산 · 월세 운용 역산', badge: rentCardBadge, color: rentCardColor, lines: rentCardLines },
+      { icon: '🏦', title: '연금 · ISA 추가 납입 & 절세', badge: penCardBadge, color: penCardColor, lines: penCardLines },
+      { icon: '💰', title: '현금흐름 · 저축 갭 & 부채', badge: cfCardBadge, color: cfCardColor, lines: cfCardLines },
+      { icon: '🏥', title: '건보료 · 은퇴 실행 체크리스트', badge: `65세+ 연 ${fmtCompact(nhiPost65.annualTotal)}`, color: 'var(--col-purple)', lines: taxCardLines }
+    ],
+    aiPayloadSummary
+  };
+}
+
+async function runFireGeminiDeepAnalysis(aiPayloadSummary) {
+  const apiCfg = typeof loadGeminiApiConfig === 'function' ? loadGeminiApiConfig() : { apiKey: '', model: 'auto' };
+  const apiKey = String(apiCfg && apiCfg.apiKey || '').trim();
+  if (!apiKey) {
+    _fireAiError = 'NO_KEY';
+    renderGoalRetirementTab();
+    return;
+  }
+
+  _fireAiLoading = true;
+  _fireAiError = '';
+  renderGoalRetirementTab();
+
+  const prompt = [
+    '당신은 대한민국 세법(연금소득 1,500만 분리과세, 이연퇴직소득, 비과세 원금 법정인출순서, ISA, 2026 지역가입자 건보료)과 부동산·자산배분에 정통한 개인 재무 코치입니다.',
+    '아래 JSON 데이터를 바탕으로, 이 사용자가 지금 당장 실행해야 할 구체적인 행동 계획과 은퇴 준비 전략을 한국어로 간결하고 날카롭게 작성해 주세요.',
+    '반드시 다음 4개 섹션(### 제목 + 핵심 불릿 2~3개씩, 구체적 금액·수익률·연도 포함)으로 답하고 불필요한 인사말이나 서론은 생략하세요:',
+    '### 1. 현재 재무·은퇴 계획 핵심 진단 (강점과 가장 시급한 병목 1~2개)',
+    '### 2. 부동산 · 월세 현금흐름 운용 전략 (목표 월세 달성을 위한 수익률/매입가 또는 보유 부동산 보증금·월세 전환 방안)',
+    '### 3. 연금 · ISA 추가 납입 및 인출·절세 로드맵 (연간 추가납입 우선순위, 1,500만 한도·건보료 방어)',
+    '### 4. 앞으로 1년 내 바로 실행할 Action Plan Top 3',
+    '',
+    '데이터(JSON, 금액 단위: 원):',
+    JSON.stringify(aiPayloadSummary)
+  ].join('\n');
+
+  const payload = {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.4, maxOutputTokens: 2048 }
+  };
+
+  try {
+    let text = '';
+    let usedModel = apiCfg.resolvedModel || apiCfg.model || 'gemini-2.5-flash';
+
+    if (typeof callGeminiGenerateWithFallback === 'function') {
+      const res = await callGeminiGenerateWithFallback(apiKey, apiCfg.model || 'auto', payload);
+      if (res && res.model) usedModel = res.model;
+      const body = (res && (res.data || res.json || res.response || res)) || {};
+      const parts = body && body.candidates && body.candidates[0] && body.candidates[0].content && body.candidates[0].content.parts;
+      if (Array.isArray(parts)) text = parts.map(p => p.text || '').join('\n').trim();
+      else if (typeof res.text === 'string') text = res.text.trim();
+    } else {
+      const targetModel = usedModel === 'auto' ? 'gemini-2.5-flash' : usedModel;
+      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error((data && data.error && data.error.message) || `HTTP ${resp.status}`);
+      const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+      if (Array.isArray(parts)) text = parts.map(p => p.text || '').join('\n').trim();
+      usedModel = targetModel;
+    }
+
+    if (!text) throw new Error('AI 응답 텍스트가 비어 있습니다.');
+
+    saveCachedFireAiReport({
+      generatedAt: new Date().toISOString(),
+      model: usedModel,
+      text
+    });
+    _fireAiLoading = false;
+    _fireAiError = '';
+    renderGoalRetirementTab();
+    if (typeof showToast === 'function') showToast(`Gemini 심층 분석이 완료되었습니다. (${usedModel})`);
+  } catch (err) {
+    _fireAiLoading = false;
+    _fireAiError = String(err && err.message ? err.message : err || '분석 요청 실패');
+    renderGoalRetirementTab();
+    if (typeof showToast === 'function') showToast(`Gemini 분석 오류: ${_fireAiError}`, { type: 'error', duration: 4800 });
+  }
+}
+
 function renderGoalRetirementTab() {
   const container = document.getElementById('goalAnalysisContainer');
   if (!container) return;
@@ -1943,6 +2311,55 @@ function renderGoalRetirementTab() {
     return `${cfg.buckets[k].priority}.${m.shortName}${dAge ? `(${dAge}세)` : '(유지)'}`;
   }).join(' → ');
 
+  // AI 은퇴 · 자산 종합 분석 (규칙·수식 기반 즉시 진단 + Gemini 심층 리포트 캐시) (v37.23)
+  const fireAiData = buildFireAiContextAndInsights({
+    cfg, snap, totalAsset, totalDebt, curNetWorth,
+    autoBuckets, dcNps, bucketProj, traj,
+    autoRent, effRent, effDivMonthly, effExtraOther, effNpsMonthly,
+    reqOverallRate, reqPostRate, effPrivateTaxAnnual, isPrivateOver15M,
+    nhiBridge, nhiPost65
+  });
+  const cachedAiReport = loadCachedFireAiReport();
+  const hasGeminiKey = !!(typeof loadGeminiApiConfig === 'function' && (loadGeminiApiConfig().apiKey || '').trim());
+  const aiCardsHtml = fireAiData.cards.map(c => `
+    <div style="background:var(--surface-2); border:1px solid var(--border); border-left:3px solid ${c.color}; border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:5px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+        <span style="font-size:12px; font-weight:800; color:var(--text);">${c.icon} ${c.title}</span>
+        <span style="font-size:10.5px; font-weight:800; padding:1px 7px; border-radius:999px; background:var(--surface); border:1px solid ${c.color}; color:${c.color};">${c.badge}</span>
+      </div>
+      <ul style="margin:0; padding-left:16px; display:flex; flex-direction:column; gap:4px; font-size:11.5px; line-height:1.5; color:var(--text-muted);">
+        ${c.lines.map(l => `<li>${l}</li>`).join('')}
+      </ul>
+    </div>
+  `).join('');
+
+  let geminiReportHtml = '';
+  if (_fireAiLoading) {
+    geminiReportHtml = `<div style="margin-top:10px; padding:12px; border-radius:10px; background:var(--surface-2); border:1px dashed var(--col-purple); font-size:12px; color:var(--col-purple); font-weight:700; text-align:center;">✨ Gemini가 현재 수입·지출·자산·부채·부동산·연금 데이터를 종합 분석하고 있습니다…</div>`;
+  } else if (_fireAiError === 'NO_KEY') {
+    geminiReportHtml = `
+      <div style="margin-top:10px; padding:10px 12px; border-radius:10px; background:rgba(217,119,6,0.08); border:1px solid rgba(217,119,6,0.35); display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:11.5px; color:var(--text);">
+        <span>⚙ Gemini 심층 코칭을 쓰려면 <strong>설정 › API 설정</strong>에 Gemini API 키를 먼저 등록해 주세요. (위 4개 정량 진단은 API 키 없이도 항상 자동 갱신됩니다)</span>
+        <button type="button" class="btn-mini accent" id="fireOpenApiCfgBtn">API 설정 열기</button>
+      </div>
+    `;
+  } else if (_fireAiError) {
+    geminiReportHtml = `<div style="margin-top:10px; padding:9px 12px; border-radius:10px; background:rgba(225,29,72,0.08); border:1px solid rgba(225,29,72,0.3); font-size:11.5px; color:var(--col-expense);">⚠ Gemini 분석 오류: ${escapeFireAiHtml(_fireAiError)}</div>`;
+  } else if (cachedAiReport && cachedAiReport.text) {
+    const dtTxt = typeof formatLocalDateTime === 'function'
+      ? formatLocalDateTime(cachedAiReport.generatedAt)
+      : String(cachedAiReport.generatedAt || '').slice(0, 16).replace('T', ' ');
+    geminiReportHtml = `
+      <div style="margin-top:10px; padding:12px 14px; border-radius:10px; background:var(--surface-2); border:1px solid rgba(124,58,237,0.35);">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
+          <span style="font-size:12px; font-weight:800; color:var(--col-purple);">✨ Gemini 심층 맞춤 리포트 <span style="font-size:10.5px; font-weight:600; color:var(--text-muted);">(${escapeFireAiHtml(cachedAiReport.model || 'Gemini')} · ${dtTxt})</span></span>
+          <button type="button" class="btn-mini" id="fireClearAiReportBtn" style="font-size:10px;">리포트 지우기</button>
+        </div>
+        <div>${renderSimpleFireMarkdown(cachedAiReport.text)}</div>
+      </div>
+    `;
+  }
+
   container.innerHTML = `
     <!-- 전략 프리셋 바 -->
     <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px; padding:8px 12px; background:var(--surface); border:1px solid var(--border); border-radius:12px;">
@@ -2090,25 +2507,34 @@ function renderGoalRetirementTab() {
       ${lifeChartSubFooterHtml}
     </div>
 
-    <!-- 세분화 연금 · ISA 계좌별 종합과세 구분 · 출금 우선순위 · 고갈 추이 테이블 -->
-    <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-        <div>
-          <span style="font-size:13px; font-weight:800; color:var(--text);">■ 세분화 연금 · ISA 계좌별 운용 · 종합과세 구분 · 출금 우선순위</span>
-          <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
-            계좌명을 클릭하면 <strong>미래 잔고·고갈 그래프</strong>가 열립니다 · 순서: <strong style="color:var(--col-asset);">${prioFlowSummary}</strong>
+    <!-- 세분화 연금 · ISA 계좌별 종합과세 구분 · 출금 우선순위 · 고갈 추이 테이블 (접기/펼치기 지원 v37.23) -->
+    <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; ${cfg.bucketsCollapsed ? '' : 'margin-bottom:8px;'}">
+        <div style="display:flex; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn-mini" id="fireToggleBucketsCollapseBtn" style="padding:3px 8px; font-size:11px; font-weight:800;">
+            ${cfg.bucketsCollapsed ? '▸ 펼치기' : '▾ 접기'}
+          </button>
+          <div>
+            <span style="font-size:13px; font-weight:800; color:var(--text);">■ 세분화 연금 · ISA 계좌별 운용 · 종합과세 구분 · 출금 우선순위</span>
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+              ${cfg.bucketsCollapsed
+                ? `현재 <strong style="color:var(--text);">${fmtCompact(totalBucketCur)}</strong> → ${cfg.retireAge}세 <strong style="color:var(--col-asset);">${fmtCompact(bucketProj.totalProjBuckets)}</strong> · 순서: <strong style="color:var(--col-asset);">${prioFlowSummary}</strong>`
+                : `계좌명을 클릭하면 <strong>미래 잔고·고갈 그래프</strong>가 열립니다 · 순서: <strong style="color:var(--col-asset);">${prioFlowSummary}</strong>`}
+            </div>
           </div>
         </div>
         <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
           <button type="button" class="btn-mini ${cfg.drawMode === 'priority' ? 'accent' : ''}" data-fire-drawmode="priority" title="은퇴 생활비 부족분을 우선순위 1→6순위 계좌 순서대로 소진">우선순위 순차인출</button>
           <button type="button" class="btn-mini ${cfg.drawMode === 'rate' ? 'accent' : ''}" data-fire-drawmode="rate" title="각 계좌 은퇴잔액 × 연 출금률만큼 정액 인출">계좌별 정액출금</button>
           <button type="button" class="btn-mini" id="fireOpenAllTrendBtn">📈 전체 잔고추이</button>
-          <button type="button" class="btn-mini" id="fireResetActualDivBtn">실적 배당률</button>
-          <button type="button" class="btn-mini" id="fireMatchDrawToDivBtn">배당→출금</button>
-          <button type="button" class="btn-mini accent" id="fireApplySuggestedRatesBtn">권장수익률 적용</button>
+          <span style="display:${cfg.bucketsCollapsed ? 'none' : 'inline-flex'}; gap:5px; flex-wrap:wrap;">
+            <button type="button" class="btn-mini" id="fireResetActualDivBtn">실적 배당률</button>
+            <button type="button" class="btn-mini" id="fireMatchDrawToDivBtn">배당→출금</button>
+            <button type="button" class="btn-mini accent" id="fireApplySuggestedRatesBtn">권장수익률 적용</button>
+          </span>
         </div>
       </div>
-      <div style="overflow-x:auto;">
+      <div id="fireBucketsTableWrap" style="overflow-x:auto; display:${cfg.bucketsCollapsed ? 'none' : 'block'};">
         <table class="detail-table" style="width:100%; min-width:780px;">
           <thead>
             <tr>
@@ -2128,12 +2554,67 @@ function renderGoalRetirementTab() {
         </table>
       </div>
     </div>
+
+    <!-- AI 은퇴 · 자산 종합 분석 & 실행 플랜 카드 (v37.23) -->
+    <div style="background:var(--surface); border:1px solid var(--border); border-left:3.5px solid var(--col-purple); border-radius:12px; padding:13px 15px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+        <div>
+          <span style="font-size:13.5px; font-weight:800; color:var(--text);">🤖 AI 은퇴 · 자산 종합 분석 & 실행 플랜</span>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+            현재 수입·지출·자산·부채·부동산·연금 현황과 은퇴 세팅을 종합 역산해 <strong>지금 해야 할 일</strong>을 제안합니다.
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn-mini accent" id="fireRunGeminiAiBtn" ${_fireAiLoading ? 'disabled' : ''} style="background:var(--col-purple); border-color:var(--col-purple); color:#fff; font-weight:800;">
+            ${_fireAiLoading ? '✨ 분석 중…' : (cachedAiReport && cachedAiReport.text ? '✨ Gemini 재분석' : (hasGeminiKey ? '✨ Gemini 심층 AI 분석' : '✨ Gemini 심층 분석 (API 키 연동)'))}
+          </button>
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:9px;">
+        ${aiCardsHtml}
+      </div>
+
+      ${geminiReportHtml}
+    </div>
   `;
 
   // Bind presets
   container.querySelectorAll('[data-fire-preset]').forEach(btn => {
     btn.addEventListener('click', () => applyFirePreset(btn.dataset.firePreset));
   });
+
+  // Bind collapsible buckets table toggle (v37.23)
+  const collapseBtn = document.getElementById('fireToggleBucketsCollapseBtn');
+  if (collapseBtn) {
+    collapseBtn.addEventListener('click', () => {
+      cfg.bucketsCollapsed = !cfg.bucketsCollapsed;
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+    });
+  }
+
+  // Bind Gemini AI deep analysis button (v37.23)
+  const runAiBtn = document.getElementById('fireRunGeminiAiBtn');
+  if (runAiBtn) {
+    runAiBtn.addEventListener('click', () => runFireGeminiDeepAnalysis(fireAiData.aiPayloadSummary));
+  }
+  const clearAiBtn = document.getElementById('fireClearAiReportBtn');
+  if (clearAiBtn) {
+    clearAiBtn.addEventListener('click', () => {
+      try { localStorage.removeItem(FIRE_AI_REPORT_STORAGE_KEY); } catch (e) {}
+      _fireAiError = '';
+      renderGoalRetirementTab();
+    });
+  }
+  const openApiBtn = document.getElementById('fireOpenApiCfgBtn');
+  if (openApiBtn) {
+    openApiBtn.addEventListener('click', () => {
+      const target = document.getElementById('openApiSettingsBtn');
+      if (target) target.click();
+    });
+  }
 
   // Bind life chart mode toggle (순자산 / 계좌별 잔고·출금) (v37.20)
   container.querySelectorAll('[data-fire-chartmode]').forEach(btn => {
