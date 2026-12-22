@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.20 · 생애 순자산/계좌별 잔고·출금 토글 곡선) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.21 · 계좌 중복선택 비교/합산 + 국민연금 수입 막대 표시) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -379,6 +379,7 @@ function getFireConfig() {
       : null,
     drawMode: cfg.drawMode === 'rate' ? 'rate' : 'priority',
     lifeChartMode: cfg.lifeChartMode === 'buckets' ? 'buckets' : 'networth',
+    showNpsInChart: cfg.showNpsInChart !== false,
     preset: cfg.preset || 'min_tax',
     buckets
   };
@@ -979,7 +980,8 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
 
 /* ================= 계좌별 미래 잔고·고갈 추이 모달 (v37.16) ================= */
 let _lastFireModalCtx = null;
-let _fireChartFocusKey = 'all';
+let _fireChartSelectedKeys = []; // [] = 전체 6계좌 선택
+let _fireChartViewStyle = 'compare'; // 'compare' (개별 비교) | 'sum' (선택 합산)
 
 function closeFireBucketTrendModal() {
   const overlay = document.getElementById('fireBucketTrendModal');
@@ -1352,11 +1354,19 @@ function renderGoalRetirementTab() {
   const effPrivateTaxAnnual = traj.allStats.maxPrivateTaxableAnnual;
   const isPrivateOver15M = effPrivateTaxAnnual > 15000000;
 
-  // Build life-cycle SVG (Mode A: 생애 순자산 곡선 / Mode B: 계좌별 잔고 꺾은선 + 연간 출금 막대) (v37.20)
+  // Build life-cycle SVG (Mode A: 생애 순자산 곡선 / Mode B: 계좌별 잔고·출금+국민연금 곡선, 다중선택 비교/합산) (v37.21)
   const isBucketsChart = cfg.lifeChartMode === 'buckets';
-  const focusKey = (_fireChartFocusKey !== 'all' && FIRE_BUCKET_KEYS.includes(_fireChartFocusKey)) ? _fireChartFocusKey : 'all';
-  const w = 640, h = isBucketsChart ? 232 : 215;
-  const lx = 52, rx = isBucketsChart ? 586 : 615, ty = 18, by = isBucketsChart ? 196 : 182;
+  const validSel = (_fireChartSelectedKeys || []).filter(k => FIRE_BUCKET_KEYS.includes(k));
+  const isAllSelected = validSel.length === 0 || validSel.length >= FIRE_BUCKET_KEYS.length;
+  const selectedKeys = isAllSelected
+    ? traj.priorityOrder.slice()
+    : traj.priorityOrder.filter(k => validSel.includes(k));
+  const chartViewStyle = (_fireChartViewStyle === 'sum' && selectedKeys.length > 1) ? 'sum' : 'compare';
+  const showNpsBar = cfg.showNpsInChart !== false;
+  const npsAnnualAmt = Math.max(0, Math.round(effNpsMonthly * 12));
+
+  const w = 640, h = isBucketsChart ? 236 : 215;
+  const lx = 52, rx = isBucketsChart ? 582 : 615, ty = 18, by = isBucketsChart ? 200 : 182;
   const spanAge = Math.max(1, cfg.lifeExpectancy - cfg.curAge);
   const mapX = (age) => lx + ((age - cfg.curAge) / spanAge) * (rx - lx);
   const retX = mapX(cfg.retireAge);
@@ -1399,30 +1409,65 @@ function renderGoalRetirementTab() {
       ${xLabels.join('')}
     `;
   } else {
-    const visibleKeys = focusKey === 'all' ? traj.priorityOrder : [focusKey];
+    const yearCount = traj.allSeries.length;
+    // 선택된 계좌들의 연도별 합산 시계열 계산
+    const combinedSeries = [];
+    let combDepletedAge = null;
+    let combDepletedYear = null;
+    let combHadFunds = false;
+    let combRetireBal = 0;
+    let combTotalDraw = 0;
+    for (let idx = 0; idx < yearCount; idx++) {
+      const refPt = traj.allSeries[idx];
+      let endBal = 0, draw = 0;
+      selectedKeys.forEach(k => {
+        const pt = traj.series[k] && traj.series[k][idx];
+        if (pt) {
+          endBal += pt.endBal || 0;
+          draw += pt.draw || 0;
+        }
+      });
+      if (endBal > 0) combHadFunds = true;
+      if (refPt.age === cfg.retireAge) combRetireBal = endBal;
+      if (refPt.age > cfg.retireAge) {
+        combTotalDraw += draw;
+        if (endBal <= 0 && combHadFunds && combDepletedAge === null) {
+          combDepletedAge = refPt.age;
+          combDepletedYear = refPt.calYear;
+        }
+      }
+      combinedSeries.push({ age: refPt.age, calYear: refPt.calYear, endBal, draw });
+    }
+    const combCurBal = selectedKeys.reduce((s, k) => s + ((traj.stats[k] && traj.stats[k].curBal) || 0), 0);
+    const combEndBal = combinedSeries.length ? combinedSeries[combinedSeries.length - 1].endBal : 0;
+
+    // 좌축 최대값 (합산 보기면 합산 시계열 기준, 비교 보기면 개별 계좌 최대값 기준)
     let maxBal = 1;
-    visibleKeys.forEach(k => {
-      (traj.series[k] || []).forEach(p => { if (p.endBal > maxBal) maxBal = p.endBal; });
-    });
+    if (chartViewStyle === 'sum') {
+      combinedSeries.forEach(p => { if (p.endBal > maxBal) maxBal = p.endBal; });
+    } else {
+      selectedKeys.forEach(k => {
+        (traj.series[k] || []).forEach(p => { if (p.endBal > maxBal) maxBal = p.endBal; });
+      });
+    }
     const hiBal = maxBal * 1.1;
     const mapYBal = (v) => by - (Math.max(0, v) / Math.max(1, hiBal)) * (by - ty);
 
-    // 연간 출금 막대 스케일 (우측 보조축: 차트 높이의 최대 52%까지 차지해 꺾은선 가독성 유지)
-    let maxYearDraw = 0;
-    const yearCount = traj.allSeries.length;
+    // 우축 연간 수입(계좌 출금 + 국민연금) 막대 스케일
+    let maxYearIn = 0;
     for (let idx = 0; idx < yearCount; idx++) {
-      let yDraw = 0;
-      visibleKeys.forEach(k => {
-        const pt = traj.series[k] && traj.series[k][idx];
-        if (pt && pt.draw > 0) yDraw += pt.draw;
-      });
-      if (yDraw > maxYearDraw) maxYearDraw = yDraw;
+      const refPt = traj.allSeries[idx];
+      if (!refPt || refPt.age <= cfg.retireAge) continue;
+      const drawSum = combinedSeries[idx] ? combinedSeries[idx].draw : 0;
+      const npsIn = (showNpsBar && refPt.age >= cfg.npsStartAge) ? npsAnnualAmt : 0;
+      if (drawSum + npsIn > maxYearIn) maxYearIn = drawSum + npsIn;
     }
-    const hiDraw = maxYearDraw > 0 ? Math.ceil(maxYearDraw * 1.15) : 1;
+    const hiDraw = maxYearIn > 0 ? Math.ceil(maxYearIn * 1.15) : 1;
     const maxBarPx = (by - ty) * 0.52;
     const barW = Math.max(3.5, Math.min(11, ((rx - lx) / Math.max(1, spanAge)) * 0.62));
+    const npsBarCol = '#f59e0b';
 
-    // 누적 출금 막대 (계좌 색상별 스택)
+    // 누적 출금 + 국민연금 수입 막대
     const drawBarsParts = [];
     for (let idx = 0; idx < yearCount; idx++) {
       const refPt = traj.allSeries[idx];
@@ -1430,66 +1475,103 @@ function renderGoalRetirementTab() {
       const cx = mapX(refPt.age);
       let accH = 0;
       const tipParts = [];
-      let totalYearDraw = 0;
-      visibleKeys.forEach(k => {
+      let totalYearIn = 0;
+      selectedKeys.forEach(k => {
         const pt = traj.series[k] && traj.series[k][idx];
         if (!pt || !(pt.draw > 0)) return;
         const mObj = FIRE_BUCKET_META.find(x => x.key === k);
         const segH = Math.max(1.5, (pt.draw / hiDraw) * maxBarPx);
         const yTop = by - accH - segH;
         accH += segH;
-        totalYearDraw += pt.draw;
+        totalYearIn += pt.draw;
         tipParts.push(`${mObj ? mObj.shortName : k} ${fmtCompact(pt.draw)}`);
         drawBarsParts.push(
           `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${segH.toFixed(1)}" rx="1" fill="${mObj ? mObj.col : '#e11d48'}" fill-opacity="0.30" stroke="${mObj ? mObj.col : '#e11d48'}" stroke-opacity="0.45" stroke-width="0.5"><title>${refPt.age}세(${refPt.calYear}) ${mObj ? mObj.shortName : k} 출금 ${fmtCompact(pt.draw)} (기말잔고 ${fmtCompact(pt.endBal)})</title></rect>`
         );
       });
-      if (totalYearDraw > 0 && visibleKeys.length > 1) {
+      if (showNpsBar && refPt.age >= cfg.npsStartAge && npsAnnualAmt > 0) {
+        const npsH = Math.max(1.5, (npsAnnualAmt / hiDraw) * maxBarPx);
+        const yTop = by - accH - npsH;
+        accH += npsH;
+        totalYearIn += npsAnnualAmt;
+        tipParts.push(`국민연금 ${fmtCompact(npsAnnualAmt)}`);
         drawBarsParts.push(
-          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(by - accH).toFixed(1)}" width="${barW.toFixed(1)}" height="${accH.toFixed(1)}" fill="transparent"><title>${refPt.age}세(${refPt.calYear}) 연간 총출금 ${fmtCompact(totalYearDraw)} (${tipParts.join(' + ')})</title></rect>`
+          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${npsH.toFixed(1)}" rx="1" fill="${npsBarCol}" fill-opacity="0.48" stroke="${npsBarCol}" stroke-opacity="0.8" stroke-width="0.6"><title>${refPt.age}세(${refPt.calYear}) 국민연금 연 ${fmtCompact(npsAnnualAmt)} (월 ${fmtCompact(effNpsMonthly)})</title></rect>`
+        );
+      }
+      if (totalYearIn > 0 && tipParts.length > 1) {
+        drawBarsParts.push(
+          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(by - accH).toFixed(1)}" width="${barW.toFixed(1)}" height="${accH.toFixed(1)}" fill="transparent"><title>${refPt.age}세(${refPt.calYear}) 연간 총수입 ${fmtCompact(totalYearIn)} (월 ${fmtCompact(Math.round(totalYearIn / 12))}) = ${tipParts.join(' + ')}</title></rect>`
         );
       }
     }
 
-    // 계좌별 잔고 꺾은선 + 고갈 시점 마커
+    // 계좌별 잔고 꺾은선 (개별 비교 vs 선택 합산) + 고갈 시점 마커
     const lineParts = [];
     const depMarkerParts = [];
-    visibleKeys.forEach(k => {
-      const mObj = FIRE_BUCKET_META.find(x => x.key === k);
-      const ser = traj.series[k] || [];
-      const st = traj.stats[k] || {};
-      if (!ser.length) return;
-      const hasAny = ser.some(p => p.endBal > 0);
-      if (!hasAny && focusKey === 'all') return;
-      const ptsStr = ser.map(p => `${mapX(p.age).toFixed(1)},${mapYBal(p.endBal).toFixed(1)}`).join(' ');
-      const col = mObj ? mObj.col : '#2563eb';
-      if (focusKey !== 'all') {
-        const areaStr = `${mapX(ser[0].age).toFixed(1)},${by} ${ptsStr} ${mapX(ser[ser.length - 1].age).toFixed(1)},${by}`;
-        lineParts.push(`<polygon points="${areaStr}" fill="${col}" fill-opacity="0.10" />`);
-      }
+    if (chartViewStyle === 'sum') {
+      const col = '#2563eb';
+      const ptsStr = combinedSeries.map(p => `${mapX(p.age).toFixed(1)},${mapYBal(p.endBal).toFixed(1)}`).join(' ');
+      const areaStr = `${mapX(combinedSeries[0].age).toFixed(1)},${by} ${ptsStr} ${mapX(combinedSeries[combinedSeries.length - 1].age).toFixed(1)},${by}`;
+      lineParts.push(`<polygon points="${areaStr}" fill="${col}" fill-opacity="0.12" />`);
       lineParts.push(
-        `<polyline fill="none" stroke="${col}" stroke-width="${focusKey !== 'all' ? '2.8' : '2.1'}" stroke-linejoin="round" stroke-linecap="round" points="${ptsStr}"><title>${mObj ? mObj.name : k} · 은퇴 ${fmtCompact(st.retireBal)} · ${st.depletedAge ? `${st.depletedAge}세 고갈` : `${cfg.lifeExpectancy}세 유지`}</title></polyline>`
+        `<polyline fill="none" stroke="${col}" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" points="${ptsStr}"><title>선택 ${selectedKeys.length}개 계좌 합산 · 은퇴 ${fmtCompact(combRetireBal)} · ${combDepletedAge ? `${combDepletedAge}세 고갈` : `${cfg.lifeExpectancy}세 유지`}</title></polyline>`
       );
-      if (st.depletedAge) {
-        const dx = mapX(st.depletedAge);
+      const retPt = combinedSeries.find(p => p.age === cfg.retireAge);
+      if (retPt && retPt.endBal > 0) {
         depMarkerParts.push(
-          `<circle cx="${dx.toFixed(1)}" cy="${by}" r="4" fill="${col}" stroke="#fff" stroke-width="1.3"><title>${mObj ? mObj.shortName : k} · ${st.depletedAge}세(${st.depletedYear}년) 고갈</title></circle>`
+          `<circle cx="${mapX(retPt.age).toFixed(1)}" cy="${mapYBal(retPt.endBal).toFixed(1)}" r="3.5" fill="${col}" stroke="#fff" stroke-width="1.4" />` +
+          `<text x="${mapX(retPt.age).toFixed(1)}" y="${Math.max(ty + 10, mapYBal(retPt.endBal) - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="${col}">합산 ${fmtCompact(retPt.endBal)}</text>`
         );
-        if (focusKey !== 'all') {
-          depMarkerParts.push(
-            `<line x1="${dx.toFixed(1)}" y1="${ty}" x2="${dx.toFixed(1)}" y2="${by}" stroke="${col}" stroke-width="1.2" stroke-dasharray="3 2" />` +
-            `<text x="${Math.min(rx - 28, Math.max(lx + 28, dx)).toFixed(1)}" y="${ty + 11}" text-anchor="middle" font-size="10.5" font-weight="800" fill="${col}">▼ ${st.depletedAge}세 고갈</text>`
-          );
-        }
       }
-    });
+      if (combDepletedAge) {
+        const dx = mapX(combDepletedAge);
+        depMarkerParts.push(
+          `<line x1="${dx.toFixed(1)}" y1="${ty}" x2="${dx.toFixed(1)}" y2="${by}" stroke="var(--col-expense)" stroke-width="1.3" stroke-dasharray="3 2" />` +
+          `<circle cx="${dx.toFixed(1)}" cy="${by}" r="4.5" fill="var(--col-expense)" stroke="#fff" stroke-width="1.4" />` +
+          `<text x="${Math.min(rx - 32, Math.max(lx + 32, dx)).toFixed(1)}" y="${ty + 11}" text-anchor="middle" font-size="10.5" font-weight="800" fill="var(--col-expense)">▼ 합산 ${combDepletedAge}세 고갈</text>`
+        );
+      }
+    } else {
+      const isSingle = selectedKeys.length === 1;
+      selectedKeys.forEach(k => {
+        const mObj = FIRE_BUCKET_META.find(x => x.key === k);
+        const ser = traj.series[k] || [];
+        const st = traj.stats[k] || {};
+        if (!ser.length) return;
+        const hasAny = ser.some(p => p.endBal > 0);
+        if (!hasAny && isAllSelected) return;
+        const ptsStr = ser.map(p => `${mapX(p.age).toFixed(1)},${mapYBal(p.endBal).toFixed(1)}`).join(' ');
+        const col = mObj ? mObj.col : '#2563eb';
+        if (isSingle) {
+          const areaStr = `${mapX(ser[0].age).toFixed(1)},${by} ${ptsStr} ${mapX(ser[ser.length - 1].age).toFixed(1)},${by}`;
+          lineParts.push(`<polygon points="${areaStr}" fill="${col}" fill-opacity="0.10" />`);
+        }
+        lineParts.push(
+          `<polyline fill="none" stroke="${col}" stroke-width="${isSingle ? '2.8' : '2.1'}" stroke-linejoin="round" stroke-linecap="round" points="${ptsStr}"><title>${mObj ? mObj.name : k} · 은퇴 ${fmtCompact(st.retireBal)} · ${st.depletedAge ? `${st.depletedAge}세 고갈` : `${cfg.lifeExpectancy}세 유지`}</title></polyline>`
+        );
+        if (st.depletedAge) {
+          const dx = mapX(st.depletedAge);
+          depMarkerParts.push(
+            `<circle cx="${dx.toFixed(1)}" cy="${by}" r="4" fill="${col}" stroke="#fff" stroke-width="1.3"><title>${mObj ? mObj.shortName : k} · ${st.depletedAge}세(${st.depletedYear}년) 고갈</title></circle>`
+          );
+          if (isSingle) {
+            depMarkerParts.push(
+              `<line x1="${dx.toFixed(1)}" y1="${ty}" x2="${dx.toFixed(1)}" y2="${by}" stroke="${col}" stroke-width="1.2" stroke-dasharray="3 2" />` +
+              `<text x="${Math.min(rx - 28, Math.max(lx + 28, dx)).toFixed(1)}" y="${ty + 11}" text-anchor="middle" font-size="10.5" font-weight="800" fill="${col}">▼ ${st.depletedAge}세 고갈</text>`
+            );
+          }
+        }
+      });
+    }
 
     const midY = mapYBal(hiBal * 0.5);
     const drawTopY = by - maxBarPx;
 
     lifeChartLegendHtml = `
-      <span style="color:var(--text-muted);">─ 계좌 잔고(좌축)</span>
-      <span style="color:var(--col-expense);">▮ 연간 출금(우축)</span>
+      <span style="color:var(--text-muted);">─ ${chartViewStyle === 'sum' ? '선택 합산 잔고' : '계좌별 잔고'}(좌축)</span>
+      <span style="color:var(--col-expense);">▮ 계좌 출금(우축)</span>
+      ${showNpsBar ? `<span style="color:${npsBarCol};">▮ 국민연금(${cfg.npsStartAge}세~)</span>` : ''}
       <span style="color:var(--col-debt);">┆ ${cfg.retireAge}세 은퇴</span>
       <span style="color:var(--col-asset);">┆ ${cfg.npsStartAge}세 국민연금</span>
     `;
@@ -1505,30 +1587,50 @@ function renderGoalRetirementTab() {
       <text x="${lx - 4}" y="${ty + 6}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${fmtCompact(hiBal)}</text>
       <text x="${lx - 4}" y="${midY.toFixed(1)}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtCompact(Math.round(hiBal * 0.5))}</text>
       <text x="${lx - 4}" y="${by}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">0원</text>
-      ${maxYearDraw > 0 ? `
-        <text x="${rx + 4}" y="${(drawTopY + 3).toFixed(1)}" text-anchor="start" font-size="9" font-weight="700" fill="var(--col-expense)">출금 ${fmtCompact(hiDraw)}</text>
+      ${maxYearIn > 0 ? `
+        <text x="${rx + 4}" y="${(drawTopY + 3).toFixed(1)}" text-anchor="start" font-size="9" font-weight="700" fill="var(--col-expense)">수입 ${fmtCompact(hiDraw)}</text>
         <text x="${rx + 4}" y="${by}" text-anchor="start" font-size="9" fill="var(--text-muted)">0원</text>
       ` : ''}
       ${xLabels.join('')}
     `;
 
-    // 계좌별 필터 & 고갈 시점 칩 스트립
+    // 계좌 다중 선택 칩 (중복 선택 가능 · 비교/합산 + 국민연금 수입 토글)
     const focusChips = [
-      `<button type="button" data-fire-chart-focus="all" style="padding:3px 8px; border-radius:999px; font-size:11px; font-weight:800; cursor:pointer; border:1px solid ${focusKey === 'all' ? 'var(--col-asset)' : 'var(--border)'}; background:${focusKey === 'all' ? 'var(--col-asset)' : 'var(--surface-2)'}; color:${focusKey === 'all' ? '#fff' : 'var(--text)'};">전체 6계좌</button>`,
+      `<button type="button" data-fire-chart-focus="all" style="padding:3px 8px; border-radius:999px; font-size:11px; font-weight:800; cursor:pointer; border:1px solid ${isAllSelected ? 'var(--col-asset)' : 'var(--border)'}; background:${isAllSelected ? 'var(--col-asset)' : 'var(--surface-2)'}; color:${isAllSelected ? '#fff' : 'var(--text)'};">전체 6계좌</button>`,
       ...traj.priorityOrder.map(k => {
         const mObj = FIRE_BUCKET_META.find(x => x.key === k);
         const st = traj.stats[k] || {};
         const prio = cfg.buckets[k] ? cfg.buckets[k].priority : '';
-        const isOn = focusKey === k;
+        const isOn = !isAllSelected && selectedKeys.includes(k);
         const depTxt = st.depletedAge ? `${st.depletedAge}세 고갈` : (st.retireBal > 0 ? `${cfg.lifeExpectancy}세 유지` : '잔액없음');
-        return `<button type="button" data-fire-chart-focus="${k}" style="padding:3px 8px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; border:1px solid ${mObj.col}; background:${isOn ? mObj.col : 'var(--surface)'}; color:${isOn ? '#fff' : 'var(--text)'}; display:inline-flex; align-items:center; gap:4px;"><span style="width:7px; height:7px; border-radius:50%; background:${isOn ? '#fff' : mObj.col}; display:inline-block;"></span><span>${prio}.${mObj.shortName}</span><span style="font-size:10px; opacity:0.85;">(${depTxt})</span></button>`;
+        return `<button type="button" data-fire-chart-focus="${k}" title="클릭하여 중복 선택/해제" style="padding:3px 8px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; border:1px solid ${mObj.col}; background:${isOn ? mObj.col : 'var(--surface)'}; color:${isOn ? '#fff' : 'var(--text)'}; display:inline-flex; align-items:center; gap:4px;"><span style="width:7px; height:7px; border-radius:50%; background:${isOn ? '#fff' : mObj.col}; display:inline-block;"></span><span>${prio}.${mObj.shortName}</span><span style="font-size:10px; opacity:0.85;">(${depTxt})</span></button>`;
       })
     ].join('');
 
+    const selNamesTxt = isAllSelected
+      ? '전체 6개 계좌'
+      : selectedKeys.map(k => (FIRE_BUCKET_META.find(x => x.key === k) || {}).shortName || k).join(' + ');
+    const modalOpenKey = selectedKeys.length === 1 ? selectedKeys[0] : 'all';
+
     lifeChartSubFooterHtml = `
-      <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border); display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
-        <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">${focusChips}</div>
-        <button type="button" class="btn-mini" data-fb-open-modal="${focusKey}" style="font-size:10.5px;">🔍 ${focusKey === 'all' ? '전체' : (FIRE_BUCKET_META.find(x => x.key === focusKey) || {}).shortName} 상세표 모달</button>
+      <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border); display:flex; flex-direction:column; gap:7px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+          <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">${focusChips}</div>
+          <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+            ${selectedKeys.length > 1 ? `
+              <div style="display:inline-flex; gap:3px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border);">
+                <button type="button" class="btn-mini ${chartViewStyle === 'compare' ? 'accent' : ''}" data-fire-chart-style="compare" style="padding:2px 7px; font-size:10.5px; border:none;">개별 비교</button>
+                <button type="button" class="btn-mini ${chartViewStyle === 'sum' ? 'accent' : ''}" data-fire-chart-style="sum" style="padding:2px 7px; font-size:10.5px; border:none;">선택 합산</button>
+              </div>
+            ` : ''}
+            <button type="button" class="btn-mini ${showNpsBar ? 'accent' : ''}" id="fireToggleChartNpsBtn" style="font-size:10.5px; ${showNpsBar ? `background:${npsBarCol}; border-color:${npsBarCol}; color:#fff;` : ''}">국민연금 수입 ${showNpsBar ? 'ON' : 'OFF'}</button>
+            <button type="button" class="btn-mini" data-fb-open-modal="${modalOpenKey}" style="font-size:10.5px;">🔍 상세표 모달</button>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:6px 10px; border-radius:8px; background:var(--surface-2); font-size:11px; color:var(--text-muted);">
+          <span><strong style="color:var(--text);">선택 합산 (${selNamesTxt}):</strong> 현재 <strong style="color:var(--text);">${fmtCompact(combCurBal)}</strong> → ${cfg.retireAge}세 <strong style="color:var(--col-asset);">${fmtCompact(combRetireBal)}</strong> · ${combDepletedAge ? `<strong style="color:var(--col-expense);">${combDepletedAge}세 모두 고갈</strong>` : `<strong style="color:var(--col-income);">${cfg.lifeExpectancy}세 유지 (${fmtCompact(combEndBal)})</strong>`} · 누적출금 <strong>${fmtCompact(combTotalDraw)}</strong></span>
+          ${showNpsBar ? `<span style="color:${npsBarCol}; font-weight:800;">+ 국민연금(${cfg.npsStartAge}세~) 월 ${fmtCompact(effNpsMonthly)} (연 ${fmtCompact(npsAnnualAmt)})</span>` : ''}
+        </div>
       </div>
     `;
   }
@@ -1870,7 +1972,7 @@ function renderGoalRetirementTab() {
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span style="font-size:13px; font-weight:800; color:var(--text);">
             ${isBucketsChart
-              ? `■ 계좌별 잔고 · 출금 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`
+              ? `■ 계좌별 잔고 · 수입(출금+국민연금) 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`
               : `■ 생애 순자산 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`}
           </span>
           <div style="display:inline-flex; gap:4px; background:var(--surface-2); padding:2px; border-radius:8px; border:1px solid var(--border);">
@@ -1945,14 +2047,47 @@ function renderGoalRetirementTab() {
     });
   });
 
-  // Bind account focus filter chips inside buckets chart
+  // Bind multi-select account filter chips inside buckets chart (v37.21)
   container.querySelectorAll('[data-fire-chart-focus]').forEach(btn => {
     btn.addEventListener('click', () => {
       const target = btn.dataset.fireChartFocus || 'all';
-      _fireChartFocusKey = (_fireChartFocusKey === target && target !== 'all') ? 'all' : target;
+      if (target === 'all') {
+        _fireChartSelectedKeys = [];
+      } else if (FIRE_BUCKET_KEYS.includes(target)) {
+        const cur = (_fireChartSelectedKeys || []).filter(k => FIRE_BUCKET_KEYS.includes(k));
+        if (cur.length === 0) {
+          _fireChartSelectedKeys = [target];
+        } else if (cur.includes(target)) {
+          _fireChartSelectedKeys = cur.filter(k => k !== target);
+        } else {
+          const next = [...cur, target];
+          _fireChartSelectedKeys = next.length >= FIRE_BUCKET_KEYS.length ? [] : next;
+        }
+      }
       renderGoalRetirementTab();
     });
   });
+
+  // Bind compare vs sum view toggle inside buckets chart
+  container.querySelectorAll('[data-fire-chart-style]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextStyle = btn.dataset.fireChartStyle === 'sum' ? 'sum' : 'compare';
+      if (_fireChartViewStyle === nextStyle) return;
+      _fireChartViewStyle = nextStyle;
+      renderGoalRetirementTab();
+    });
+  });
+
+  // Bind National Pension income bar toggle
+  const npsToggleBtn = document.getElementById('fireToggleChartNpsBtn');
+  if (npsToggleBtn) {
+    npsToggleBtn.addEventListener('click', () => {
+      cfg.showNpsInChart = !(cfg.showNpsInChart !== false);
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+    });
+  }
 
   // Bind draw mode toggle
   container.querySelectorAll('[data-fire-drawmode]').forEach(btn => {
