@@ -1,6 +1,16 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연봉상승률·DC 1/12·국민연금 자동추산·계좌별 배당률/배당 자동·기타 분리·필요수익률 역산) & #3 대시보드 인사이트 (v37.15) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(종합과세 구분·합계·출금 우선순위·계좌별 고갈 모달) & #3 대시보드 인사이트 (v37.16) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
+
+const FIRE_BUCKET_META = [
+  { key: 'dcSeed', name: '퇴직연금 DC (푸른씨앗)', shortName: 'DC(푸른씨앗)', taxGroup: 'included', taxLabel: '종합과세 포함', taxSub: '사적연금 연 1,500만 한도', col: '#2563eb', isDcAuto: true },
+  { key: 'genIrp', name: '일반 퇴직연금 / IRP',    shortName: '일반 IRP',    taxGroup: 'included', taxLabel: '종합과세 포함', taxSub: '사적연금 연 1,500만 한도', col: '#4f46e5', isDcAuto: false },
+  { key: 'penSav', name: '연금저축 1 · 2',         shortName: '연금저축',    taxGroup: 'included', taxLabel: '종합과세 포함', taxSub: '사적연금 연 1,500만 한도', col: '#7c3aed', isDcAuto: false },
+  { key: 'sevIrp', name: '퇴직금 IRP',             shortName: '퇴직금 IRP',  taxGroup: 'excluded', taxLabel: '종합과세 미포함', taxSub: '퇴직세 감면 · 건보료 제외', col: '#0d9488', isDcAuto: false },
+  { key: 'isa',    name: 'ISA 계좌',               shortName: 'ISA',         taxGroup: 'excluded', taxLabel: '종합과세 미포함', taxSub: '비과세·9.9% 분리 · 건보료 제외', col: '#16a34a', isDcAuto: false }
+];
+
+const FIRE_DEFAULT_PRIORITIES = { isa: 1, sevIrp: 2, penSav: 3, genIrp: 4, dcSeed: 5 };
 
 function getActiveLeaseMonthlyRentTotal() {
   const leases = (state.leaseContracts || []).filter(l => l && l.status === 'active');
@@ -17,7 +27,6 @@ function getActiveLeaseMonthlyRentTotal() {
 }
 
 function getBaseSalary2026Auto() {
-  // 1) 2026년 급여명세서 세전 급여 연환산 우선
   const p26 = (state.payrollRecords || []).filter(p => p && String(p.payYM || '').startsWith('2026-'));
   if (p26.length > 0) {
     const months = new Set(p26.map(p => p.payYM).filter(Boolean));
@@ -245,10 +254,46 @@ function getActualUserFinanceSnapshot() {
   };
 }
 
+function normalizeBucketPriorities(buckets) {
+  const keys = ['sevIrp', 'dcSeed', 'genIrp', 'penSav', 'isa'];
+  const sorted = keys.slice().sort((a, b) => {
+    const pa = Number(buckets[a] && buckets[a].priority) || FIRE_DEFAULT_PRIORITIES[a] || 99;
+    const pb = Number(buckets[b] && buckets[b].priority) || FIRE_DEFAULT_PRIORITIES[b] || 99;
+    if (pa !== pb) return pa - pb;
+    return (FIRE_DEFAULT_PRIORITIES[a] || 99) - (FIRE_DEFAULT_PRIORITIES[b] || 99);
+  });
+  sorted.forEach((k, idx) => {
+    if (buckets[k]) buckets[k].priority = idx + 1;
+  });
+  return buckets;
+}
+
 function getFireConfig() {
   const cfg = (state.fireSimConfig && typeof state.fireSimConfig === 'object') ? state.fireSimConfig : {};
   const autoRent = getActiveLeaseMonthlyRentTotal();
   const autoSal = getBaseSalary2026Auto();
+  const buckets = (() => {
+    const defaults = {
+      sevIrp: { rate: 4.5, annualAdd: 0,       divRate: null, drawRate: 8.0,  startAge: 55, priority: 2 },
+      dcSeed: { rate: 5.0, annualAdd: 0,       divRate: null, drawRate: 5.0,  startAge: 55, priority: 5 },
+      genIrp: { rate: 5.0, annualAdd: 3000000, divRate: null, drawRate: 4.0,  startAge: 55, priority: 4 },
+      penSav: { rate: 5.5, annualAdd: 6000000, divRate: null, drawRate: 4.0,  startAge: 55, priority: 3 },
+      isa:    { rate: 6.0, annualAdd: 0,       divRate: null, drawRate: 10.0, startAge: 55, priority: 1 }
+    };
+    const out = {};
+    Object.keys(defaults).forEach(k => {
+      const merged = Object.assign({}, defaults[k], (cfg.buckets && cfg.buckets[k]) || {});
+      if (merged.divRate === '' || merged.divRate === undefined || merged.divRate === null || Number.isNaN(Number(merged.divRate))) {
+        merged.divRate = null;
+      } else {
+        merged.divRate = Number(Math.max(0, Math.min(25, Number(merged.divRate))).toFixed(2));
+      }
+      merged.priority = Math.max(1, Math.min(5, Math.round(Number(merged.priority) || defaults[k].priority)));
+      out[k] = merged;
+    });
+    return normalizeBucketPriorities(out);
+  })();
+
   return {
     curAge: Math.max(20, Math.min(80, Number(cfg.curAge) || 43)),
     retireAge: Math.max(30, Math.min(85, Number(cfg.retireAge) || 55)),
@@ -269,27 +314,9 @@ function getFireConfig() {
     npsStartAge: Math.max(60, Math.min(70, Number(cfg.npsStartAge) || 65)),
     useAutoNps: cfg.useAutoNps !== false,
     npsMonthlyManual: cfg.npsMonthlyManual !== undefined ? Math.max(0, Number(cfg.npsMonthlyManual) || 0) : 1300000,
+    drawMode: cfg.drawMode === 'rate' ? 'rate' : 'priority',
     preset: cfg.preset || 'min_tax',
-    buckets: (() => {
-      const defaults = {
-        sevIrp: { rate: 4.5, annualAdd: 0,       divRate: null, drawRate: 8.0,  startAge: 55 },
-        dcSeed: { rate: 5.0, annualAdd: 0,       divRate: null, drawRate: 5.0,  startAge: 55 }, // DC는 연봉 1/12 자동 계산
-        genIrp: { rate: 5.0, annualAdd: 3000000, divRate: null, drawRate: 4.0,  startAge: 55 },
-        penSav: { rate: 5.5, annualAdd: 6000000, divRate: null, drawRate: 4.0,  startAge: 55 },
-        isa:    { rate: 6.0, annualAdd: 0,       divRate: null, drawRate: 10.0, startAge: 55 }
-      };
-      const out = {};
-      Object.keys(defaults).forEach(k => {
-        const merged = Object.assign({}, defaults[k], (cfg.buckets && cfg.buckets[k]) || {});
-        if (merged.divRate === '' || merged.divRate === undefined || merged.divRate === null || Number.isNaN(Number(merged.divRate))) {
-          merged.divRate = null;
-        } else {
-          merged.divRate = Number(Math.max(0, Math.min(25, Number(merged.divRate))).toFixed(2));
-        }
-        out[k] = merged;
-      });
-      return out;
-    })()
+    buckets
   };
 }
 
@@ -301,23 +328,21 @@ function projectDcAndNpsToRetire(cfg, autoBuckets) {
   let dcVal = autoBuckets.dcSeed || 0;
   let dcTotalAdd = 0;
   let npsAccum = autoBuckets.npsTotal || 0;
-  const npsCapBase = 6170000; // 국민연금 기준소득월액 상한(약 617만원)
+  const npsCapBase = 6170000;
   const dcYearlyList = [];
 
   for (let yr = 1; yr <= yearsToRetire; yr++) {
     const sal = cfg.baseSalary2026 * Math.pow(1 + g, yr - 1);
-    const dcAdd = Math.round(sal / 12); // DC(푸른씨앗) = 연봉의 1/12
+    const dcAdd = Math.round(sal / 12);
     dcYearlyList.push(dcAdd);
     dcTotalAdd += dcAdd;
     dcVal = dcVal * (1 + dcRate) + dcAdd;
 
-    // 국민연금: 본인 4.5% + 회사 4.5% = 9% (상한액 연 2% 물가연동 가정)
     const capY = npsCapBase * Math.pow(1.02, yr - 1);
     const monthlyBase = Math.min(capY, sal / 12);
     npsAccum += Math.round(monthlyBase * 0.09 * 12);
   }
 
-  // 은퇴 시점 국민연금 누적 납입액 기준 65세 예상 월 수령액 추정 (누적액의 약 1.05%/월 경험식)
   const estNpsMonthly = Math.round(npsAccum * 0.0105);
   return {
     dcFirstYearAdd: Math.round(cfg.baseSalary2026 / 12),
@@ -341,7 +366,7 @@ function projectPensionBucketsAndDividends(cfg, autoBuckets, dcNps, autoDivStats
   let totalRetireAnnualDiv = 0;
 
   keys.forEach(k => {
-    const bCfg = cfg.buckets[k] || { rate: 5, annualAdd: 0, divRate: null, drawRate: 4, startAge: cfg.retireAge };
+    const bCfg = cfg.buckets[k] || { rate: 5, annualAdd: 0, divRate: null, drawRate: 4, startAge: cfg.retireAge, priority: FIRE_DEFAULT_PRIORITIES[k] || 5 };
     if (k === 'dcSeed') {
       projAtRetire.dcSeed = dcNps.dcProjectedVal;
     } else {
@@ -376,6 +401,236 @@ function projectPensionBucketsAndDividends(cfg, autoBuckets, dcNps, autoDivStats
     totalRetireAnnualDiv: Math.round(totalRetireAnnualDiv),
     autoRetireMonthlyDiv: Math.round(totalRetireAnnualDiv / 12),
     weightedRetireDivYield
+  };
+}
+
+/* ---- 계좌별 미래 기간별 잔고·인출·고갈 시뮬레이터 (v37.16) ---- */
+function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent, effExtraOther, effDivMonthly, effNpsMonthly) {
+  const keys = ['sevIrp', 'dcSeed', 'genIrp', 'penSav', 'isa'];
+  const baseYear = Number(state.currentYear) || new Date().getFullYear();
+  const totalYears = Math.max(1, cfg.lifeExpectancy - cfg.curAge);
+  const drawMode = cfg.drawMode === 'rate' ? 'rate' : 'priority';
+  const priorityOrder = keys.slice().sort((a, b) => (cfg.buckets[a].priority || 99) - (cfg.buckets[b].priority || 99));
+
+  const bal = {};
+  const retireBal = {};
+  const series = {};
+  const stats = {};
+
+  keys.forEach(k => {
+    const startV = Math.round(autoBuckets[k] || 0);
+    bal[k] = startV;
+    retireBal[k] = startV;
+    series[k] = [{
+      age: cfg.curAge,
+      calYear: baseYear,
+      startBal: startV,
+      add: 0,
+      growth: 0,
+      draw: 0,
+      dividend: Math.round(startV * ((bucketProj.effDivRateByBucket[k] || 0) / 100)),
+      endBal: startV,
+      phase: '현재'
+    }];
+    stats[k] = {
+      curBal: startV,
+      retireBal: startV,
+      endBal: startV,
+      depletedAge: null,
+      depletedYear: null,
+      firstDrawAge: null,
+      lastDrawAge: null,
+      firstActiveDraw: 0,
+      firstRetireYearDraw: 0,
+      maxAnnualDraw: 0,
+      totalAdded: 0,
+      totalWithdrawn: 0
+    };
+  });
+
+  const allSeries = [{
+    age: cfg.curAge,
+    calYear: baseYear,
+    startBal: keys.reduce((s, k) => s + bal[k], 0),
+    add: 0,
+    growth: 0,
+    draw: 0,
+    dividend: keys.reduce((s, k) => s + series[k][0].dividend, 0),
+    endBal: keys.reduce((s, k) => s + bal[k], 0),
+    shortfall: 0,
+    taxIncDraw: 0,
+    taxExcDraw: 0,
+    phase: '현재'
+  }];
+
+  let allDepletedAge = null;
+  let allDepletedYear = null;
+  let maxPrivateTaxableAnnual = 0;
+  let maxPrivateTaxableAge = null;
+  let totalShortfallYears = 0;
+  let firstShortfallAge = null;
+
+  for (let yr = 1; yr <= totalYears; yr++) {
+    const age = cfg.curAge + yr;
+    const calYear = baseYear + yr;
+
+    if (age <= cfg.retireAge) {
+      let sumStart = 0, sumAdd = 0, sumGrow = 0, sumEnd = 0, sumDiv = 0;
+      keys.forEach(k => {
+        const bCfg = cfg.buckets[k];
+        const sBal = bal[k];
+        const r = (Number(bCfg.rate) || 0) / 100;
+        const add = (k === 'dcSeed')
+          ? (dcNps.dcYearlyList[yr - 1] || 0)
+          : Math.max(0, Number(bCfg.annualAdd) || 0);
+        const growth = Math.round(sBal * r);
+        const eBal = Math.max(0, Math.round(sBal + growth + add));
+        const divA = Math.round(eBal * ((bucketProj.effDivRateByBucket[k] || 0) / 100));
+        bal[k] = eBal;
+        stats[k].totalAdded += add;
+        if (age === cfg.retireAge) {
+          retireBal[k] = eBal;
+          stats[k].retireBal = eBal;
+        }
+        series[k].push({
+          age, calYear, startBal: sBal, add, growth, draw: 0, dividend: divA, endBal: eBal,
+          phase: age === cfg.retireAge ? '은퇴시점' : '축적'
+        });
+        sumStart += sBal; sumAdd += add; sumGrow += growth; sumEnd += eBal; sumDiv += divA;
+      });
+      allSeries.push({
+        age, calYear, startBal: sumStart, add: sumAdd, growth: sumGrow, draw: 0, dividend: sumDiv, endBal: sumEnd,
+        shortfall: 0, taxIncDraw: 0, taxExcDraw: 0,
+        phase: age === cfg.retireAge ? '은퇴시점' : '축적'
+      });
+    } else {
+      const startMap = {}, growMap = {}, availMap = {}, divMap = {}, drawMap = {};
+      keys.forEach(k => {
+        const bCfg = cfg.buckets[k];
+        const sBal = bal[k];
+        const r = (Number(bCfg.rate) || 0) / 100;
+        const gAmt = Math.round(sBal * r);
+        startMap[k] = sBal;
+        growMap[k] = gAmt;
+        availMap[k] = sBal + gAmt;
+        divMap[k] = Math.round(sBal * ((bucketProj.effDivRateByBucket[k] || 0) / 100));
+        drawMap[k] = 0;
+      });
+
+      const annualSpend = cfg.retireMonthlySpend * 12;
+      const annualExternal = (effRent + effExtraOther + (cfg.useAutoDiv ? 0 : effDivMonthly) + (age >= cfg.npsStartAge ? effNpsMonthly : 0)) * 12;
+      const neededFromBuckets = Math.max(0, annualSpend - annualExternal);
+      let remNeed = neededFromBuckets;
+
+      if (drawMode === 'priority') {
+        priorityOrder.forEach(k => {
+          const bCfg = cfg.buckets[k];
+          if (remNeed <= 0) return;
+          if (age < (Number(bCfg.startAge) || cfg.retireAge)) return;
+          if (availMap[k] <= 0) return;
+          const take = Math.min(availMap[k], remNeed);
+          drawMap[k] = Math.round(take);
+          remNeed = Math.max(0, remNeed - drawMap[k]);
+        });
+      } else {
+        keys.forEach(k => {
+          const bCfg = cfg.buckets[k];
+          if (age < (Number(bCfg.startAge) || cfg.retireAge)) return;
+          if (availMap[k] <= 0) return;
+          const targetDraw = Math.round((retireBal[k] || 0) * ((Number(bCfg.drawRate) || 0) / 100));
+          drawMap[k] = Math.round(Math.min(availMap[k], targetDraw));
+        });
+        const totDrawRate = keys.reduce((s, k) => s + drawMap[k], 0);
+        remNeed = Math.max(0, neededFromBuckets - totDrawRate);
+      }
+
+      let sumStart = 0, sumGrow = 0, sumDraw = 0, sumEnd = 0, sumDiv = 0;
+      let taxIncDraw = 0, taxExcDraw = 0;
+      keys.forEach(k => {
+        const sBal = startMap[k];
+        const gAmt = growMap[k];
+        const dAmt = drawMap[k];
+        const eBal = Math.max(0, Math.round(availMap[k] - dAmt));
+        bal[k] = eBal;
+
+        if (age === cfg.retireAge + 1) stats[k].firstRetireYearDraw = dAmt;
+        if (dAmt > 0) {
+          if (stats[k].firstDrawAge === null) {
+            stats[k].firstDrawAge = age;
+            stats[k].firstActiveDraw = dAmt;
+          }
+          stats[k].lastDrawAge = age;
+          stats[k].totalWithdrawn += dAmt;
+          if (dAmt > stats[k].maxAnnualDraw) stats[k].maxAnnualDraw = dAmt;
+        }
+        const hadFunds = sBal > 0 || retireBal[k] > 0;
+        if (eBal <= 0 && hadFunds && stats[k].depletedAge === null) {
+          stats[k].depletedAge = age;
+          stats[k].depletedYear = calYear;
+        }
+
+        let phase = '거치';
+        if (eBal <= 0 && dAmt > 0) phase = '고갈';
+        else if (eBal <= 0 && hadFunds) phase = '소진';
+        else if (eBal <= 0) phase = '잔액없음';
+        else if (dAmt > 0) phase = '인출';
+
+        series[k].push({
+          age, calYear, startBal: sBal, add: 0, growth: gAmt, draw: dAmt, dividend: divMap[k], endBal: eBal, phase
+        });
+
+        sumStart += sBal; sumGrow += gAmt; sumDraw += dAmt; sumEnd += eBal; sumDiv += divMap[k];
+        if (k === 'dcSeed' || k === 'genIrp' || k === 'penSav') taxIncDraw += dAmt;
+        else taxExcDraw += dAmt;
+      });
+
+      if (taxIncDraw > maxPrivateTaxableAnnual) {
+        maxPrivateTaxableAnnual = taxIncDraw;
+        maxPrivateTaxableAge = age;
+      }
+      if (remNeed > 0) {
+        totalShortfallYears += 1;
+        if (firstShortfallAge === null) firstShortfallAge = age;
+      }
+      if (sumEnd <= 0 && sumStart > 0 && allDepletedAge === null) {
+        allDepletedAge = age;
+        allDepletedYear = calYear;
+      }
+
+      allSeries.push({
+        age, calYear, startBal: sumStart, add: 0, growth: sumGrow, draw: sumDraw, dividend: sumDiv, endBal: sumEnd,
+        shortfall: Math.round(remNeed), taxIncDraw, taxExcDraw,
+        phase: sumEnd <= 0 ? (sumDraw > 0 ? '전체고갈' : '소진') : (sumDraw > 0 ? '인출' : '거치')
+      });
+    }
+  }
+
+  keys.forEach(k => {
+    stats[k].endBal = bal[k];
+  });
+
+  const allStats = {
+    curBal: keys.reduce((s, k) => s + stats[k].curBal, 0),
+    retireBal: keys.reduce((s, k) => s + stats[k].retireBal, 0),
+    endBal: keys.reduce((s, k) => s + stats[k].endBal, 0),
+    depletedAge: allDepletedAge,
+    depletedYear: allDepletedYear,
+    firstDrawAge: cfg.retireAge + 1,
+    totalAdded: keys.reduce((s, k) => s + stats[k].totalAdded, 0),
+    totalWithdrawn: keys.reduce((s, k) => s + stats[k].totalWithdrawn, 0),
+    maxPrivateTaxableAnnual,
+    maxPrivateTaxableAge,
+    totalShortfallYears,
+    firstShortfallAge
+  };
+
+  return {
+    drawMode,
+    priorityOrder,
+    series,
+    stats,
+    allSeries,
+    allStats
   };
 }
 
@@ -444,34 +699,35 @@ function applyFirePreset(presetKey) {
   cfg.preset = presetKey;
   const keepAdd = (k, fallback) => (cfg.buckets && cfg.buckets[k] && cfg.buckets[k].annualAdd !== undefined) ? Number(cfg.buckets[k].annualAdd) : fallback;
   const keepDiv = (k) => (cfg.buckets && cfg.buckets[k] && cfg.buckets[k].divRate !== undefined) ? cfg.buckets[k].divRate : null;
+  const keepPrio = (k) => (cfg.buckets && cfg.buckets[k] && cfg.buckets[k].priority) || FIRE_DEFAULT_PRIORITIES[k];
 
   if (presetKey === 'min_tax') {
     cfg.retireMonthlySpend = 3800000;
     cfg.buckets = {
-      sevIrp: { rate: 4.5, annualAdd: keepAdd('sevIrp', 0),       divRate: keepDiv('sevIrp'), drawRate: 10.0, startAge: cfg.retireAge },
-      dcSeed: { rate: 5.0, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 3.5,  startAge: cfg.retireAge },
-      genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 3.5,  startAge: cfg.retireAge },
-      penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 3.5,  startAge: cfg.retireAge },
-      isa:    { rate: 6.0, annualAdd: keepAdd('isa', 0),          divRate: keepDiv('isa'),    drawRate: 10.0, startAge: cfg.retireAge }
+      sevIrp: { rate: 4.5, annualAdd: keepAdd('sevIrp', 0),       divRate: keepDiv('sevIrp'), drawRate: 10.0, startAge: cfg.retireAge, priority: 2 },
+      dcSeed: { rate: 5.0, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 3.5,  startAge: cfg.retireAge, priority: 5 },
+      genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 3.5,  startAge: cfg.retireAge, priority: 4 },
+      penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 3.5,  startAge: cfg.retireAge, priority: 3 },
+      isa:    { rate: 6.0, annualAdd: keepAdd('isa', 0),          divRate: keepDiv('isa'),    drawRate: 10.0, startAge: cfg.retireAge, priority: 1 }
     };
   } else if (presetKey === 'div_50m') {
     cfg.retireMonthlySpend = 4170000;
     if (!cfg.useAutoDiv) cfg.extraMonthlyDiv = Math.max(cfg.extraMonthlyDiv, 1500000);
     cfg.buckets = {
-      sevIrp: { rate: 5.0, annualAdd: keepAdd('sevIrp', 0),       divRate: keepDiv('sevIrp'), drawRate: 7.0, startAge: cfg.retireAge },
-      dcSeed: { rate: 5.5, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 5.0, startAge: cfg.retireAge },
-      genIrp: { rate: 5.5, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 5.0, startAge: cfg.retireAge },
-      penSav: { rate: 6.0, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 5.0, startAge: cfg.retireAge },
-      isa:    { rate: 6.5, annualAdd: keepAdd('isa', 5000000),    divRate: keepDiv('isa'),    drawRate: 6.0, startAge: cfg.retireAge }
+      sevIrp: { rate: 5.0, annualAdd: keepAdd('sevIrp', 0),       divRate: keepDiv('sevIrp'), drawRate: 7.0, startAge: cfg.retireAge, priority: keepPrio('sevIrp') },
+      dcSeed: { rate: 5.5, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 5.0, startAge: cfg.retireAge, priority: keepPrio('dcSeed') },
+      genIrp: { rate: 5.5, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 5.0, startAge: cfg.retireAge, priority: keepPrio('genIrp') },
+      penSav: { rate: 6.0, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 5.0, startAge: cfg.retireAge, priority: keepPrio('penSav') },
+      isa:    { rate: 6.5, annualAdd: keepAdd('isa', 5000000),    divRate: keepDiv('isa'),    drawRate: 6.0, startAge: cfg.retireAge, priority: keepPrio('isa') }
     };
   } else if (presetKey === 'bridge_focus') {
     cfg.retireMonthlySpend = 4000000;
     cfg.buckets = {
-      sevIrp: { rate: 4.5, annualAdd: keepAdd('sevIrp', 0),       divRate: keepDiv('sevIrp'), drawRate: 12.0, startAge: cfg.retireAge },
-      dcSeed: { rate: 5.0, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 4.0,  startAge: cfg.npsStartAge },
-      genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 4.0,  startAge: cfg.npsStartAge },
-      penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 4.5,  startAge: cfg.npsStartAge },
-      isa:    { rate: 6.0, annualAdd: keepAdd('isa', 5000000),    divRate: keepDiv('isa'),    drawRate: 12.0, startAge: cfg.retireAge }
+      sevIrp: { rate: 4.5, annualAdd: keepAdd('sevIrp', 0),       divRate: keepDiv('sevIrp'), drawRate: 12.0, startAge: cfg.retireAge,   priority: 2 },
+      dcSeed: { rate: 5.0, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 4.0,  startAge: cfg.npsStartAge, priority: 5 },
+      genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 4.0,  startAge: cfg.npsStartAge, priority: 4 },
+      penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 4.5,  startAge: cfg.npsStartAge, priority: 3 },
+      isa:    { rate: 6.0, annualAdd: keepAdd('isa', 5000000),    divRate: keepDiv('isa'),    drawRate: 12.0, startAge: cfg.retireAge,   priority: 1 }
     };
   } else if (presetKey === 'my_actual') {
     const snap = getActualUserFinanceSnapshot();
@@ -479,11 +735,11 @@ function applyFirePreset(presetKey) {
     if (snap.avgExp >= 500000) cfg.retireMonthlySpend = snap.avgExp;
     cfg.useAutoDiv = true;
     cfg.buckets = {
-      sevIrp: { rate: snap.bucketRates.sevIrp.sim, annualAdd: keepAdd('sevIrp', 0),       divRate: null, drawRate: 8.0, startAge: cfg.retireAge },
-      dcSeed: { rate: snap.bucketRates.dcSeed.sim, annualAdd: 0,                          divRate: null, drawRate: 4.5, startAge: cfg.retireAge },
-      genIrp: { rate: snap.bucketRates.genIrp.sim, annualAdd: keepAdd('genIrp', 3000000), divRate: null, drawRate: 4.0, startAge: cfg.retireAge },
-      penSav: { rate: snap.bucketRates.penSav.sim, annualAdd: keepAdd('penSav', 6000000), divRate: null, drawRate: 4.0, startAge: cfg.retireAge },
-      isa:    { rate: snap.bucketRates.isa.sim,    annualAdd: keepAdd('isa', 0),          divRate: null, drawRate: 8.0, startAge: cfg.retireAge }
+      sevIrp: { rate: snap.bucketRates.sevIrp.sim, annualAdd: keepAdd('sevIrp', 0),       divRate: null, drawRate: 8.0, startAge: cfg.retireAge, priority: keepPrio('sevIrp') },
+      dcSeed: { rate: snap.bucketRates.dcSeed.sim, annualAdd: 0,                          divRate: null, drawRate: 4.5, startAge: cfg.retireAge, priority: keepPrio('dcSeed') },
+      genIrp: { rate: snap.bucketRates.genIrp.sim, annualAdd: keepAdd('genIrp', 3000000), divRate: null, drawRate: 4.0, startAge: cfg.retireAge, priority: keepPrio('genIrp') },
+      penSav: { rate: snap.bucketRates.penSav.sim, annualAdd: keepAdd('penSav', 6000000), divRate: null, drawRate: 4.0, startAge: cfg.retireAge, priority: keepPrio('penSav') },
+      isa:    { rate: snap.bucketRates.isa.sim,    annualAdd: keepAdd('isa', 0),          divRate: null, drawRate: 8.0, startAge: cfg.retireAge, priority: keepPrio('isa') }
     };
     if (typeof showToast === 'function') {
       showToast(`내 현황 반영 완료 (중앙값 월저축 ${fmtCompact(cfg.monthlySave)} · 수익률 ${snap.overallSimRate}% · 실적 배당률 적용)`);
@@ -499,7 +755,6 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
   const effRent = cfg.useAutoRent ? getActiveLeaseMonthlyRentTotal() : cfg.extraMonthlyRent;
   const effDivMonthly = cfg.useAutoDiv ? bucketProj.autoRetireMonthlyDiv : cfg.extraMonthlyDiv;
   const effExtraOther = cfg.extraMonthlyOther;
-  // 순자산 성장(총수익률) 시뮬레이션에서는 포트폴리오 외부 현금흐름(월세 + 기타 + 국민연금)만 차감해 배당 이중계산 방지
   const effExternalMonthly = effRent + effExtraOther;
   const effNpsMonthly = cfg.useAutoNps ? dcNps.estNpsMonthly : cfg.npsMonthlyManual;
 
@@ -520,7 +775,6 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
   const bridgeActiveDivAnnual = ['sevIrp', 'dcSeed', 'genIrp', 'penSav', 'isa'].reduce((s, k) => {
     return s + ((cfg.buckets[k] && cfg.buckets[k].startAge <= cfg.retireAge) ? (divAtRetire[k] || 0) : 0);
   }, 0);
-  // 배당 자동 시 연금·ISA 배당은 계좌 출금 안에 포함되므로 이중합산 방지; 수동 배당 시 별도 현금흐름으로 합산
   const manualDivExtra = cfg.useAutoDiv ? 0 : effDivMonthly;
   const bridgeMonthlyIn = Math.round((privateTaxableAnnual + taxFreeOrReducedAnnual) / 12) + effRent + effExtraOther + manualDivExtra;
   const post65PrivateAnnual = drawAtRetire.dcSeed + drawAtRetire.genIrp + drawAtRetire.penSav;
@@ -580,6 +834,270 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
   };
 }
 
+/* ================= 계좌별 미래 잔고·고갈 추이 모달 (v37.16) ================= */
+let _lastFireModalCtx = null;
+
+function ensureFireBucketModalDOM() {
+  let overlay = document.getElementById('fireBucketTrendModal');
+  if (overlay) return overlay;
+  overlay = document.createElement('div');
+  overlay.id = 'fireBucketTrendModal';
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal-window detail-modal" style="max-width:780px; width:96%;">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span id="fireBktModalTag" class="modal-tag">계좌 잔고 추이</span>
+          <span id="fireBktModalTitle" class="modal-title">미래 기간별 잔고 시뮬레이션</span>
+        </div>
+        <button type="button" class="modal-close" id="closeFireBktModal">&times;</button>
+      </div>
+      <div class="modal-body" id="fireBktModalBody" style="max-height:78vh; overflow-y:auto;"></div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  const closeFn = () => overlay.classList.remove('open');
+  overlay.querySelector('#closeFireBktModal').addEventListener('click', closeFn);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeFn(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && overlay.classList.contains('open')) closeFn();
+  });
+  return overlay;
+}
+
+function openFireBucketTrendModal(selectedKey = 'all') {
+  if (!_lastFireModalCtx) return;
+  const overlay = ensureFireBucketModalDOM();
+  renderFireBucketTrendModalContent(selectedKey);
+  overlay.classList.add('open');
+}
+
+function renderFireBucketTrendModalContent(selectedKey = 'all') {
+  if (!_lastFireModalCtx) return;
+  const { cfg, traj, bucketProj } = _lastFireModalCtx;
+  const isAll = selectedKey === 'all';
+  const meta = isAll
+    ? { key: 'all', name: '연금 · ISA 전체 합계 (5개 계좌)', shortName: '전체 합계', taxLabel: '통합 잔고 추이', taxSub: `${cfg.drawMode === 'priority' ? '출금 우선순위 순차인출' : '계좌별 출금률 정액인출'}`, col: '#2563eb' }
+    : (FIRE_BUCKET_META.find(m => m.key === selectedKey) || FIRE_BUCKET_META[0]);
+
+  const series = isAll ? traj.allSeries : (traj.series[meta.key] || []);
+  const st = isAll ? traj.allStats : (traj.stats[meta.key] || {});
+  const bCfg = !isAll ? cfg.buckets[meta.key] : null;
+
+  const tagEl = document.getElementById('fireBktModalTag');
+  const titleEl = document.getElementById('fireBktModalTitle');
+  const bodyEl = document.getElementById('fireBktModalBody');
+  if (!bodyEl) return;
+
+  if (tagEl) {
+    tagEl.textContent = meta.taxLabel;
+    tagEl.style.background = isAll
+      ? 'var(--col-asset)'
+      : (meta.taxGroup === 'excluded' ? 'var(--col-teal)' : 'var(--col-purple)');
+  }
+  if (titleEl) titleEl.textContent = `${meta.name} · 잔고 추이`;
+
+  // Tab switcher (전체 합계 + 5개 계좌)
+  const tabsHtml = [
+    { key: 'all', label: '전체 합계', dep: traj.allStats.depletedAge },
+    ...FIRE_BUCKET_META.map(m => ({
+      key: m.key,
+      label: `${cfg.buckets[m.key].priority}순위 ${m.shortName}`,
+      dep: traj.stats[m.key] && traj.stats[m.key].depletedAge
+    }))
+  ].map(t => {
+    const active = t.key === selectedKey;
+    const depBadge = t.dep ? `${t.dep}세` : '유지';
+    return `<button type="button" class="btn-mini ${active ? 'accent' : ''}" data-fb-modal-tab="${t.key}" style="font-size:11px; padding:4px 8px;">${t.label} <span style="opacity:0.8;">(${depBadge})</span></button>`;
+  }).join('');
+
+  // SVG trajectory chart (Balance area/line + Annual withdrawal bars + Retire/NPS/Depletion markers)
+  const w = 660, h = 225, lx = 54, rx = 635, ty = 20, by = 188;
+  const maxBal = Math.max(...series.map(p => p.endBal), 1);
+  const maxDraw = Math.max(...series.map(p => p.draw), 1);
+  const hi = maxBal * 1.1;
+  const spanAge = Math.max(1, cfg.lifeExpectancy - cfg.curAge);
+  const mapX = (age) => lx + ((age - cfg.curAge) / spanAge) * (rx - lx);
+  const mapY = (v) => by - (Math.max(0, v) / Math.max(1, hi)) * (by - ty);
+
+  const linePts = series.map(p => `${mapX(p.age).toFixed(1)},${mapY(p.endBal).toFixed(1)}`).join(' ');
+  const areaPts = `${mapX(series[0].age).toFixed(1)},${by} ${linePts} ${mapX(series[series.length - 1].age).toFixed(1)},${by}`;
+
+  const barW = Math.max(3, Math.min(11, ((rx - lx) / Math.max(1, spanAge)) * 0.55));
+  const drawBarsSvg = series.filter(p => p.draw > 0).map(p => {
+    const bh = Math.max(2, (p.draw / Math.max(1, hi)) * (by - ty));
+    const bx = mapX(p.age) - barW / 2;
+    return `<rect x="${bx.toFixed(1)}" y="${(by - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="1.5" fill="rgba(225,29,72,0.34)" />`;
+  }).join('');
+
+  const retX = mapX(cfg.retireAge);
+  const npsX = mapX(cfg.npsStartAge);
+  const depPoint = st.depletedAge ? series.find(p => p.age === st.depletedAge) : null;
+  const depMarkerSvg = depPoint ? `
+    <line x1="${mapX(depPoint.age).toFixed(1)}" y1="${ty}" x2="${mapX(depPoint.age).toFixed(1)}" y2="${by}" stroke="var(--col-expense)" stroke-width="1.5" stroke-dasharray="3 2" />
+    <circle cx="${mapX(depPoint.age).toFixed(1)}" cy="${by}" r="4.5" fill="var(--col-expense)" stroke="#fff" stroke-width="1.5" />
+    <text x="${Math.min(rx - 30, Math.max(lx + 30, mapX(depPoint.age))).toFixed(1)}" y="${ty + 11}" text-anchor="middle" font-size="10.5" font-weight="800" fill="var(--col-expense)">▼ ${depPoint.age}세 고갈</text>
+  ` : '';
+
+  const retPoint = series.find(p => p.age === cfg.retireAge);
+  const retPeakSvg = retPoint ? `
+    <circle cx="${mapX(retPoint.age).toFixed(1)}" cy="${mapY(retPoint.endBal).toFixed(1)}" r="3.5" fill="${meta.col}" stroke="#fff" stroke-width="1.5" />
+    <text x="${mapX(retPoint.age).toFixed(1)}" y="${Math.max(ty + 10, mapY(retPoint.endBal) - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="${meta.col}">${fmtCompact(retPoint.endBal)}</text>
+  ` : '';
+
+  const xLabels = [];
+  for (let a = cfg.curAge; a <= cfg.lifeExpectancy; a += 5) {
+    xLabels.push(`<text x="${mapX(a).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text-muted)">${a}세</text>`);
+  }
+
+  // Depletion comparison bar chart (shown when 'all' is selected)
+  let compareBarsHtml = '';
+  if (isAll) {
+    const postSpan = Math.max(1, cfg.lifeExpectancy - cfg.retireAge);
+    const rows = traj.priorityOrder.map(k => {
+      const m = FIRE_BUCKET_META.find(x => x.key === k);
+      const ks = traj.stats[k];
+      const kb = cfg.buckets[k];
+      const startA = ks.firstDrawAge || kb.startAge || cfg.retireAge;
+      const endA = ks.depletedAge || cfg.lifeExpectancy;
+      const leftPct = Math.max(0, Math.min(100, ((startA - cfg.retireAge) / postSpan) * 100));
+      const widthPct = ks.curBal === 0 && ks.retireBal === 0
+        ? 0
+        : Math.max(4, Math.min(100 - leftPct, ((Math.max(startA, endA) - startA) / postSpan) * 100));
+      const statusTxt = ks.depletedAge
+        ? `<strong style="color:var(--col-expense);">${ks.depletedAge}세 고갈</strong>`
+        : (ks.retireBal > 0 ? `<strong style="color:var(--col-income);">${cfg.lifeExpectancy}세 유지 (${fmtCompact(ks.endBal)})</strong>` : `<span style="color:var(--text-muted);">잔액 없음</span>`);
+      return `
+        <div data-fb-modal-tab="${k}" style="cursor:pointer; display:grid; grid-template-columns:135px 1fr 120px; align-items:center; gap:8px; padding:5px 6px; border-radius:8px; background:var(--surface-2);">
+          <div style="font-size:11.5px; font-weight:800; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+            <span style="color:${m.col};">${kb.priority}순위</span> ${m.shortName}
+          </div>
+          <div style="position:relative; height:14px; background:var(--border); border-radius:999px; overflow:hidden;">
+            ${widthPct > 0 ? `<div style="position:absolute; left:${leftPct.toFixed(1)}%; width:${widthPct.toFixed(1)}%; top:0; bottom:0; background:${m.col}; border-radius:999px; opacity:0.85;" title="${startA}세~${endA}세"></div>` : ''}
+          </div>
+          <div style="font-size:11px; text-align:right; font-variant-numeric:tabular-nums;">${statusTxt}</div>
+        </div>
+      `;
+    }).join('');
+    compareBarsHtml = `
+      <div style="margin-bottom:12px; padding:10px 12px; background:var(--surface); border:1px solid var(--border); border-radius:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <span style="font-size:12px; font-weight:800; color:var(--text);">■ 출금 우선순위별 인출 · 고갈 타임라인 (${cfg.retireAge}세 → ${cfg.lifeExpectancy}세)</span>
+          <span style="font-size:10.5px; color:var(--text-muted);">막대 클릭 시 해당 계좌 상세</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:5px;">${rows}</div>
+      </div>
+    `;
+  }
+
+  const depKpiVal = st.depletedAge
+    ? `${st.depletedAge}세 (${st.depletedYear}년)`
+    : (st.retireBal > 0 ? `${cfg.lifeExpectancy}세까지 유지` : '잔액 없음');
+  const depKpiColor = st.depletedAge ? 'var(--col-expense)' : 'var(--col-income)';
+  const drawRangeSub = isAll
+    ? `누적 인출 ${fmtCompact(st.totalWithdrawn)}${st.totalShortfallYears > 0 ? ` · 부족 ${st.totalShortfallYears}년(${st.firstShortfallAge}세~)` : ' · 생활비 부족 없음'}`
+    : (st.firstDrawAge
+      ? `${bCfg.priority}순위 · ${st.firstDrawAge}~${st.lastDrawAge}세 인출 · 누적 ${fmtCompact(st.totalWithdrawn)}`
+      : `${bCfg.priority}순위 · 인출 발생 없음 (미사용)`);
+
+  const tableRowsHtml = series.map(p => {
+    const isRetRow = p.age === cfg.retireAge;
+    const isDepRow = p.phase === '고갈' || p.phase === '전체고갈';
+    const rowBg = isDepRow
+      ? 'background:rgba(225,29,72,0.09);'
+      : (isRetRow ? 'background:rgba(37,99,235,0.07);' : '');
+    const phaseColor = isDepRow ? 'var(--col-expense)' : (p.phase === '인출' ? '#d97706' : (isRetRow ? 'var(--col-asset)' : 'var(--text-muted)'));
+    return `
+      <tr style="${rowBg}">
+        <td style="font-weight:700; white-space:nowrap;">${p.age}세 <span style="font-size:10px; color:var(--text-muted);">(${p.calYear})</span></td>
+        <td style="text-align:center;"><span style="font-size:10.5px; font-weight:800; color:${phaseColor};">${p.phase}</span></td>
+        <td style="text-align:right; font-variant-numeric:tabular-nums;">${fmtCompact(p.startBal)}</td>
+        <td style="text-align:right; font-variant-numeric:tabular-nums; color:var(--col-income);">${(p.add + p.growth) > 0 ? `+${fmtCompact(p.add + p.growth)}` : '-'}</td>
+        <td style="text-align:right; font-variant-numeric:tabular-nums; color:var(--col-expense); font-weight:${p.draw > 0 ? '800' : '400'};">${p.draw > 0 ? `-${fmtCompact(p.draw)}` : '-'}</td>
+        <td style="text-align:right; font-variant-numeric:tabular-nums; font-weight:800; color:${p.endBal <= 0 ? 'var(--text-muted)' : meta.col};">${fmtCompact(p.endBal)}</td>
+        <td style="text-align:right; font-variant-numeric:tabular-nums; font-size:11px; color:var(--col-purple);">${p.dividend > 0 ? fmtCompact(p.dividend) : '-'}</td>
+      </tr>
+    `;
+  }).join('');
+
+  bodyEl.innerHTML = `
+    <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:10px;">${tabsHtml}</div>
+
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(155px, 1fr)); gap:8px; margin-bottom:12px;">
+      <div class="kpi-card" style="--kpi-accent: ${meta.col}; padding:9px 11px;">
+        <div class="kpi-label">현재 잔액</div>
+        <div class="kpi-val" style="font-size:16px; color:${meta.col};">${fmtCompact(st.curBal)}</div>
+        <div class="kpi-sub">${meta.taxSub}</div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-asset); padding:9px 11px;">
+        <div class="kpi-label">${cfg.retireAge}세 은퇴 예상 잔액</div>
+        <div class="kpi-val" style="font-size:16px; color:var(--col-asset);">${fmtCompact(st.retireBal)}</div>
+        <div class="kpi-sub">${isAll ? `누적 납입 ${fmtCompact(st.totalAdded)}` : `수익률 ${bCfg.rate}% · 배당률 ${(bucketProj.effDivRateByBucket[meta.key] || 0).toFixed(1)}%`}</div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: ${depKpiColor}; padding:9px 11px;">
+        <div class="kpi-label">고갈 예상 시점</div>
+        <div class="kpi-val" style="font-size:16px; color:${depKpiColor};">${depKpiVal}</div>
+        <div class="kpi-sub">${st.depletedAge ? `은퇴 후 ${st.depletedAge - cfg.retireAge}년 차에 소진` : `${cfg.lifeExpectancy}세 잔여 ${fmtCompact(st.endBal)}`}</div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--col-purple); padding:9px 11px;">
+        <div class="kpi-label">인출 요약 (${cfg.drawMode === 'priority' ? '우선순위' : '정액출금'})</div>
+        <div class="kpi-val" style="font-size:16px; color:var(--col-purple);">${fmtCompact(st.totalWithdrawn)}</div>
+        <div class="kpi-sub">${drawRangeSub}</div>
+      </div>
+    </div>
+
+    <div style="background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin-bottom:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:4px;">
+        <span style="font-size:12px; font-weight:800; color:var(--text);">■ 미래 기간별 잔고 · 연간 인출 추이 (${cfg.curAge}세 → ${cfg.lifeExpectancy}세)</span>
+        <span style="font-size:10.5px; font-weight:700; display:flex; gap:9px; flex-wrap:wrap;">
+          <span style="color:${meta.col};">● 연말 잔고</span>
+          <span style="color:rgba(225,29,72,0.75);">▮ 연간 인출액</span>
+          <span style="color:var(--col-debt);">┆ ${cfg.retireAge}세 은퇴</span>
+          <span style="color:var(--col-asset);">┆ ${cfg.npsStartAge}세 국민연금</span>
+        </span>
+      </div>
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:215px; display:block;">
+        <line x1="${retX.toFixed(1)}" y1="${ty}" x2="${retX.toFixed(1)}" y2="${by}" stroke="var(--col-debt)" stroke-width="1.3" stroke-dasharray="4 3" />
+        <line x1="${npsX.toFixed(1)}" y1="${ty}" x2="${npsX.toFixed(1)}" y2="${by}" stroke="var(--col-asset)" stroke-width="1.2" stroke-dasharray="3 3" />
+        <polygon points="${areaPts}" fill="${meta.col}" fill-opacity="0.12" />
+        ${drawBarsSvg}
+        <polyline fill="none" stroke="${meta.col}" stroke-width="2.5" points="${linePts}" />
+        ${retPeakSvg}
+        ${depMarkerSvg}
+        <text x="${lx - 4}" y="${ty + 6}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${fmtCompact(hi)}</text>
+        <text x="${lx - 4}" y="${by}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">0원</text>
+        ${xLabels.join('')}
+      </svg>
+    </div>
+
+    ${compareBarsHtml}
+
+    <div style="background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:10px 12px;">
+      <div style="font-size:12px; font-weight:800; color:var(--text); margin-bottom:6px;">■ 연도별 잔고 · 인출 상세표</div>
+      <div style="max-height:240px; overflow-y:auto;">
+        <table class="detail-table" style="width:100%; font-size:11.5px;">
+          <thead>
+            <tr>
+              <th>나이(연도)</th>
+              <th style="text-align:center;">단계</th>
+              <th style="text-align:right;">기초 잔액</th>
+              <th style="text-align:right;">납입·수익</th>
+              <th style="text-align:right;">연간 인출</th>
+              <th style="text-align:right;">기말 잔액</th>
+              <th style="text-align:right;">연 배당(참고)</th>
+            </tr>
+          </thead>
+          <tbody>${tableRowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  bodyEl.querySelectorAll('[data-fb-modal-tab]').forEach(el => {
+    el.addEventListener('click', () => renderFireBucketTrendModalContent(el.dataset.fbModalTab));
+  });
+}
+
 function renderGoalRetirementTab() {
   const container = document.getElementById('goalAnalysisContainer');
   if (!container) return;
@@ -603,26 +1121,43 @@ function renderGoalRetirementTab() {
   const effExternalMonthly = effRent + effExtraOther;
   const effNpsMonthly = cfg.useAutoNps ? dcNps.estNpsMonthly : cfg.npsMonthlyManual;
 
-  // 역산 1: 은퇴 전·후 통합 필요 수익률 (총수익률 기준: 배당 + 시세차익)
+  // 계좌별 미래 잔고·인출·고갈 타임라인 계산 (v37.16)
+  const traj = simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent, effExtraOther, effDivMonthly, effNpsMonthly);
+  _lastFireModalCtx = { cfg, autoBuckets, dcNps, bucketProj, traj };
+
+  // 역산 1: 은퇴 전·후 통합 필요 수익률
   const reqOverallRate = solveRequiredOverallRate(curNetWorth, cfg, dcNps.dcYearlyList, effExternalMonthly, effNpsMonthly);
 
-  // 기준 축적 수익률로 은퇴 시점 자본 산출 후 -> 역산 2: 은퇴 후 필요 수익률 (총수익률 기준)
+  // 역산 2: 은퇴 후 필요 수익률
   const baseAccRate = cfg.preset === 'my_actual' ? snap.overallSimRate : 5.0;
   const simBasePre = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucketProj, baseAccRate, 4.0);
   const reqPostRate = solveRequiredPostRetireRate(simBasePre.retireNetWorth, cfg, effExternalMonthly, effNpsMonthly);
 
-  // 배당으로 충당되는 수익률 및 추가 시세차익 필요분
   const effDivYieldPct = cfg.useAutoDiv
     ? bucketProj.weightedRetireDivYield
     : (simBasePre.retireNetWorth > 0 ? Number(((effDivMonthly * 12 / simBasePre.retireNetWorth) * 100).toFixed(2)) : 0);
   const postExDivGap = Number(Math.max(0, reqPostRate - effDivYieldPct).toFixed(2));
 
-  // 그래프용 3개 곡선: 보수(3%), 필요수익률(역산 r*), 적극(7%)
   const simLow  = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucketProj, 3.0, Math.max(3.0, reqPostRate));
   const simReq  = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucketProj, reqOverallRate, reqOverallRate);
   const simHigh = runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucketProj, 7.0, Math.max(4.5, reqPostRate));
 
-  const bridgeGap = simReq.bridgeMonthlyIn - cfg.retireMonthlySpend;
+  // 크레바스 첫해 및 65세+ 실제 월 현금흐름 (선택된 출금모드 반영)
+  const firstPostRow = traj.allSeries.find(p => p.age === cfg.retireAge + 1) || { draw: 0, taxIncDraw: 0 };
+  const npsPostRow = traj.allSeries.find(p => p.age === Math.max(cfg.retireAge + 1, cfg.npsStartAge)) || firstPostRow;
+  const manualDivExtra = cfg.useAutoDiv ? 0 : effDivMonthly;
+  const effBridgeMonthlyIn = cfg.drawMode === 'priority'
+    ? Math.round(firstPostRow.draw / 12) + effRent + effExtraOther + manualDivExtra
+    : simReq.bridgeMonthlyIn;
+  const effPost65MonthlyIn = cfg.drawMode === 'priority'
+    ? Math.round(npsPostRow.draw / 12) + effRent + effExtraOther + manualDivExtra + effNpsMonthly
+    : simReq.post65MonthlyIn;
+  const bridgeGap = effBridgeMonthlyIn - cfg.retireMonthlySpend;
+
+  const effPrivateTaxAnnual = cfg.drawMode === 'priority'
+    ? traj.allStats.maxPrivateTaxableAnnual
+    : simReq.privateTaxableAnnual;
+  const isPrivateOver15M = effPrivateTaxAnnual > 15000000;
 
   // Build life-cycle SVG
   const allVals = [...simLow.pts, ...simReq.pts, ...simHigh.pts].map(p => p.val);
@@ -641,7 +1176,6 @@ function renderGoalRetirementTab() {
     xLabels.push(`<text x="${mapX(a).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text-muted)">${a}세</text>`);
   }
 
-  // 계좌별 목표 수익률 배분 가이드 (역산된 통합 필요수익률 reqOverallRate 기준)
   const clampR = (v) => Number(Math.max(2.0, Math.min(12.0, v)).toFixed(1));
   const suggestedRates = {
     sevIrp: clampR(reqOverallRate - 1.0),
@@ -651,33 +1185,53 @@ function renderGoalRetirementTab() {
     isa:    clampR(reqOverallRate + 1.0)
   };
 
-  const bucketMeta = [
-    { key: 'sevIrp', name: '퇴직금 IRP', tag: '퇴직세 감면 · 건보료제외', col: '#0d9488' },
-    { key: 'dcSeed', name: '퇴직연금 DC (푸른씨앗)', tag: `연봉 1/12 자동 (연 ${cfg.salaryGrowthPct}%↑)`, col: '#2563eb', isDcAuto: true },
-    { key: 'genIrp', name: '일반 퇴직연금 / IRP', tag: '사적연금 1,500만 한도', col: '#4f46e5' },
-    { key: 'penSav', name: '연금저축 1 · 2', tag: '사적연금 1,500만 한도', col: '#7c3aed' },
-    { key: 'isa',    name: 'ISA 계좌', tag: '비과세·9.9% · 건보료제외', col: '#16a34a' }
-  ];
-  const totalBucketCur = bucketMeta.reduce((s, b) => s + (autoBuckets[b.key] || 0), 0);
+  const totalBucketCur = FIRE_BUCKET_META.reduce((s, b) => s + (autoBuckets[b.key] || 0), 0);
 
-  const bucketRowsHtml = bucketMeta.map(b => {
+  // 계좌별 행 + 종합과세 포함/미포함 소계 + 전체 합계 빌더 (v37.16)
+  const buildBucketRowHtml = (b) => {
     const curV = autoBuckets[b.key] || 0;
     const share = totalBucketCur > 0 ? (curV / totalBucketCur) * 100 : 0;
-    const bCfg = cfg.buckets[b.key] || { rate: 5, annualAdd: 0, divRate: null, drawRate: 4, startAge: cfg.retireAge };
+    const bCfg = cfg.buckets[b.key] || { rate: 5, annualAdd: 0, divRate: null, drawRate: 4, startAge: cfg.retireAge, priority: 5 };
     const retV = bucketProj.projAtRetire[b.key] || 0;
-    const annDraw = simReq.drawAtRetire[b.key] || 0;
     const annDiv = bucketProj.divAtRetire[b.key] || 0;
     const effDivR = bucketProj.effDivRateByBucket[b.key] || 0;
     const actualDivInfo = autoDivStats.byBucket[b.key] || { yieldPct: 0, ttmDiv: 0 };
     const isManualDivR = bCfg.divRate !== null && bCfg.divRate !== undefined;
+    const bStat = traj.stats[b.key] || {};
+    const annDrawDisp = cfg.drawMode === 'priority'
+      ? (bStat.firstActiveDraw || 0)
+      : (simReq.drawAtRetire[b.key] || 0);
+
+    const prioOpts = [1, 2, 3, 4, 5].map(n => `<option value="${n}" ${bCfg.priority === n ? 'selected' : ''}>${n}순위</option>`).join('');
     const addCell = b.isDcAuto
       ? `<div style="font-size:11px; font-weight:800; color:var(--col-asset);">${fmtCompact(dcNps.dcFirstYearAdd)}~${fmtCompact(dcNps.dcLastYearAdd)}</div><div style="font-size:9.5px; color:var(--text-muted);">연봉 1/12 자동</div>`
-      : `<input type="number" step="50" min="0" data-fb-add="${b.key}" value="${Math.round((Number(bCfg.annualAdd) || 0) / 10000)}" style="width:54px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />만`;
+      : `<input type="number" step="50" min="0" data-fb-add="${b.key}" value="${Math.round((Number(bCfg.annualAdd) || 0) / 10000)}" style="width:52px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />만`;
+
+    const depTagHtml = bStat.depletedAge
+      ? `<span style="display:inline-block; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:800; background:rgba(225,29,72,0.12); color:var(--col-expense);">${bStat.depletedAge}세 고갈</span>`
+      : (retV > 0
+        ? `<span style="display:inline-block; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:800; background:rgba(22,163,74,0.12); color:var(--col-income);">${cfg.lifeExpectancy}세 유지</span>`
+        : `<span style="font-size:10px; color:var(--text-muted);">-</span>`);
+
+    const taxPillColor = b.taxGroup === 'excluded' ? 'var(--col-teal)' : 'var(--col-purple)';
+    const taxPillBg = b.taxGroup === 'excluded' ? 'rgba(13,148,136,0.11)' : 'rgba(124,58,237,0.11)';
+
     return `
       <tr>
+        <td style="text-align:center;">
+          <select data-fb-prio="${b.key}" style="padding:2px 4px; font-size:11px; font-weight:800; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:${b.col}; cursor:pointer;">${prioOpts}</select>
+        </td>
         <td>
-          <div style="font-weight:800; color:var(--text);">${b.name}</div>
-          <div style="font-size:10px; color:var(--text-muted);">${b.tag}</div>
+          <button type="button" data-fb-open-modal="${b.key}" style="all:unset; cursor:pointer; display:block; width:100%;" title="클릭하여 미래 기간별 잔고·고갈 그래프 보기">
+            <div style="font-weight:800; color:var(--text); display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+              <span style="text-decoration:underline; text-decoration-style:dotted; text-underline-offset:3px;">${b.name}</span>
+              <span style="font-size:10px; color:${b.col};">📈</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-top:2px;">
+              <span style="font-size:9.5px; font-weight:800; padding:1px 5px; border-radius:4px; background:${taxPillBg}; color:${taxPillColor};">${b.taxLabel}</span>
+              <span style="font-size:10px; color:var(--text-muted);">${b.isDcAuto ? `연봉 1/12 (연 ${cfg.salaryGrowthPct}%↑)` : b.taxSub}</span>
+            </div>
+          </button>
         </td>
         <td style="text-align:right; font-variant-numeric:tabular-nums;">
           <div style="font-weight:800;">${fmtCompact(curV)}</div>
@@ -688,24 +1242,122 @@ function renderGoalRetirementTab() {
           <input type="number" step="0.5" data-fb-rate="${b.key}" value="${bCfg.rate}" style="width:46px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />%
           <div style="font-size:9.5px; color:var(--col-teal);">권장 ${suggestedRates[b.key]}%</div>
         </td>
-        <td style="text-align:right; font-weight:800; color:${b.col}; font-variant-numeric:tabular-nums;">${fmtCompact(retV)}</td>
+        <td style="text-align:right; font-weight:800; color:${b.col}; font-variant-numeric:tabular-nums;">
+          <div>${fmtCompact(retV)}</div>
+          <div style="margin-top:2px;">${depTagHtml}</div>
+        </td>
         <td style="text-align:center;">
           <input type="number" step="0.1" min="0" max="25" data-fb-divrate="${b.key}" value="${effDivR.toFixed(1)}" style="width:46px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid ${isManualDivR ? 'var(--col-purple)' : 'var(--border)'}; border-radius:5px; background:var(--surface); color:var(--text);" />%
           <div style="font-size:9.5px; color:${isManualDivR ? 'var(--col-purple)' : 'var(--text-muted)'};">${isManualDivR ? `수동(실적 ${actualDivInfo.yieldPct.toFixed(1)}%)` : `실적 ${actualDivInfo.yieldPct.toFixed(1)}%`}</div>
         </td>
         <td style="text-align:center;">
-          <input type="number" step="0.5" data-fb-draw="${b.key}" value="${bCfg.drawRate}" style="width:46px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />%
+          <input type="number" step="0.5" data-fb-draw="${b.key}" value="${bCfg.drawRate}" ${cfg.drawMode === 'priority' ? 'title="정액 출금률 모드 전환 시 적용"' : ''} style="width:46px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:${cfg.drawMode === 'priority' ? 'var(--text-muted)' : 'var(--text)'};" />%
         </td>
         <td style="text-align:center;">
           <input type="number" min="55" max="75" data-fb-age="${b.key}" value="${bCfg.startAge}" style="width:44px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />세
         </td>
         <td style="text-align:right; font-weight:800; font-variant-numeric:tabular-nums;">
-          <div>출금 월 ${fmtCompact(Math.round(annDraw / 12))}</div>
+          <div>${cfg.drawMode === 'priority'
+            ? (bStat.firstDrawAge ? `월 ${fmtCompact(Math.round(annDrawDisp / 12))} <span style="font-size:9.5px; color:var(--text-muted);">(${bStat.firstDrawAge}세~)</span>` : '<span style="color:var(--text-muted); font-size:11px;">미인출</span>')
+            : `출금 월 ${fmtCompact(Math.round(annDrawDisp / 12))}`}</div>
           <div style="font-size:10px; color:${annDiv > 0 ? 'var(--col-purple)' : 'var(--text-muted)'};">배당 월 ${fmtCompact(Math.round(annDiv / 12))}</div>
         </td>
       </tr>
     `;
-  }).join('');
+  };
+
+  const buildSubtotalRow = (label, subNote, groupKeys, accentColor, bgStyle, isGrandTotal = false) => {
+    const curSum = groupKeys.reduce((s, k) => s + (autoBuckets[k] || 0), 0);
+    const curShare = totalBucketCur > 0 ? (curSum / totalBucketCur) * 100 : 0;
+    const addSum = groupKeys.reduce((s, k) => s + (k === 'dcSeed' ? dcNps.dcFirstYearAdd : Math.max(0, Number(cfg.buckets[k].annualAdd) || 0)), 0);
+    const retSum = groupKeys.reduce((s, k) => s + (bucketProj.projAtRetire[k] || 0), 0);
+    const divSum = groupKeys.reduce((s, k) => s + (bucketProj.divAtRetire[k] || 0), 0);
+    const drawSum = cfg.drawMode === 'priority'
+      ? groupKeys.reduce((s, k) => s + ((traj.stats[k] && traj.stats[k].firstRetireYearDraw) || 0), 0)
+      : groupKeys.reduce((s, k) => s + (simReq.drawAtRetire[k] || 0), 0);
+    const wRate = curSum > 0
+      ? groupKeys.reduce((s, k) => s + (autoBuckets[k] || 0) * (Number(cfg.buckets[k].rate) || 0), 0) / curSum
+      : (groupKeys.reduce((s, k) => s + (Number(cfg.buckets[k].rate) || 0), 0) / Math.max(1, groupKeys.length));
+    const wDivR = retSum > 0 ? (divSum / retSum) * 100 : 0;
+    const wDrawR = retSum > 0 ? (drawSum / retSum) * 100 : 0;
+    const extraDep = isGrandTotal
+      ? (traj.allStats.depletedAge
+        ? `<div style="font-size:10px; color:var(--col-expense); margin-top:2px;">전체 ${traj.allStats.depletedAge}세 고갈</div>`
+        : `<div style="font-size:10px; color:var(--col-income); margin-top:2px;">${cfg.lifeExpectancy}세 유지 (${fmtCompact(traj.allStats.endBal)})</div>`)
+      : '';
+    const titleCell = isGrandTotal
+      ? `<button type="button" data-fb-open-modal="all" style="all:unset; cursor:pointer; font-weight:900; color:${accentColor};"><span style="text-decoration:underline; text-decoration-style:dotted;">${label}</span> 📈</button><div style="font-size:10px; color:var(--text-muted);">${subNote}</div>`
+      : `<div style="font-weight:800; color:${accentColor};">${label}</div><div style="font-size:10px; color:var(--text-muted);">${subNote}</div>`;
+
+    return `
+      <tr style="${bgStyle} border-top:1.5px solid var(--border);">
+        <td style="text-align:center; font-size:10.5px; font-weight:800; color:${accentColor};">${isGrandTotal ? '합계' : '소계'}</td>
+        <td>${titleCell}</td>
+        <td style="text-align:right; font-weight:800; font-variant-numeric:tabular-nums;">
+          <div>${fmtCompact(curSum)}</div>
+          <div style="font-size:10px; color:var(--text-muted);">${curShare.toFixed(1)}%</div>
+        </td>
+        <td style="text-align:center; font-weight:800; font-variant-numeric:tabular-nums;">연 ${fmtCompact(addSum)}</td>
+        <td style="text-align:center; font-weight:700; font-size:11px; color:var(--text-muted);">가중 ${wRate.toFixed(1)}%</td>
+        <td style="text-align:right; font-weight:900; color:${accentColor}; font-variant-numeric:tabular-nums;">
+          <div>${fmtCompact(retSum)}</div>
+          ${extraDep}
+        </td>
+        <td style="text-align:center; font-weight:800; font-size:11px; color:var(--col-purple);">${wDivR.toFixed(1)}%</td>
+        <td style="text-align:center; font-weight:700; font-size:11px; color:var(--text-muted);">${wDrawR.toFixed(1)}%</td>
+        <td style="text-align:center; font-size:10.5px; color:var(--text-muted);">-</td>
+        <td style="text-align:right; font-weight:900; font-variant-numeric:tabular-nums;">
+          <div>${cfg.drawMode === 'priority' ? '첫해 ' : ''}월 ${fmtCompact(Math.round(drawSum / 12))} <span style="font-size:10px; color:var(--text-muted);">(연 ${fmtCompact(drawSum)})</span></div>
+          <div style="font-size:10px; color:var(--col-purple);">배당 월 ${fmtCompact(Math.round(divSum / 12))} (연 ${fmtCompact(divSum)})</div>
+        </td>
+      </tr>
+    `;
+  };
+
+  const includedMetas = FIRE_BUCKET_META.filter(b => b.taxGroup === 'included');
+  const excludedMetas = FIRE_BUCKET_META.filter(b => b.taxGroup === 'excluded');
+  const includedKeys = includedMetas.map(b => b.key);
+  const excludedKeys = excludedMetas.map(b => b.key);
+  const allKeys = FIRE_BUCKET_META.map(b => b.key);
+
+  const tableBodyHtml = `
+    <tr style="background:rgba(124,58,237,0.06);">
+      <td colspan="10" style="font-size:11px; font-weight:800; color:var(--col-purple); padding:5px 8px;">
+        ■ 종합과세 포함 계좌 (사적연금 · 연 1,500만원 이하 저율분리과세 3.3~5.5% / 초과 시 종합과세 또는 16.5%)
+      </td>
+    </tr>
+    ${includedMetas.map(buildBucketRowHtml).join('')}
+    ${buildSubtotalRow(
+      '소계 · 종합과세 포함 (사적연금)',
+      cfg.drawMode === 'priority'
+        ? `최대 연 인출 ${fmtCompact(traj.allStats.maxPrivateTaxableAnnual)}${traj.allStats.maxPrivateTaxableAge ? ` (${traj.allStats.maxPrivateTaxableAge}세)` : ''} · ${isPrivateOver15M ? '⚠ 1,500만 초과 구간 있음' : '✓ 1,500만 한도 이내'}`
+        : `연 1,500만 한도 기준 (${isPrivateOver15M ? '⚠ 초과' : '✓ 이내'})`,
+      includedKeys,
+      'var(--col-purple)',
+      'background:rgba(124,58,237,0.05);'
+    )}
+    <tr style="background:rgba(13,148,136,0.06);">
+      <td colspan="10" style="font-size:11px; font-weight:800; color:var(--col-teal); padding:5px 8px;">
+        ■ 종합과세 미포함 계좌 (퇴직소득세 감면 분리과세 · ISA 비과세/9.9% 분리과세 종결 · 건보료 제외)
+      </td>
+    </tr>
+    ${excludedMetas.map(buildBucketRowHtml).join('')}
+    ${buildSubtotalRow(
+      '소계 · 종합과세 미포함 (분리/비과세)',
+      '종합소득세·건보료 합산 제외 · 크레바스 우선 인출 유리',
+      excludedKeys,
+      'var(--col-teal)',
+      'background:rgba(13,148,136,0.05);'
+    )}
+    ${buildSubtotalRow(
+      '전체 합계 (연금 · ISA 5개 계좌)',
+      '클릭하여 5개 계좌 통합 잔고·고갈 타임라인 보기',
+      allKeys,
+      'var(--text)',
+      'background:var(--surface-2);',
+      true
+    )}
+  `;
 
   const reqOverallTone = reqOverallRate <= 4.5 ? 'var(--col-income)' : (reqOverallRate <= 7.0 ? '#d97706' : 'var(--col-expense)');
   const reqPostTone = reqPostRate <= 4.5 ? 'var(--col-income)' : (reqPostRate <= 7.0 ? '#d97706' : 'var(--col-expense)');
@@ -716,6 +1368,12 @@ function renderGoalRetirementTab() {
         ? `배당 연 ${effDivYieldPct.toFixed(1)}%만으로 충당 가능! (자본 ${fmtCompact(simBasePre.retireNetWorth)})`
         : `배당 연 ${effDivYieldPct.toFixed(1)}% + 시세차익 ${postExDivGap.toFixed(1)}% (자본 ${fmtCompact(simBasePre.retireNetWorth)})`)
       : `은퇴시점 자본 ${fmtCompact(simBasePre.retireNetWorth)} (연 ${baseAccRate}% 축적 시)`);
+
+  const prioFlowSummary = traj.priorityOrder.map(k => {
+    const m = FIRE_BUCKET_META.find(x => x.key === k);
+    const dAge = traj.stats[k] && traj.stats[k].depletedAge;
+    return `${cfg.buckets[k].priority}.${m.shortName}${dAge ? `(${dAge}세)` : '(유지)'}`;
+  }).join(' → ');
 
   container.innerHTML = `
     <!-- 전략 프리셋 바 -->
@@ -735,7 +1393,7 @@ function renderGoalRetirementTab() {
       </div>
     </div>
 
-    <!-- 상단 핵심 결과 KPI 5칸 (목표 수익률 · 은퇴후 수익률 · 예상 배당 · 국민연금 · 크레바스 월 흐름) -->
+    <!-- 상단 핵심 결과 KPI 5칸 -->
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(195px, 1fr)); gap:10px; margin-bottom:12px;">
       <div class="kpi-card" style="--kpi-accent: ${reqOverallTone};">
         <div class="kpi-label">★ 목표 필요 수익률 (통합 역산)</div>
@@ -774,22 +1432,22 @@ function renderGoalRetirementTab() {
       <div class="kpi-card" style="--kpi-accent: ${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">
         <div class="kpi-label">${cfg.retireAge}~${cfg.npsStartAge - 1}세 크레바스 월 흐름</div>
         <div class="kpi-val-row">
-          <div class="kpi-val" style="color:${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">${fmtCompact(simReq.bridgeMonthlyIn)}원/월</div>
-          <div class="kpi-sub">65세+ 월 ${fmtCompact(simReq.post65MonthlyIn)} · 배당 월 ${fmtCompact(cfg.useAutoDiv ? simReq.bridgeActiveDivMonthly : effDivMonthly)}</div>
+          <div class="kpi-val" style="color:${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">${fmtCompact(effBridgeMonthlyIn)}원/월</div>
+          <div class="kpi-sub">65세+ 월 ${fmtCompact(effPost65MonthlyIn)} · 배당 월 ${fmtCompact(cfg.useAutoDiv ? simReq.bridgeActiveDivMonthly : effDivMonthly)}</div>
         </div>
       </div>
     </div>
 
     <!-- 세금 · 건보료 리스크 체크 바 -->
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
-      <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simReq.isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'}; border-color:${simReq.isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'};">
-        ${simReq.isPrivateOver15M ? '⚠ 사적연금 과세 인출 연 1,500만 초과' : '✓ 사적연금 저율분리과세(3.3~5.5%) 구간'} (연 ${fmtCompact(simReq.privateTaxableAnnual)})
+      <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'}; border-color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'};">
+        ${isPrivateOver15M ? '⚠ 종합과세 포함 사적연금 연 1,500만 초과' : '✓ 종합과세 포함 사적연금 저율분리(3.3~5.5%) 구간'} (${cfg.drawMode === 'priority' ? '최대 ' : ''}연 ${fmtCompact(effPrivateTaxAnnual)})
       </span>
       <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'}; border-color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'};">
         ${cfg.useAutoDiv
           ? `✓ 연금·ISA 예상 배당 연 ${fmtCompact(bucketProj.totalRetireAnnualDiv)} (가중 연 ${bucketProj.weightedRetireDivYield.toFixed(1)}% · 종소세 제외)`
           : (simReq.isDivOver20M
-            ? `⚠ 수동 배당 연 2,000만 초과 (일반계좌 시 종소세·건보료 주의 · 연 ${fmtCompact(effDivMonthly * 12)})`
+            ? `⚠ 수동 배당 연 2,000만 초과 (연 ${fmtCompact(effDivMonthly * 12)})`
             : `✓ 수동 배당 연 2,000만 이하 (연 ${fmtCompact(effDivMonthly * 12)})`)}
       </span>
       <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:var(--col-asset); border-color:var(--col-asset);">
@@ -798,7 +1456,7 @@ function renderGoalRetirementTab() {
       ${effExtraOther > 0 ? `<span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:var(--col-teal); border-color:var(--col-teal);">기타 월수입: 월 ${fmtCompact(effExtraOther)} (연 ${fmtCompact(effExtraOther * 12)})</span>` : ''}
     </div>
 
-    <!-- 컨트롤 변수 설정 패널 (퇴직시기 · 연봉상승률 · 납입금 · 생활비 · 월세/배당/기타/국민연금) -->
+    <!-- 컨트롤 변수 설정 패널 -->
     <div class="tax-salary-bar" style="margin-bottom:12px; flex-direction:column; align-items:stretch; gap:8px;">
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px;">
         <label>현재 <input type="number" id="fireCurAge" min="20" max="80" value="${cfg.curAge}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
@@ -831,7 +1489,7 @@ function renderGoalRetirementTab() {
       </div>
     </div>
 
-    <!-- 생애 순자산 축적·인출 곡선 (역산 목표수익률 기준선 강조) -->
+    <!-- 생애 순자산 축적·인출 곡선 -->
     <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 16px; margin-bottom:12px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
         <span style="font-size:13px; font-weight:800; color:var(--text);">■ 생애 순자산 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)</span>
@@ -855,33 +1513,41 @@ function renderGoalRetirementTab() {
       </svg>
     </div>
 
-    <!-- 세분화 연금 · ISA 계좌별 운용 · 배당률 · 출금 테이블 -->
+    <!-- 세분화 연금 · ISA 계좌별 종합과세 구분 · 출금 우선순위 · 고갈 추이 테이블 -->
     <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-        <span style="font-size:13px; font-weight:800; color:var(--text);">■ 세분화 연금 · ISA 계좌별 목표수익률 · 배당률 · 출금</span>
-        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-          <span style="font-size:11px; color:var(--text-muted);">현재 ${fmtCompact(totalBucketCur)} · 연납입 ${fmtCompact(bucketProj.totalAnnualBucketAdd)} · 은퇴예상 ${fmtCompact(bucketProj.totalProjBuckets)} (배당 월 ${fmtCompact(bucketProj.autoRetireMonthlyDiv)})</span>
-          <button type="button" class="btn-mini" id="fireResetActualDivBtn">실적 배당률 복원</button>
-          <button type="button" class="btn-mini" id="fireMatchDrawToDivBtn">배당률→출금 맞추기</button>
-          <button type="button" class="btn-mini accent" id="fireApplySuggestedRatesBtn">권장 목표수익률 일괄적용</button>
+        <div>
+          <span style="font-size:13px; font-weight:800; color:var(--text);">■ 세분화 연금 · ISA 계좌별 운용 · 종합과세 구분 · 출금 우선순위</span>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+            계좌명을 클릭하면 <strong>미래 잔고·고갈 그래프</strong>가 열립니다 · 순서: <strong style="color:var(--col-asset);">${prioFlowSummary}</strong>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+          <button type="button" class="btn-mini ${cfg.drawMode === 'priority' ? 'accent' : ''}" data-fire-drawmode="priority" title="은퇴 생활비 부족분을 우선순위 1→5순위 계좌 순서대로 소진">우선순위 순차인출</button>
+          <button type="button" class="btn-mini ${cfg.drawMode === 'rate' ? 'accent' : ''}" data-fire-drawmode="rate" title="각 계좌 은퇴잔액 × 연 출금률만큼 정액 인출">계좌별 정액출금</button>
+          <button type="button" class="btn-mini" id="fireOpenAllTrendBtn">📈 전체 잔고추이</button>
+          <button type="button" class="btn-mini" id="fireResetActualDivBtn">실적 배당률</button>
+          <button type="button" class="btn-mini" id="fireMatchDrawToDivBtn">배당→출금</button>
+          <button type="button" class="btn-mini accent" id="fireApplySuggestedRatesBtn">권장수익률 적용</button>
         </div>
       </div>
       <div style="overflow-x:auto;">
-        <table class="detail-table" style="width:100%; min-width:680px;">
+        <table class="detail-table" style="width:100%; min-width:780px;">
           <thead>
             <tr>
-              <th>계좌 구분</th>
+              <th style="text-align:center;">우선순위</th>
+              <th>계좌 구분 (클릭: 잔고추이)</th>
               <th style="text-align:right;">현재 잔액</th>
               <th style="text-align:center;">연 추가납입</th>
               <th style="text-align:center;">목표수익률</th>
-              <th style="text-align:right;">${cfg.retireAge}세 예상</th>
+              <th style="text-align:right;">${cfg.retireAge}세 예상 / 고갈</th>
               <th style="text-align:center;">배당률(실적)</th>
               <th style="text-align:center;">연 출금률</th>
               <th style="text-align:center;">개시 나이</th>
               <th style="text-align:right;">예상 수령(배당)</th>
             </tr>
           </thead>
-          <tbody>${bucketRowsHtml}</tbody>
+          <tbody>${tableBodyHtml}</tbody>
         </table>
       </div>
     </div>
@@ -890,6 +1556,51 @@ function renderGoalRetirementTab() {
   // Bind presets
   container.querySelectorAll('[data-fire-preset]').forEach(btn => {
     btn.addEventListener('click', () => applyFirePreset(btn.dataset.firePreset));
+  });
+
+  // Bind draw mode toggle
+  container.querySelectorAll('[data-fire-drawmode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextMode = btn.dataset.fireDrawmode === 'rate' ? 'rate' : 'priority';
+      if (cfg.drawMode === nextMode) return;
+      cfg.drawMode = nextMode;
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+      if (typeof showToast === 'function') {
+        showToast(nextMode === 'priority'
+          ? '출금 우선순위 순차인출 모드로 전환했습니다.'
+          : '계좌별 출금률 정액인출 모드로 전환했습니다.');
+      }
+    });
+  });
+
+  // Bind account name click -> open balance/depletion modal
+  container.querySelectorAll('[data-fb-open-modal]').forEach(el => {
+    el.addEventListener('click', () => openFireBucketTrendModal(el.dataset.fbOpenModal));
+  });
+  const openAllBtn = document.getElementById('fireOpenAllTrendBtn');
+  if (openAllBtn) openAllBtn.addEventListener('click', () => openFireBucketTrendModal('all'));
+
+  // Bind priority dropdown swap (instant save + re-render)
+  container.querySelectorAll('[data-fb-prio]').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const targetKey = sel.dataset.fbPrio;
+      const newPrio = Math.max(1, Math.min(5, Number(sel.value) || 1));
+      const oldPrio = cfg.buckets[targetKey].priority;
+      if (newPrio === oldPrio) return;
+      const otherKey = Object.keys(cfg.buckets).find(k => k !== targetKey && cfg.buckets[k].priority === newPrio);
+      cfg.buckets[targetKey].priority = newPrio;
+      if (otherKey) cfg.buckets[otherKey].priority = oldPrio;
+      normalizeBucketPriorities(cfg.buckets);
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+      const metaObj = FIRE_BUCKET_META.find(x => x.key === targetKey);
+      if (typeof showToast === 'function' && metaObj) {
+        showToast(`${metaObj.shortName} 출금 우선순위를 ${newPrio}순위로 변경했습니다.`);
+      }
+    });
   });
 
   // Comma formatting
@@ -954,7 +1665,7 @@ function renderGoalRetirementTab() {
       state.fireSimConfig = cfg;
       if (typeof saveState === 'function') saveState();
       renderGoalRetirementTab();
-      if (typeof showToast === 'function') showToast('배당이 있는 계좌의 연 출금률을 배당률에 맞췄습니다. (원금 보존 기준)');
+      if (typeof showToast === 'function') showToast('배당이 있는 계좌의 연 출금률을 배당률에 맞췄습니다.');
     });
   }
 
@@ -981,6 +1692,7 @@ function renderGoalRetirementTab() {
         const drEl = container.querySelector(`[data-fb-divrate="${k}"]`);
         const dEl = container.querySelector(`[data-fb-draw="${k}"]`);
         const aEl = container.querySelector(`[data-fb-age="${k}"]`);
+        const pEl = container.querySelector(`[data-fb-prio="${k}"]`);
         const actualY = (autoDivStats.byBucket[k] && autoDivStats.byBucket[k].yieldPct) || 0;
         const prevWasManual = cfg.buckets[k] && cfg.buckets[k].divRate !== null && cfg.buckets[k].divRate !== undefined;
         const inpDivR = drEl ? Math.max(0, Math.min(25, Number(drEl.value) || 0)) : actualY;
@@ -990,9 +1702,11 @@ function renderGoalRetirementTab() {
           rate: Math.max(0, Math.min(20, Number(rEl && rEl.value) || 0)),
           divRate: keepAutoDivR ? null : Number(inpDivR.toFixed(2)),
           drawRate: Math.max(0, Math.min(30, Number(dEl && dEl.value) || 0)),
-          startAge: Math.max(55, Math.min(75, Number(aEl && aEl.value) || 55))
+          startAge: Math.max(55, Math.min(75, Number(aEl && aEl.value) || 55)),
+          priority: Math.max(1, Math.min(5, Number(pEl && pEl.value) || (cfg.buckets[k] && cfg.buckets[k].priority) || FIRE_DEFAULT_PRIORITIES[k]))
         };
       });
+      normalizeBucketPriorities(nextBuckets);
       const useAutoDivNext = !!(autoDivChk && autoDivChk.checked);
       const nextManualDiv = useAutoDivNext
         ? cfg.extraMonthlyDiv
@@ -1018,7 +1732,7 @@ function renderGoalRetirementTab() {
       };
       if (typeof saveState === 'function') saveState();
       renderGoalRetirementTab();
-      if (typeof showToast === 'function') showToast('은퇴 역산 · 배당 시뮬레이션이 갱신되었습니다.');
+      if (typeof showToast === 'function') showToast('은퇴 역산 · 계좌별 출금 우선순위 시뮬레이션이 갱신되었습니다.');
     });
   }
 }
