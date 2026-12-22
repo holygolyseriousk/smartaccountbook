@@ -1,16 +1,16 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(종합과세 구분·합계·출금 우선순위·계좌별 고갈 모달) & #3 대시보드 인사이트 (v37.17) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(DC 퇴직금 미포함·법정인출순서 퇴직후 운용수익 과세반영·고갈 모달) & #3 대시보드 인사이트 (v37.18) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
 const FIRE_BUCKET_META = [
-  { key: 'dcSeed', name: '퇴직연금 DC (푸른씨앗)', shortName: 'DC(푸른씨앗)', taxGroup: 'included', taxLabel: '종합과세 포함', taxSub: '사적연금 연 1,500만 한도', col: '#2563eb', isDcAuto: true },
-  { key: 'genIrp', name: '일반 퇴직연금 / IRP',    shortName: '일반 IRP',    taxGroup: 'included', taxLabel: '종합과세 포함', taxSub: '사적연금 연 1,500만 한도', col: '#4f46e5', isDcAuto: false },
-  { key: 'penSav', name: '연금저축 1 · 2',         shortName: '연금저축',    taxGroup: 'included', taxLabel: '종합과세 포함', taxSub: '사적연금 연 1,500만 한도', col: '#7c3aed', isDcAuto: false },
-  { key: 'sevIrp', name: '퇴직금 IRP',             shortName: '퇴직금 IRP',  taxGroup: 'excluded', taxLabel: '종합과세 미포함', taxSub: '퇴직세 감면 · 건보료 제외', col: '#0d9488', isDcAuto: false },
-  { key: 'isa',    name: 'ISA 계좌',               shortName: 'ISA',         taxGroup: 'excluded', taxLabel: '종합과세 미포함', taxSub: '비과세·9.9% 분리 · 건보료 제외', col: '#16a34a', isDcAuto: false }
+  { key: 'genIrp', name: '일반 퇴직연금 / IRP',    shortName: '일반 IRP',    taxGroup: 'included', taxLabel: '종합과세 포함', taxSub: '사적연금 연 1,500만 한도', col: '#4f46e5', isDcAuto: false, isSeverance: false },
+  { key: 'penSav', name: '연금저축 1 · 2',         shortName: '연금저축',    taxGroup: 'included', taxLabel: '종합과세 포함', taxSub: '사적연금 연 1,500만 한도', col: '#7c3aed', isDcAuto: false, isSeverance: false },
+  { key: 'dcSeed', name: '퇴직연금 DC (푸른씨앗)', shortName: 'DC(푸른씨앗)', taxGroup: 'excluded', taxLabel: '종합과세 미포함', taxSub: '퇴직금 분리 · 퇴직후 운용수익만 합산', col: '#2563eb', isDcAuto: true, isSeverance: true },
+  { key: 'sevIrp', name: '퇴직금 IRP',             shortName: '퇴직금 IRP',  taxGroup: 'excluded', taxLabel: '종합과세 미포함', taxSub: '퇴직금 분리 · 운용수익만 합산', col: '#0d9488', isDcAuto: false, isSeverance: true },
+  { key: 'isa',    name: 'ISA 계좌',               shortName: 'ISA',         taxGroup: 'excluded', taxLabel: '종합과세 미포함', taxSub: '비과세·9.9% 분리 · 건보료 제외', col: '#16a34a', isDcAuto: false, isSeverance: false }
 ];
 
-const FIRE_DEFAULT_PRIORITIES = { isa: 1, sevIrp: 2, penSav: 3, genIrp: 4, dcSeed: 5 };
+const FIRE_DEFAULT_PRIORITIES = { isa: 1, sevIrp: 2, dcSeed: 3, penSav: 4, genIrp: 5 };
 
 function getActiveLeaseMonthlyRentTotal() {
   const leases = (state.leaseContracts || []).filter(l => l && l.status === 'active');
@@ -275,9 +275,9 @@ function getFireConfig() {
   const buckets = (() => {
     const defaults = {
       sevIrp: { rate: 4.5, annualAdd: 0,       divRate: null, drawRate: 8.0,  startAge: 55, priority: 2 },
-      dcSeed: { rate: 5.0, annualAdd: 0,       divRate: null, drawRate: 5.0,  startAge: 55, priority: 5 },
-      genIrp: { rate: 5.0, annualAdd: 3000000, divRate: null, drawRate: 4.0,  startAge: 55, priority: 4 },
-      penSav: { rate: 5.5, annualAdd: 6000000, divRate: null, drawRate: 4.0,  startAge: 55, priority: 3 },
+      dcSeed: { rate: 5.0, annualAdd: 0,       divRate: null, drawRate: 8.0,  startAge: 55, priority: 3 },
+      genIrp: { rate: 5.0, annualAdd: 3000000, divRate: null, drawRate: 4.0,  startAge: 55, priority: 5 },
+      penSav: { rate: 5.5, annualAdd: 6000000, divRate: null, drawRate: 4.0,  startAge: 55, priority: 4 },
       isa:    { rate: 6.0, annualAdd: 0,       divRate: null, drawRate: 10.0, startAge: 55, priority: 1 }
     };
     const out = {};
@@ -414,6 +414,7 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
 
   const bal = {};
   const retireBal = {};
+  const remSeverance = { dcSeed: 0, sevIrp: 0 };
   const series = {};
   const stats = {};
 
@@ -421,6 +422,8 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
     const startV = Math.round(autoBuckets[k] || 0);
     bal[k] = startV;
     retireBal[k] = startV;
+    if (k === 'sevIrp') remSeverance.sevIrp = startV;
+    if (k === 'dcSeed') remSeverance.dcSeed = startV;
     series[k] = [{
       age: cfg.curAge,
       calYear: baseYear,
@@ -428,6 +431,9 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
       add: 0,
       growth: 0,
       draw: 0,
+      taxIncDraw: 0,
+      taxExcDraw: 0,
+      taxTag: '-',
       dividend: Math.round(startV * ((bucketProj.effDivRateByBucket[k] || 0) / 100)),
       endBal: startV,
       phase: '현재'
@@ -436,6 +442,10 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
       curBal: startV,
       retireBal: startV,
       endBal: startV,
+      severancePrincipal: k === 'sevIrp' ? startV : (k === 'dcSeed' ? startV : 0),
+      totalSevWithdrawn: 0,
+      totalGainTaxableWithdrawn: 0,
+      gainTaxStartAge: null,
       depletedAge: null,
       depletedYear: null,
       firstDrawAge: null,
@@ -491,9 +501,14 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
         if (age === cfg.retireAge) {
           retireBal[k] = eBal;
           stats[k].retireBal = eBal;
+          if (k === 'dcSeed') {
+            // 푸른씨앗(DC): 퇴직 시점까지 적립된 부담금+재직중 운용수익 전액이 이연퇴직소득
+            remSeverance.dcSeed = eBal;
+            stats.dcSeed.severancePrincipal = eBal;
+          }
         }
         series[k].push({
-          age, calYear, startBal: sBal, add, growth, draw: 0, dividend: divA, endBal: eBal,
+          age, calYear, startBal: sBal, add, growth, draw: 0, taxIncDraw: 0, taxExcDraw: 0, taxTag: '-', dividend: divA, endBal: eBal,
           phase: age === cfg.retireAge ? '은퇴시점' : '축적'
         });
         sumStart += sBal; sumAdd += add; sumGrow += growth; sumEnd += eBal; sumDiv += divA;
@@ -575,13 +590,41 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
         else if (eBal <= 0) phase = '잔액없음';
         else if (dAmt > 0) phase = '인출';
 
+        let kTaxInc = 0, kTaxExc = 0, kTaxTag = '-';
+        if (dAmt > 0) {
+          if (k === 'genIrp' || k === 'penSav') {
+            kTaxInc = dAmt;
+            kTaxTag = '사적연금';
+          } else if (k === 'isa') {
+            kTaxExc = dAmt;
+            kTaxTag = '비과세·분리';
+          } else if (k === 'dcSeed' || k === 'sevIrp') {
+            // 법정 인출순서(소득세법 시행령 제40조의3): 이연퇴직소득 원금 우선 소진 -> 소진 후 운용수익만 사적연금 과세(1,500만 한도)
+            const sevTake = Math.min(dAmt, remSeverance[k] || 0);
+            remSeverance[k] = Math.max(0, (remSeverance[k] || 0) - sevTake);
+            const gainTake = Math.max(0, dAmt - sevTake);
+            kTaxExc = Math.round(sevTake);
+            kTaxInc = Math.round(gainTake);
+            stats[k].totalSevWithdrawn += kTaxExc;
+            stats[k].totalGainTaxableWithdrawn += kTaxInc;
+            if (kTaxInc > 0 && stats[k].gainTaxStartAge === null) {
+              stats[k].gainTaxStartAge = age;
+            }
+            if (kTaxExc > 0 && kTaxInc > 0) kTaxTag = '퇴직+운용';
+            else if (kTaxInc > 0) kTaxTag = '운용과세';
+            else kTaxTag = '퇴직분리';
+          }
+        }
+
         series[k].push({
-          age, calYear, startBal: sBal, add: 0, growth: gAmt, draw: dAmt, dividend: divMap[k], endBal: eBal, phase
+          age, calYear, startBal: sBal, add: 0, growth: gAmt, draw: dAmt,
+          taxIncDraw: kTaxInc, taxExcDraw: kTaxExc, taxTag: kTaxTag,
+          dividend: divMap[k], endBal: eBal, phase
         });
 
         sumStart += sBal; sumGrow += gAmt; sumDraw += dAmt; sumEnd += eBal; sumDiv += divMap[k];
-        if (k === 'dcSeed' || k === 'genIrp' || k === 'penSav') taxIncDraw += dAmt;
-        else taxExcDraw += dAmt;
+        taxIncDraw += kTaxInc;
+        taxExcDraw += kTaxExc;
       });
 
       if (taxIncDraw > maxPrivateTaxableAnnual) {
@@ -620,6 +663,7 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
     totalWithdrawn: keys.reduce((s, k) => s + stats[k].totalWithdrawn, 0),
     maxPrivateTaxableAnnual,
     maxPrivateTaxableAge,
+    totalPostRetireGainTaxable: (stats.dcSeed.totalGainTaxableWithdrawn || 0) + (stats.sevIrp.totalGainTaxableWithdrawn || 0),
     totalShortfallYears,
     firstShortfallAge
   };
@@ -705,9 +749,9 @@ function applyFirePreset(presetKey) {
     cfg.retireMonthlySpend = 3800000;
     cfg.buckets = {
       sevIrp: { rate: 4.5, annualAdd: keepAdd('sevIrp', 0),       divRate: keepDiv('sevIrp'), drawRate: 10.0, startAge: cfg.retireAge, priority: 2 },
-      dcSeed: { rate: 5.0, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 3.5,  startAge: cfg.retireAge, priority: 5 },
-      genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 3.5,  startAge: cfg.retireAge, priority: 4 },
-      penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 3.5,  startAge: cfg.retireAge, priority: 3 },
+      dcSeed: { rate: 5.0, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 8.0,  startAge: cfg.retireAge, priority: 3 },
+      genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 3.5,  startAge: cfg.retireAge, priority: 5 },
+      penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 3.5,  startAge: cfg.retireAge, priority: 4 },
       isa:    { rate: 6.0, annualAdd: keepAdd('isa', 0),          divRate: keepDiv('isa'),    drawRate: 10.0, startAge: cfg.retireAge, priority: 1 }
     };
   } else if (presetKey === 'div_50m') {
@@ -715,7 +759,7 @@ function applyFirePreset(presetKey) {
     if (!cfg.useAutoDiv) cfg.extraMonthlyDiv = Math.max(cfg.extraMonthlyDiv, 1500000);
     cfg.buckets = {
       sevIrp: { rate: 5.0, annualAdd: keepAdd('sevIrp', 0),       divRate: keepDiv('sevIrp'), drawRate: 7.0, startAge: cfg.retireAge, priority: keepPrio('sevIrp') },
-      dcSeed: { rate: 5.5, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 5.0, startAge: cfg.retireAge, priority: keepPrio('dcSeed') },
+      dcSeed: { rate: 5.5, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 7.0, startAge: cfg.retireAge, priority: keepPrio('dcSeed') },
       genIrp: { rate: 5.5, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 5.0, startAge: cfg.retireAge, priority: keepPrio('genIrp') },
       penSav: { rate: 6.0, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 5.0, startAge: cfg.retireAge, priority: keepPrio('penSav') },
       isa:    { rate: 6.5, annualAdd: keepAdd('isa', 5000000),    divRate: keepDiv('isa'),    drawRate: 6.0, startAge: cfg.retireAge, priority: keepPrio('isa') }
@@ -724,9 +768,9 @@ function applyFirePreset(presetKey) {
     cfg.retireMonthlySpend = 4000000;
     cfg.buckets = {
       sevIrp: { rate: 4.5, annualAdd: keepAdd('sevIrp', 0),       divRate: keepDiv('sevIrp'), drawRate: 12.0, startAge: cfg.retireAge,   priority: 2 },
-      dcSeed: { rate: 5.0, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 4.0,  startAge: cfg.npsStartAge, priority: 5 },
-      genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 4.0,  startAge: cfg.npsStartAge, priority: 4 },
-      penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 4.5,  startAge: cfg.npsStartAge, priority: 3 },
+      dcSeed: { rate: 5.0, annualAdd: 0,                          divRate: keepDiv('dcSeed'), drawRate: 10.0, startAge: cfg.retireAge,   priority: 3 },
+      genIrp: { rate: 5.0, annualAdd: keepAdd('genIrp', 3000000), divRate: keepDiv('genIrp'), drawRate: 4.0,  startAge: cfg.npsStartAge, priority: 5 },
+      penSav: { rate: 5.5, annualAdd: keepAdd('penSav', 6000000), divRate: keepDiv('penSav'), drawRate: 4.5,  startAge: cfg.npsStartAge, priority: 4 },
       isa:    { rate: 6.0, annualAdd: keepAdd('isa', 5000000),    divRate: keepDiv('isa'),    drawRate: 12.0, startAge: cfg.retireAge,   priority: 1 }
     };
   } else if (presetKey === 'my_actual') {
@@ -766,10 +810,10 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
     drawAtRetire[k] = Math.round((projAtRetire[k] || 0) * dr);
   });
 
-  const privateTaxableAnnual = (cfg.buckets.dcSeed.startAge <= cfg.retireAge ? drawAtRetire.dcSeed : 0)
-    + (cfg.buckets.genIrp.startAge <= cfg.retireAge ? drawAtRetire.genIrp : 0)
+  const privateTaxableAnnual = (cfg.buckets.genIrp.startAge <= cfg.retireAge ? drawAtRetire.genIrp : 0)
     + (cfg.buckets.penSav.startAge <= cfg.retireAge ? drawAtRetire.penSav : 0);
-  const taxFreeOrReducedAnnual = (cfg.buckets.sevIrp.startAge <= cfg.retireAge ? drawAtRetire.sevIrp : 0)
+  const taxFreeOrReducedAnnual = (cfg.buckets.dcSeed.startAge <= cfg.retireAge ? drawAtRetire.dcSeed : 0)
+    + (cfg.buckets.sevIrp.startAge <= cfg.retireAge ? drawAtRetire.sevIrp : 0)
     + (cfg.buckets.isa.startAge <= cfg.retireAge ? drawAtRetire.isa : 0);
 
   const bridgeActiveDivAnnual = ['sevIrp', 'dcSeed', 'genIrp', 'penSav', 'isa'].reduce((s, k) => {
@@ -777,8 +821,8 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
   }, 0);
   const manualDivExtra = cfg.useAutoDiv ? 0 : effDivMonthly;
   const bridgeMonthlyIn = Math.round((privateTaxableAnnual + taxFreeOrReducedAnnual) / 12) + effRent + effExtraOther + manualDivExtra;
-  const post65PrivateAnnual = drawAtRetire.dcSeed + drawAtRetire.genIrp + drawAtRetire.penSav;
-  const post65MonthlyIn = Math.round((post65PrivateAnnual + drawAtRetire.sevIrp + drawAtRetire.isa) / 12) + effRent + effExtraOther + manualDivExtra + effNpsMonthly;
+  const post65PrivateAnnual = drawAtRetire.genIrp + drawAtRetire.penSav;
+  const post65MonthlyIn = Math.round((post65PrivateAnnual + drawAtRetire.dcSeed + drawAtRetire.sevIrp + drawAtRetire.isa) / 12) + effRent + effExtraOther + manualDivExtra + effNpsMonthly;
 
   const pts = [{ age: cfg.curAge, val: Math.round(curNetWorth) }];
   let cur = curNetWorth;
@@ -1015,6 +1059,18 @@ function renderFireBucketTrendModalContent(selectedKey = 'all') {
       ? `${bCfg.priority}순위 · ${st.firstDrawAge}~${st.lastDrawAge}세 인출 · 누적 ${fmtCompact(st.totalWithdrawn)}`
       : `${bCfg.priority}순위 · 인출 발생 없음 (미사용)`);
 
+  const sevNoteHtml = (!isAll && meta.isSeverance) ? `
+    <div style="margin-bottom:10px; padding:8px 11px; border-radius:9px; border:1px solid rgba(13,148,136,0.35); background:rgba(13,148,136,0.07); font-size:11.5px; color:var(--text); line-height:1.45;">
+      ⚖ <strong>법정 인출순서 반영 (${meta.shortName}):</strong>
+      ${meta.key === 'dcSeed' ? `${cfg.retireAge}세 퇴직 시점 잔액 전액` : '현재 퇴직금 원금'} <strong style="color:var(--col-teal);">${fmtCompact(st.severancePrincipal)}</strong>은 <strong>이연퇴직소득(분리과세 · 1,500만 제외)</strong>으로 먼저 인출되고,
+      원금 소진 후 남는 <strong>퇴직 후 운용수익(${fmtCompact(st.totalGainTaxableWithdrawn)}${st.gainTaxStartAge ? ` · ${st.gainTaxStartAge}세~` : ' · 미발생'})</strong>만 사적연금 연 1,500만 한도에 합산됩니다.
+    </div>
+  ` : (isAll && st.totalPostRetireGainTaxable > 0 ? `
+    <div style="margin-bottom:10px; padding:8px 11px; border-radius:9px; border:1px solid rgba(124,58,237,0.3); background:rgba(124,58,237,0.06); font-size:11.5px; color:var(--text); line-height:1.45;">
+      ⚖ <strong>퇴직금 계좌(DC·퇴직금 IRP) 운용수익 전환 반영:</strong> 퇴직금 원금 소진 후 인출되는 <strong>퇴직 후 운용수익 누적 ${fmtCompact(st.totalPostRetireGainTaxable)}</strong>이 사적연금 1,500만 과세 한도에 자동 합산되어 있습니다.
+    </div>
+  ` : '');
+
   const tableRowsHtml = series.map(p => {
     const isRetRow = p.age === cfg.retireAge;
     const isDepRow = p.phase === '고갈' || p.phase === '전체고갈';
@@ -1022,6 +1078,16 @@ function renderFireBucketTrendModalContent(selectedKey = 'all') {
       ? 'background:rgba(225,29,72,0.09);'
       : (isRetRow ? 'background:rgba(37,99,235,0.07);' : '');
     const phaseColor = isDepRow ? 'var(--col-expense)' : (p.phase === '인출' ? '#d97706' : (isRetRow ? 'var(--col-asset)' : 'var(--text-muted)'));
+    let taxCellHtml = '<span style="color:var(--text-muted);">-</span>';
+    if (isAll && p.draw > 0) {
+      const over15 = (p.taxIncDraw || 0) > 15000000;
+      taxCellHtml = `<span style="font-size:10.5px; font-weight:800; color:${over15 ? 'var(--col-expense)' : (p.taxIncDraw > 0 ? 'var(--col-purple)' : 'var(--col-teal)')};">${p.taxIncDraw > 0 ? `과세 ${fmtCompact(p.taxIncDraw)}` : '전액 분리'}</span>`;
+    } else if (!isAll && p.draw > 0) {
+      const tCol = p.taxTag === '운용과세' || p.taxTag === '사적연금'
+        ? 'var(--col-purple)'
+        : (p.taxTag === '퇴직+운용' ? '#d97706' : 'var(--col-teal)');
+      taxCellHtml = `<span style="font-size:10.5px; font-weight:800; color:${tCol};">${p.taxTag}</span>`;
+    }
     return `
       <tr style="${rowBg}">
         <td style="font-weight:700; white-space:nowrap;">${p.age}세 <span style="font-size:10px; color:var(--text-muted);">(${p.calYear})</span></td>
@@ -1029,6 +1095,7 @@ function renderFireBucketTrendModalContent(selectedKey = 'all') {
         <td style="text-align:right; font-variant-numeric:tabular-nums;">${fmtCompact(p.startBal)}</td>
         <td style="text-align:right; font-variant-numeric:tabular-nums; color:var(--col-income);">${(p.add + p.growth) > 0 ? `+${fmtCompact(p.add + p.growth)}` : '-'}</td>
         <td style="text-align:right; font-variant-numeric:tabular-nums; color:var(--col-expense); font-weight:${p.draw > 0 ? '800' : '400'};">${p.draw > 0 ? `-${fmtCompact(p.draw)}` : '-'}</td>
+        <td style="text-align:center; white-space:nowrap;">${taxCellHtml}</td>
         <td style="text-align:right; font-variant-numeric:tabular-nums; font-weight:800; color:${p.endBal <= 0 ? 'var(--text-muted)' : meta.col};">${fmtCompact(p.endBal)}</td>
         <td style="text-align:right; font-variant-numeric:tabular-nums; font-size:11px; color:var(--col-purple);">${p.dividend > 0 ? fmtCompact(p.dividend) : '-'}</td>
       </tr>
@@ -1037,6 +1104,7 @@ function renderFireBucketTrendModalContent(selectedKey = 'all') {
 
   bodyEl.innerHTML = `
     <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:10px;">${tabsHtml}</div>
+    ${sevNoteHtml}
 
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(155px, 1fr)); gap:8px; margin-bottom:12px;">
       <div class="kpi-card" style="--kpi-accent: ${meta.col}; padding:9px 11px;">
@@ -1098,6 +1166,7 @@ function renderFireBucketTrendModalContent(selectedKey = 'all') {
               <th style="text-align:right;">기초 잔액</th>
               <th style="text-align:right;">납입·수익</th>
               <th style="text-align:right;">연간 인출</th>
+              <th style="text-align:center;">${isAll ? '1,500만 과세분' : '과세구분'}</th>
               <th style="text-align:right;">기말 잔액</th>
               <th style="text-align:right;">연 배당(참고)</th>
             </tr>
@@ -1173,9 +1242,7 @@ function renderGoalRetirementTab() {
     : simReq.post65MonthlyIn;
   const bridgeGap = effBridgeMonthlyIn - cfg.retireMonthlySpend;
 
-  const effPrivateTaxAnnual = cfg.drawMode === 'priority'
-    ? traj.allStats.maxPrivateTaxableAnnual
-    : simReq.privateTaxableAnnual;
+  const effPrivateTaxAnnual = traj.allStats.maxPrivateTaxableAnnual;
   const isPrivateOver15M = effPrivateTaxAnnual > 15000000;
 
   // Build life-cycle SVG
@@ -1226,11 +1293,14 @@ function renderGoalRetirementTab() {
       ? `<div style="font-size:11px; font-weight:800; color:var(--col-asset);">${fmtCompact(dcNps.dcFirstYearAdd)}~${fmtCompact(dcNps.dcLastYearAdd)}</div><div style="font-size:9.5px; color:var(--text-muted);">연봉 1/12 자동</div>`
       : `<input type="number" step="50" min="0" data-fb-add="${b.key}" value="${Math.round((Number(bCfg.annualAdd) || 0) / 10000)}" style="width:52px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />만`;
 
-    const depTagHtml = bStat.depletedAge
+    const gainTaxTag = (b.isSeverance && bStat.gainTaxStartAge)
+      ? `<span style="display:inline-block; margin-left:3px; padding:1px 5px; border-radius:999px; font-size:9.5px; font-weight:800; background:rgba(124,58,237,0.12); color:var(--col-purple);" title="퇴직금 원금 소진 후 운용수익이 1,500만 과세 한도에 합산되는 시점">운용과세 ${bStat.gainTaxStartAge}세~</span>`
+      : '';
+    const depTagHtml = (bStat.depletedAge
       ? `<span style="display:inline-block; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:800; background:rgba(225,29,72,0.12); color:var(--col-expense);">${bStat.depletedAge}세 고갈</span>`
       : (retV > 0
         ? `<span style="display:inline-block; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:800; background:rgba(22,163,74,0.12); color:var(--col-income);">${cfg.lifeExpectancy}세 유지</span>`
-        : `<span style="font-size:10px; color:var(--text-muted);">-</span>`);
+        : `<span style="font-size:10px; color:var(--text-muted);">-</span>`)) + gainTaxTag;
 
     const taxPillColor = b.taxGroup === 'excluded' ? 'var(--col-teal)' : 'var(--col-purple)';
     const taxPillBg = b.taxGroup === 'excluded' ? 'rgba(13,148,136,0.11)' : 'rgba(124,58,237,0.11)';
@@ -1342,28 +1412,28 @@ function renderGoalRetirementTab() {
   const tableBodyHtml = `
     <tr style="background:rgba(124,58,237,0.06);">
       <td colspan="10" style="font-size:11px; font-weight:800; color:var(--col-purple); padding:5px 8px;">
-        ■ 종합과세 포함 계좌 (사적연금 · 연 1,500만원 이하 저율분리과세 3.3~5.5% / 초과 시 종합과세 또는 16.5%)
+        ■ 종합과세 포함 계좌 (사적연금 · 연 1,500만원 이하 3.3~5.5% 저율분리 / 초과 시 종합과세 또는 16.5% · 퇴직금 계좌의 퇴직 후 운용수익도 합산)
       </td>
     </tr>
     ${includedMetas.map(buildBucketRowHtml).join('')}
     ${buildSubtotalRow(
       '소계 · 종합과세 포함 (사적연금)',
-      cfg.drawMode === 'priority'
-        ? `최대 연 인출 ${fmtCompact(traj.allStats.maxPrivateTaxableAnnual)}${traj.allStats.maxPrivateTaxableAge ? ` (${traj.allStats.maxPrivateTaxableAge}세)` : ''} · ${isPrivateOver15M ? '⚠ 1,500만 초과 구간 있음' : '✓ 1,500만 한도 이내'}`
-        : `연 1,500만 한도 기준 (${isPrivateOver15M ? '⚠ 초과' : '✓ 이내'})`,
+      `최대 과세연금 연 ${fmtCompact(effPrivateTaxAnnual)}${traj.allStats.maxPrivateTaxableAge ? ` (${traj.allStats.maxPrivateTaxableAge}세 · 퇴직후 운용수익 포함)` : ''} · ${isPrivateOver15M ? '⚠ 1,500만 초과 구간 있음' : '✓ 1,500만 한도 이내'}`,
       includedKeys,
       'var(--col-purple)',
       'background:rgba(124,58,237,0.05);'
     )}
     <tr style="background:rgba(13,148,136,0.06);">
       <td colspan="10" style="font-size:11px; font-weight:800; color:var(--col-teal); padding:5px 8px;">
-        ■ 종합과세 미포함 계좌 (퇴직소득세 감면 분리과세 · ISA 비과세/9.9% 분리과세 종결 · 건보료 제외)
+        ■ 종합과세 미포함 계좌 (DC 푸른씨앗·퇴직금 IRP 이연퇴직소득 분리과세 · ISA 비과세/9.9% · 단, 퇴직 후 운용수익은 원금 소진 후 1,500만 합산)
       </td>
     </tr>
     ${excludedMetas.map(buildBucketRowHtml).join('')}
     ${buildSubtotalRow(
-      '소계 · 종합과세 미포함 (분리/비과세)',
-      '종합소득세·건보료 합산 제외 · 크레바스 우선 인출 유리',
+      '소계 · 종합과세 미포함 (퇴직금/ISA)',
+      traj.allStats.totalPostRetireGainTaxable > 0
+        ? `퇴직금 원금 우선 소진 후 운용수익 누적 ${fmtCompact(traj.allStats.totalPostRetireGainTaxable)}만 1,500만 한도 합산`
+        : '퇴직금 원금 분리과세·ISA 비과세 · 크레바스 우선 인출 유리',
       excludedKeys,
       'var(--col-teal)',
       'background:rgba(13,148,136,0.05);'
@@ -1460,7 +1530,7 @@ function renderGoalRetirementTab() {
     <!-- 세금 · 건보료 리스크 체크 바 -->
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
       <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'}; border-color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'};">
-        ${isPrivateOver15M ? '⚠ 종합과세 포함 사적연금 연 1,500만 초과' : '✓ 종합과세 포함 사적연금 저율분리(3.3~5.5%) 구간'} (${cfg.drawMode === 'priority' ? '최대 ' : ''}연 ${fmtCompact(effPrivateTaxAnnual)})
+        ${isPrivateOver15M ? '⚠ 종합과세 포함 연금(퇴직후 운용수익 포함) 연 1,500만 초과' : '✓ 종합과세 포함 연금 저율분리(3.3~5.5%) 구간'} (최대 연 ${fmtCompact(effPrivateTaxAnnual)}${traj.allStats.maxPrivateTaxableAge ? ` · ${traj.allStats.maxPrivateTaxableAge}세` : ''})
       </span>
       <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'}; border-color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'};">
         ${cfg.useAutoDiv
