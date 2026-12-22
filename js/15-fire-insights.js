@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.21 · 계좌 중복선택 비교/합산 + 국민연금 수입 막대 표시) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.22 · 은퇴 월생활비 만원 단위 · 연금수입 & 연간 예상 건보료 표시) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -27,6 +27,76 @@ function getActiveLeaseMonthlyRentTotal() {
     }
   });
   return Math.round(sum);
+}
+
+// 2026년 지역가입자 건강보험료 + 장기요양보험료 연간 추정 (v37.22)
+// - 건강보험료율 7.19%, 장기요양보험료율(건보료 대비) 13.14%, 재산 점수당 211.5원, 하한 월 20,160원 / 상한 월 4,591,740원
+// - 재산세 과세표준(시세×약 42% 추정)에서 기본공제 1억 원 차감 후 60등급 간이 점수표 적용 (자동차 폐지 반영)
+// - 소득평가: 국민연금 50%, 임대소득(월세) 필요경비 50% 차감 추정, 수동배당 연 1,000만 초과 시 전액, 기타 100%, 사적연금·ISA 0%
+function calcNhisPropertyScore2026(taxablePropKrw) {
+  const v = Math.max(0, Number(taxablePropKrw) || 0);
+  if (v <= 0) return 0;
+  const pts = [
+    [0, 0],
+    [4500000, 22],
+    [10000000, 210],
+    [30000000, 352],
+    [50000000, 446],
+    [100000000, 646],
+    [200000000, 854],
+    [300000000, 1020],
+    [500000000, 1243],
+    [1000000000, 1655],
+    [2000000000, 2069],
+    [4500000000, 2341]
+  ];
+  if (v >= pts[pts.length - 1][0]) return 2341;
+  for (let i = 1; i < pts.length; i++) {
+    const [x0, y0] = pts[i - 1];
+    const [x1, y1] = pts[i];
+    if (v <= x1) {
+      const ratio = (v - x0) / Math.max(1, x1 - x0);
+      return Math.round(y0 + ratio * (y1 - y0));
+    }
+  }
+  return 2341;
+}
+
+function estimateRetireeAnnualHealthIns(cfg, effRent, effDivMonthly, effExtraOther, effNpsMonthly, includeNps = true) {
+  const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+  const reMarketVal = reGrp && Array.isArray(reGrp.items)
+    ? reGrp.items.reduce((s, it) => s + Math.max(0, Number(it && it.currentValue) || 0), 0)
+    : 0;
+  // 재산세 과세표준 간이 추정: 시세 × 공시가격비율(70%) × 공정시장가액비율(60%) ≈ 42%
+  const propTaxBase = Math.round(reMarketVal * 0.42);
+  const taxableProp = Math.max(0, propTaxBase - 100000000); // 기본공제 1억 원
+  const propScore = calcNhisPropertyScore2026(taxableProp);
+  const monthlyPropNhi = Math.round(propScore * 211.5);
+
+  const npsEvalAnnual = includeNps ? Math.round((Math.max(0, Number(effNpsMonthly) || 0) * 12) * 0.5) : 0;
+  const rentEvalAnnual = Math.round((Math.max(0, Number(effRent) || 0) * 12) * 0.5);
+  const manualDivAnnual = (cfg && !cfg.useAutoDiv) ? Math.round(Math.max(0, Number(effDivMonthly) || 0) * 12) : 0;
+  const divEvalAnnual = manualDivAnnual > 10000000 ? manualDivAnnual : 0;
+  const otherEvalAnnual = Math.round(Math.max(0, Number(effExtraOther) || 0) * 12);
+
+  const annualAssessableIncome = npsEvalAnnual + rentEvalAnnual + divEvalAnnual + otherEvalAnnual;
+  const monthlyIncomeNhi = Math.round((annualAssessableIncome / 12) * 0.0719);
+
+  const monthlyBaseNhi = Math.min(4591740, Math.max(20160, monthlyIncomeNhi + monthlyPropNhi));
+  const monthlyLtc = Math.round(monthlyBaseNhi * 0.1314);
+  const monthlyTotal = monthlyBaseNhi + monthlyLtc;
+  return {
+    annualTotal: monthlyTotal * 12,
+    monthlyTotal,
+    annualBaseNhi: monthlyBaseNhi * 12,
+    annualLtc: monthlyLtc * 12,
+    monthlyIncomeNhi,
+    monthlyPropNhi,
+    reMarketVal: Math.round(reMarketVal),
+    propTaxBase,
+    taxableProp,
+    annualAssessableIncome
+  };
 }
 
 function getBaseSalary2026Auto() {
@@ -1351,6 +1421,22 @@ function renderGoalRetirementTab() {
     : simReq.post65MonthlyIn;
   const bridgeGap = effBridgeMonthlyIn - cfg.retireMonthlySpend;
 
+  // 연금수입(계좌 인출 + 국민연금) 및 2026 기준 연간 예상 건보료(지역가입자 · 장기요양 포함) (v37.22)
+  const bridgePensionMonthly = cfg.drawMode === 'priority'
+    ? Math.round(firstPostRow.draw / 12)
+    : Math.round((simReq.privateTaxableAnnual + simReq.taxFreeOrReducedAnnual) / 12);
+  const post65BucketMonthly = cfg.drawMode === 'priority'
+    ? Math.round(npsPostRow.draw / 12)
+    : Math.round(FIRE_BUCKET_KEYS.reduce((s, k) => s + (simReq.drawAtRetire[k] || 0), 0) / 12);
+  const post65PensionMonthly = post65BucketMonthly + effNpsMonthly;
+
+  const nhiBridge = estimateRetireeAnnualHealthIns(cfg, effRent, effDivMonthly, effExtraOther, effNpsMonthly, false);
+  const nhiPost65 = estimateRetireeAnnualHealthIns(cfg, effRent, effDivMonthly, effExtraOther, effNpsMonthly, true);
+  const nhiTooltip = `2026 지역가입자 추정 (건보 7.19% + 장기요양 13.14% · 사적연금/ISA 제외)\n`
+    + `· ${cfg.retireAge}~${cfg.npsStartAge - 1}세: 연 ${fmtCompact(nhiBridge.annualTotal)} (월 ${fmtCompact(nhiBridge.monthlyTotal)} = 소득 ${fmtCompact(nhiBridge.monthlyIncomeNhi)} + 재산 ${fmtCompact(nhiBridge.monthlyPropNhi)} + 요양 ${fmtCompact(Math.round(nhiBridge.annualLtc / 12))})\n`
+    + `· ${cfg.npsStartAge}세+(국민연금 50% 반영): 연 ${fmtCompact(nhiPost65.annualTotal)} (월 ${fmtCompact(nhiPost65.monthlyTotal)} = 소득 ${fmtCompact(nhiPost65.monthlyIncomeNhi)} + 재산 ${fmtCompact(nhiPost65.monthlyPropNhi)} + 요양 ${fmtCompact(Math.round(nhiPost65.annualLtc / 12))})`
+    + (nhiPost65.reMarketVal > 0 ? `\n· 부동산 시세 ${fmtCompact(nhiPost65.reMarketVal)} (추정 과표 ${fmtCompact(nhiPost65.propTaxBase)} · 1억 공제)` : '');
+
   const effPrivateTaxAnnual = traj.allStats.maxPrivateTaxableAnnual;
   const isPrivateOver15M = effPrivateTaxAnnual > 15000000;
 
@@ -1500,8 +1586,9 @@ function renderGoalRetirementTab() {
         );
       }
       if (totalYearIn > 0 && tipParts.length > 1) {
+        const yrNhiEst = refPt.age >= cfg.npsStartAge ? nhiPost65.annualTotal : nhiBridge.annualTotal;
         drawBarsParts.push(
-          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(by - accH).toFixed(1)}" width="${barW.toFixed(1)}" height="${accH.toFixed(1)}" fill="transparent"><title>${refPt.age}세(${refPt.calYear}) 연간 총수입 ${fmtCompact(totalYearIn)} (월 ${fmtCompact(Math.round(totalYearIn / 12))}) = ${tipParts.join(' + ')}</title></rect>`
+          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(by - accH).toFixed(1)}" width="${barW.toFixed(1)}" height="${accH.toFixed(1)}" fill="transparent"><title>${refPt.age}세(${refPt.calYear}) 연간 총수입 ${fmtCompact(totalYearIn)} (월 ${fmtCompact(Math.round(totalYearIn / 12))}) = ${tipParts.join(' + ')} | 연간 예상 건보료 약 ${fmtCompact(yrNhiEst)}</title></rect>`
         );
       }
     }
@@ -1629,7 +1716,11 @@ function renderGoalRetirementTab() {
         </div>
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:6px 10px; border-radius:8px; background:var(--surface-2); font-size:11px; color:var(--text-muted);">
           <span><strong style="color:var(--text);">선택 합산 (${selNamesTxt}):</strong> 현재 <strong style="color:var(--text);">${fmtCompact(combCurBal)}</strong> → ${cfg.retireAge}세 <strong style="color:var(--col-asset);">${fmtCompact(combRetireBal)}</strong> · ${combDepletedAge ? `<strong style="color:var(--col-expense);">${combDepletedAge}세 모두 고갈</strong>` : `<strong style="color:var(--col-income);">${cfg.lifeExpectancy}세 유지 (${fmtCompact(combEndBal)})</strong>`} · 누적출금 <strong>${fmtCompact(combTotalDraw)}</strong></span>
-          ${showNpsBar ? `<span style="color:${npsBarCol}; font-weight:800;">+ 국민연금(${cfg.npsStartAge}세~) 월 ${fmtCompact(effNpsMonthly)} (연 ${fmtCompact(npsAnnualAmt)})</span>` : ''}
+          <span style="display:inline-flex; gap:10px; flex-wrap:wrap; align-items:center;">
+            <span style="color:var(--col-asset); font-weight:800;">연금수입 월 ${fmtCompact(bridgePensionMonthly)} → ${cfg.npsStartAge}세+ 월 ${fmtCompact(post65PensionMonthly)}</span>
+            ${showNpsBar ? `<span style="color:${npsBarCol}; font-weight:800;">(국민연금 월 ${fmtCompact(effNpsMonthly)})</span>` : ''}
+            <span title="${nhiTooltip}" style="color:var(--col-expense); font-weight:800; cursor:help;">예상 건보료 연 ${fmtCompact(nhiBridge.annualTotal)} → ${cfg.npsStartAge}세+ 연 ${fmtCompact(nhiPost65.annualTotal)}</span>
+          </span>
         </div>
       </div>
     `;
@@ -1930,6 +2021,9 @@ function renderGoalRetirementTab() {
       <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:var(--col-asset); border-color:var(--col-asset);">
         DC(푸른씨앗) 은퇴까지 자동적립: 총 ${fmtCompact(dcNps.dcTotalAdd)} (연봉 1/12)
       </span>
+      <span class="cat-mgr-count" title="${nhiTooltip}" style="padding:4px 10px; font-size:11.5px; color:var(--col-debt); border-color:var(--col-debt); cursor:help;">
+        🏥 연간 예상 건보료(지역): ${cfg.retireAge}~${cfg.npsStartAge - 1}세 연 ${fmtCompact(nhiBridge.annualTotal)} / ${cfg.npsStartAge}세+ 연 ${fmtCompact(nhiPost65.annualTotal)} (월 ${fmtCompact(nhiPost65.monthlyTotal)})
+      </span>
       ${effExtraOther > 0 ? `<span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:var(--col-teal); border-color:var(--col-teal);">기타 월수입: 월 ${fmtCompact(effExtraOther)} (연 ${fmtCompact(effExtraOther * 12)})</span>` : ''}
     </div>
 
@@ -1942,7 +2036,7 @@ function renderGoalRetirementTab() {
         <label>26년 연봉 <input type="text" inputmode="numeric" id="fireSal26Inp" value="${fmtNum(cfg.baseSalary2026)}" style="width:105px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
         <label>연봉상승률 <input type="number" step="0.5" id="fireSalGrowInp" value="${cfg.salaryGrowthPct}" style="width:48px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
         <label>월 저축 <input type="text" inputmode="numeric" id="fireSaveInp" value="${fmtNum(cfg.monthlySave)}" style="width:94px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
-        <label>은퇴 월생활비 <input type="text" inputmode="numeric" id="fireSpendInp" value="${fmtNum(cfg.retireMonthlySpend)}" style="width:94px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
+        <label>은퇴 월생활비 <input type="number" step="10" min="50" id="fireSpendInp" value="${Math.round(cfg.retireMonthlySpend / 10000)}" style="width:62px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />만원</label>
       </div>
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; padding-top:6px; border-top:1px dashed var(--border);">
         <label style="display:inline-flex; align-items:center; gap:4px; font-weight:700; color:var(--col-teal);">
@@ -1961,6 +2055,12 @@ function renderGoalRetirementTab() {
           <input type="checkbox" id="fireAutoNpsChk" ${cfg.useAutoNps ? 'checked' : ''} /> 국민연금 자동(${fmtCompact(dcNps.estNpsMonthly)})
         </label>
         <input type="text" inputmode="numeric" id="fireNpsInp" value="${fmtNum(effNpsMonthly)}" ${cfg.useAutoNps ? 'disabled' : ''} style="width:82px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+
+        <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; padding:3px 8px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11px;">
+          <span title="은퇴 첫해 계좌인출 월 ${fmtCompact(bridgePensionMonthly)} (연 ${fmtCompact(bridgePensionMonthly * 12)}) / ${cfg.npsStartAge}세+ 계좌인출+국민연금 월 ${fmtCompact(post65PensionMonthly)} (연 ${fmtCompact(post65PensionMonthly * 12)})" style="font-weight:800; color:var(--col-asset); cursor:help;">연금수입 월 ${fmtCompact(bridgePensionMonthly)}<span style="color:var(--text-muted); font-weight:600;"> (${cfg.npsStartAge}세+ ${fmtCompact(post65PensionMonthly)})</span></span>
+          <span style="color:var(--border);">|</span>
+          <span title="${nhiTooltip}" style="font-weight:800; color:var(--col-expense); cursor:help;">연간 예상 건보료 연 ${fmtCompact(nhiBridge.annualTotal)}<span style="color:var(--text-muted); font-weight:600;"> (${cfg.npsStartAge}세+ ${fmtCompact(nhiPost65.annualTotal)})</span></span>
+        </span>
 
         <button type="button" class="btn-mini accent" id="fireApplyBtn" style="margin-left:auto;">역산 · 적용</button>
       </div>
@@ -2135,7 +2235,7 @@ function renderGoalRetirementTab() {
   });
 
   // Comma formatting
-  ['fireSal26Inp', 'fireSaveInp', 'fireSpendInp', 'fireRentInp', 'fireDivInp', 'fireOtherInp', 'fireNpsInp'].forEach(id => {
+  ['fireSal26Inp', 'fireSaveInp', 'fireRentInp', 'fireDivInp', 'fireOtherInp', 'fireNpsInp'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('input', () => { const f = formatCommaInputStr(el.value, false); if (el.value !== f) el.value = f; });
   });
@@ -2279,7 +2379,7 @@ function renderGoalRetirementTab() {
         baseSalary2026: Math.max(10000000, parseNum(document.getElementById('fireSal26Inp').value)),
         salaryGrowthPct: Math.max(0, Math.min(15, Number(document.getElementById('fireSalGrowInp').value) || 0)),
         monthlySave: Math.max(0, parseNum(document.getElementById('fireSaveInp').value)),
-        retireMonthlySpend: Math.max(500000, parseNum(document.getElementById('fireSpendInp').value)),
+        retireMonthlySpend: Math.max(500000, Math.round((Number(parseNum(document.getElementById('fireSpendInp').value)) || 0) * 10000)),
         useAutoRent: !!(autoRentChk && autoRentChk.checked),
         extraMonthlyRent: Math.max(0, parseNum(rentInp ? rentInp.value : 0)),
         useAutoDiv: useAutoDivNext,
