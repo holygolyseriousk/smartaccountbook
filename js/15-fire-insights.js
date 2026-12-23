@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.25 · 부동산·보증금 연동(예정계약/계약당 5%↑ · 3모드 운용 · ISA 차감 옵션 · 임대소득세/건보료 토글) 순수 은퇴 시뮬레이션) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.26 · 예상 증액보증금(미계약 추정 · 전환율 절반 운용) 별도 표기 & 충당 토글 추가) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -193,6 +193,94 @@ function projectReDepositAtCalYear(reSnap, reLink, targetCalYear) {
   }
   const deposit = Math.round(baseDep * Math.pow(1 + escPct / 100, renewals));
   return { deposit, renewals };
+}
+
+// 미계약 미래 보증금 증액분(예상 증액보증금) 별도 누적 계산 (v37.26)
+// - 기본 운용수익률 = 전월세전환율의 절반 (수동 입력 시 수동값 사용)
+// - 비연금 잔고(npBal)에 무작정 합산하지 않고 별도 버킷으로 추적하여 표기/충당 토글 지원
+function getEffectiveDepReserveRatePct(reLink, reSnap) {
+  const rl = reLink || {};
+  const convR = Math.max(0.5, Math.min(15, Number(rl.convRatePct) || (reSnap && reSnap.defaultConvRate) || 4.5));
+  const isManual = rl.depReserveRateManual !== undefined && rl.depReserveRateManual !== null && rl.depReserveRateManual !== '' && !Number.isNaN(Number(rl.depReserveRateManual));
+  const ratePct = isManual
+    ? Math.max(0, Math.min(15, Number(rl.depReserveRateManual)))
+    : Number((convR * 0.5).toFixed(2));
+  return { ratePct, isManual, autoHalfRate: Number((convR * 0.5).toFixed(2)), convRatePct: convR };
+}
+
+function calcDepositIncreaseReserveAtCalYear(reSnap, reLink, targetCalYear) {
+  const rl = reLink || {};
+  const isDepManual = rl.depositManual !== null && rl.depositManual !== undefined;
+  const baseDep = isDepManual
+    ? Math.max(0, Number(rl.depositManual) || 0)
+    : Math.max(0, Number(reSnap && reSnap.baseDeposit) || 0);
+  const escPct = Math.max(0, Number(rl.depositEscalationPct !== undefined ? rl.depositEscalationPct : 5.0) || 0);
+  const baseEndYear = Number(reSnap && reSnap.baseEndYear) || 0;
+  const baseYear = Number(reSnap && reSnap.baseYear) || (new Date().getFullYear());
+  const rateInfo = getEffectiveDepReserveRatePct(rl, reSnap);
+  const rAnn = rateInfo.ratePct / 100;
+
+  let prevDep = baseDep;
+  let principal = 0;
+  let bal = 0;
+  let renewals = 0;
+  const events = [];
+
+  if (baseDep > 0 && targetCalYear > baseYear) {
+    for (let yr = baseYear + 1; yr <= targetCalYear; yr++) {
+      bal = bal * (1 + rAnn);
+      let isRenewalYr = false;
+      let k = 0;
+      if (baseEndYear > 0) {
+        if (yr >= baseEndYear && (yr - baseEndYear) % 2 === 0) {
+          isRenewalYr = true;
+          k = Math.floor((yr - baseEndYear) / 2) + 1;
+        }
+      } else if ((yr - baseYear) % 2 === 0) {
+        isRenewalYr = true;
+        k = Math.floor((yr - baseYear) / 2);
+      }
+      if (isRenewalYr && k >= 1) {
+        const newDep = Math.round(baseDep * Math.pow(1 + escPct / 100, k));
+        const inc = Math.max(0, newDep - prevDep);
+        prevDep = newDep;
+        renewals = k;
+        principal += inc;
+        bal += inc;
+        if (inc > 0) {
+          events.push({ calYear: yr, k, newDeposit: newDep, inc, cumBal: Math.round(bal) });
+        }
+      }
+    }
+  }
+
+  const total = Math.round(bal);
+  const interest = Math.max(0, total - principal);
+
+  // 계약완료 예정 증액분 참고치 (예: 2026-12 기준 2027-01-25 9.00억 → 9.45억 = +4,500만)
+  const schedDiff = (!isDepManual && reSnap && reSnap.hasScheduled && reSnap.scheduledDeposit > reSnap.currentDeposit)
+    ? Math.round(reSnap.scheduledDeposit - reSnap.currentDeposit)
+    : 0;
+  const schedStartYear = (reSnap && reSnap.latestStartDate) ? (Number(String(reSnap.latestStartDate).slice(0, 4)) || baseYear + 1) : baseYear + 1;
+  const schedYears = Math.max(0, targetCalYear - schedStartYear);
+  const schedDiffFv = schedDiff > 0 ? Math.round(schedDiff * Math.pow(1 + rAnn, schedYears)) : 0;
+
+  return {
+    baseDeposit: baseDep,
+    targetDeposit: prevDep,
+    renewals,
+    ratePct: rateInfo.ratePct,
+    isAutoRate: !rateInfo.isManual,
+    autoHalfRate: rateInfo.autoHalfRate,
+    convRatePct: rateInfo.convRatePct,
+    principal: Math.round(principal),
+    interest: Math.round(interest),
+    total,
+    events,
+    schedDiff,
+    schedStartYear,
+    schedDiffFv
+  };
 }
 
 function getAutoLiquidFinancialAssets(autoBuckets) {
@@ -740,6 +828,10 @@ function getFireConfig() {
         loanYears: Math.max(5, Math.min(40, Number(rl.loanYears) || 30)),
         sellCostPct: Math.max(0, Math.min(45, rl.sellCostPct !== undefined ? Number(rl.sellCostPct) : 3.0)),
         postSellMonthlyRent: Math.max(0, rl.postSellMonthlyRent !== undefined ? Number(rl.postSellMonthlyRent) : 1000000),
+        depReserveRateManual: (rl.depReserveRateManual !== undefined && rl.depReserveRateManual !== null && rl.depReserveRateManual !== '' && !Number.isNaN(Number(rl.depReserveRateManual)))
+          ? Math.max(0, Math.min(15, Number(Number(rl.depReserveRateManual).toFixed(2))))
+          : null,
+        useDepReserve: rl.useDepReserve === true,
         taxMode: rl.taxMode === 'taxable' ? 'taxable' : 'exempt',
         bizReg: rl.bizReg === 'reg' ? 'reg' : 'unreg',
         panelCollapsed: !!rl.panelCollapsed
@@ -935,30 +1027,52 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
 
   const execTrajReEvent = (yr, age, calYear) => {
     reTransitioned = true;
-    const depObj = projectReDepositAtCalYear(reSnap, rl, calYear);
-    const targetDeposit = depObj.deposit;
+    const depRes = calcDepositIncreaseReserveAtCalYear(reSnap, rl, calYear);
+    const targetDeposit = depRes.targetDeposit;
+    const reserveAvail = depRes.total;
+    const useDepRes = !!rl.useDepReserve;
     const salePrice = Math.round(reSnap.reMarketVal * Math.pow(1 + (Number(rl.reGrowthPct) || 0) / 100, yr));
     if (reMode === 'sell') {
       const sellCost = Math.round(salePrice * ((Number(rl.sellCostPct) || 0) / 100));
       const netProceeds = Math.max(0, salePrice - targetDeposit - sellCost);
-      npBal += netProceeds;
+      const usedDepReserve = useDepRes ? reserveAvail : 0;
+      const depReserveLeftover = useDepRes ? 0 : reserveAvail;
+      npBal += netProceeds + usedDepReserve;
       rePostSellRentAnn = Math.max(0, Number(rl.postSellMonthlyRent) || 0) * 12;
       reEvent = {
-        mode: 'sell', age, calYear, renewals: depObj.renewals, targetDeposit, salePrice, sellCost, netProceeds,
-        returnAmt: targetDeposit, usedNp: 0, usedIsa: 0, loanCreated: 0, loanPmtM: 0, remainingDeposit: 0,
+        mode: 'sell', age, calYear, renewals: depRes.renewals, targetDeposit, salePrice, sellCost, netProceeds,
+        returnAmt: targetDeposit, usedDepReserve, depReserveLeftover, usedNp: 0, usedIsa: 0, loanCreated: 0, loanPmtM: 0, remainingDeposit: 0,
+        altLoanCreated: 0, altLoanPmtM: 0, depReserve: depRes, useDepReserve: useDepRes,
         grossMonthlyRent: 0, netMonthlyRentPre: 0, netMonthlyRentPost: 0, rentTaxPre: 0, rentTaxPost: 0,
         isRentOver20M: false, postSellMonthlyRent: Math.round(rePostSellRentAnn / 12)
       };
     } else {
       const ratio = reMode === 'live_in' ? 100 : Math.max(0, Math.min(100, Number(rl.convertRatioPct) || 0));
       const returnAmt = Math.round(targetDeposit * (ratio / 100));
-      const usedNp = Math.min(Math.max(0, npBal), returnAmt);
+      const npBefore = Math.max(0, npBal);
+      const isaBefore = Math.max(0, bal.isa || 0);
+
+      const usedDepReserve = useDepRes ? Math.min(reserveAvail, returnAmt) : 0;
+      const depReserveLeftover = Math.max(0, reserveAvail - usedDepReserve);
+      let rem = Math.max(0, returnAmt - usedDepReserve);
+      const usedNp = Math.min(npBefore, rem);
       npBal -= usedNp;
-      let rem = returnAmt - usedNp;
-      const usedIsa = rl.fundingOrder === 'nonpen_then_isa' ? Math.min(Math.max(0, bal.isa || 0), rem) : 0;
+      rem -= usedNp;
+      const usedIsa = rl.fundingOrder === 'nonpen_then_isa' ? Math.min(isaBefore, rem) : 0;
       if (usedIsa > 0) bal.isa = Math.max(0, Math.round((bal.isa || 0) - usedIsa));
       rem -= usedIsa;
       const loanCreated = Math.max(0, Math.round(rem));
+
+      // 비교용(토글 반대 상태) 동일 시점 대출 역산
+      const altRes = useDepRes ? 0 : Math.min(reserveAvail, returnAmt);
+      let altRem = Math.max(0, returnAmt - altRes);
+      const altUsedNp = Math.min(npBefore, altRem);
+      altRem -= altUsedNp;
+      const altUsedIsa = rl.fundingOrder === 'nonpen_then_isa' ? Math.min(isaBefore, altRem) : 0;
+      altRem -= altUsedIsa;
+      const altLoanCreated = Math.max(0, Math.round(altRem));
+      const altLoanPmtM = calcAmortizedMonthlyPayment(altLoanCreated, rl.loanRatePct, rl.loanYears);
+
       let loanPmtM = 0;
       if (loanCreated > 0) {
         reLoanBal = loanCreated;
@@ -979,8 +1093,10 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
         reNetRentAnnPost = taxPost.netAnnual;
       }
       reEvent = {
-        mode: reMode, age, calYear, renewals: depObj.renewals, targetDeposit, salePrice,
-        returnAmt, usedNp: Math.round(usedNp), usedIsa: Math.round(usedIsa), loanCreated, loanPmtM,
+        mode: reMode, age, calYear, renewals: depRes.renewals, targetDeposit, salePrice,
+        returnAmt, usedDepReserve: Math.round(usedDepReserve), depReserveLeftover: Math.round(depReserveLeftover),
+        usedNp: Math.round(usedNp), usedIsa: Math.round(usedIsa), loanCreated, loanPmtM,
+        altLoanCreated, altLoanPmtM, depReserve: depRes, useDepReserve: useDepRes,
         loanEndAge: reLoanEndAge, remainingDeposit: Math.max(0, targetDeposit - returnAmt),
         grossMonthlyRent, netMonthlyRentPre: Math.round(reNetRentAnnPre / 12), netMonthlyRentPost: Math.round(reNetRentAnnPost / 12),
         rentTaxPre: taxPre.tax, rentTaxPost: taxPost.tax, isRentOver20M: taxPost.isOver20M, postSellMonthlyRent: 0
@@ -1332,30 +1448,40 @@ function simulateReLinkedPureFin(cfg, reSnap, liqAssets, autoBuckets, dcNps, buc
 
   const triggerReEvent = (yr, age, calYear) => {
     transitioned = true;
-    const depObj = projectReDepositAtCalYear(reSnap, rl, calYear);
-    const targetDeposit = depObj.deposit;
+    const depRes = calcDepositIncreaseReserveAtCalYear(reSnap, rl, calYear);
+    const targetDeposit = depRes.targetDeposit;
+    const reserveAvail = depRes.total;
+    const useDepRes = !!rl.useDepReserve;
     const salePrice = Math.round(reSnap.reMarketVal * Math.pow(1 + (Number(rl.reGrowthPct) || 0) / 100, yr));
 
     if (mode === 'sell') {
       const sellCost = Math.round(salePrice * ((Number(rl.sellCostPct) || 0) / 100));
       const netProceeds = Math.max(0, salePrice - targetDeposit - sellCost);
-      npBal += netProceeds;
+      const usedDepReserve = useDepRes ? reserveAvail : 0;
+      const depReserveLeftover = useDepRes ? 0 : reserveAvail;
+      npBal += netProceeds + usedDepReserve;
       remDepositAfter = 0;
       activePostSellRentM = Math.max(0, Number(rl.postSellMonthlyRent) || 0);
       reEvent = {
         mode: 'sell',
         age,
         calYear,
-        renewals: depObj.renewals,
+        renewals: depRes.renewals,
         targetDeposit,
         salePrice,
         sellCost,
         netProceeds,
         returnAmt: targetDeposit,
+        usedDepReserve: Math.round(usedDepReserve),
+        depReserveLeftover: Math.round(depReserveLeftover),
         usedNp: 0,
         usedIsa: 0,
         loanCreated: 0,
         loanPmtM: 0,
+        altLoanCreated: 0,
+        altLoanPmtM: 0,
+        depReserve: depRes,
+        useDepReserve: useDepRes,
         remainingDeposit: 0,
         grossMonthlyRent: 0,
         netMonthlyRentPre: 0,
@@ -1368,13 +1494,30 @@ function simulateReLinkedPureFin(cfg, reSnap, liqAssets, autoBuckets, dcNps, buc
     } else {
       const ratio = mode === 'live_in' ? 100 : Math.max(0, Math.min(100, Number(rl.convertRatioPct) || 0));
       const returnAmt = Math.round(targetDeposit * (ratio / 100));
-      const usedNp = Math.min(Math.max(0, npBal), returnAmt);
+      const npBefore = Math.max(0, npBal);
+      const isaBefore = Math.max(0, isaBal);
+
+      const usedDepReserve = useDepRes ? Math.min(reserveAvail, returnAmt) : 0;
+      const depReserveLeftover = Math.max(0, reserveAvail - usedDepReserve);
+      let rem = Math.max(0, returnAmt - usedDepReserve);
+      const usedNp = Math.min(npBefore, rem);
       npBal -= usedNp;
-      let rem = returnAmt - usedNp;
-      const usedIsa = rl.fundingOrder === 'nonpen_then_isa' ? Math.min(Math.max(0, isaBal), rem) : 0;
+      rem -= usedNp;
+      const usedIsa = rl.fundingOrder === 'nonpen_then_isa' ? Math.min(isaBefore, rem) : 0;
       isaBal -= usedIsa;
       rem -= usedIsa;
       const loanCreated = Math.max(0, Math.round(rem));
+
+      // 비교용(토글 반대 상태) 동일 시점 대출 역산
+      const altRes = useDepRes ? 0 : Math.min(reserveAvail, returnAmt);
+      let altRem = Math.max(0, returnAmt - altRes);
+      const altUsedNp = Math.min(npBefore, altRem);
+      altRem -= altUsedNp;
+      const altUsedIsa = rl.fundingOrder === 'nonpen_then_isa' ? Math.min(isaBefore, altRem) : 0;
+      altRem -= altUsedIsa;
+      const altLoanCreated = Math.max(0, Math.round(altRem));
+      const altLoanPmtM = calcAmortizedMonthlyPayment(altLoanCreated, rl.loanRatePct, rl.loanYears);
+
       if (loanCreated > 0) {
         loanBal = loanCreated;
         loanPmtM = calcAmortizedMonthlyPayment(loanCreated, rl.loanRatePct, rl.loanYears);
@@ -1400,14 +1543,20 @@ function simulateReLinkedPureFin(cfg, reSnap, liqAssets, autoBuckets, dcNps, buc
         mode,
         age,
         calYear,
-        renewals: depObj.renewals,
+        renewals: depRes.renewals,
         targetDeposit,
         salePrice,
         returnAmt,
+        usedDepReserve: Math.round(usedDepReserve),
+        depReserveLeftover: Math.round(depReserveLeftover),
         usedNp: Math.round(usedNp),
         usedIsa: Math.round(usedIsa),
         loanCreated,
         loanPmtM,
+        altLoanCreated,
+        altLoanPmtM,
+        depReserve: depRes,
+        useDepReserve: useDepRes,
         loanEndAge,
         remainingDeposit: remDepositAfter,
         grossMonthlyRent,
@@ -2168,6 +2317,9 @@ function buildFireAiContextAndInsights(ctx) {
       rentCardColor = 'var(--col-purple)';
       rentCardLines.push(`<strong>매각 시나리오 (${reEvt.age}세 · ${reEvt.calYear}년):</strong> 예상 시세 <strong>${fmtCompact(reEvt.salePrice)}</strong>에서 보증금(${fmtCompact(reEvt.targetDeposit)})·비용(${fmtCompact(reEvt.sellCost)})을 차감한 <strong>순현금 ${fmtCompact(reEvt.netProceeds)}</strong>이 비연금 금융자산에 합산됩니다.`);
       rentCardLines.push(`매각 후 <strong>재산 건보료는 0원</strong>이 되며, 대신 임차 월세 <strong>월 ${fmtCompact(reEvt.postSellMonthlyRent)}</strong>가 은퇴 지출에 반영됩니다.`);
+      if (reEvt.depReserve && reEvt.depReserve.principal > 0) {
+        rentCardLines.push(`<strong>예상 증액보증금 (${reEvt.useDepReserve ? '합산 반영' : '별도 표기'}):</strong> 미계약 추정 원금 ${fmtCompact(reEvt.depReserve.principal)} (연 ${reEvt.depReserve.ratePct}% 운용 시 <strong>${fmtCompact(reEvt.depReserve.total)}</strong>) → 합산 가용현금 <strong>+${fmtCompact(reEvt.netProceeds + reEvt.depReserve.total)}</strong>.`);
+      }
     } else if (reEvt.mode === 'live_in') {
       rentCardBadge = reEvt.loanCreated > 0 ? `퇴거대출 ${fmtCompact(reEvt.loanCreated)}` : '자체 현금 입주';
       rentCardColor = reEvt.loanCreated > 0 ? '#d97706' : 'var(--col-income)';
@@ -2176,6 +2328,9 @@ function buildFireAiContextAndInsights(ctx) {
         rentCardLines.push(`부족분 <strong>${fmtCompact(reEvt.loanCreated)}</strong>은 퇴거자금대출(연 ${cfg.reLink.loanRatePct}% · ${cfg.reLink.loanYears}년)로 전환되어 <strong>월 ${fmtCompact(reEvt.loanPmtM)}</strong> 원리금이 발생합니다. 은퇴 전 DSR이 살아있을 때 입주하거나 보증금 상승(계약당 ${cfg.reLink.depositEscalationPct}%) 대비 비연금 저축 비중을 점검하세요.`);
       } else {
         rentCardLines.push(`대출 없이 보유 금융자산만으로 보증금 전액 반환이 가능합니다.`);
+      }
+      if (reEvt.depReserve && reEvt.depReserve.principal > 0) {
+        rentCardLines.push(`<strong>예상 증액보증금 (${reEvt.useDepReserve ? '충당 반영' : '별도 표기'}):</strong> 미계약 추정 원금 ${fmtCompact(reEvt.depReserve.principal)}을 연 ${reEvt.depReserve.ratePct}%로 굴릴 시 <strong>${fmtCompact(reEvt.depReserve.total)}</strong>${!reEvt.useDepReserve ? ` (충당 가정 시 대출 <strong>${fmtCompact(reEvt.altLoanCreated)}</strong> · 월 ${fmtCompact(reEvt.altLoanPmtM)})` : ''}.`);
       }
     } else {
       rentCardBadge = `월세전환 ${cfg.reLink.convertRatioPct}% · 월 ${fmtCompact(reEvt.netMonthlyRentPost)}`;
@@ -2187,6 +2342,9 @@ function buildFireAiContextAndInsights(ctx) {
         rentCardLines.push(`반환액은 비연금 <strong>${fmtCompact(reEvt.usedNp)}</strong>${cfg.reLink.fundingOrder === 'nonpen_then_isa' ? ` + ISA <strong>${fmtCompact(reEvt.usedIsa)}</strong>` : ''}로 충당되며 대출 없이 월세가 확보됩니다. (세금 설정: ${cfg.reLink.taxMode === 'exempt' ? '1주택 비과세' : `분리과세 15.4% · 연 ${fmtCompact(reEvt.rentTaxPost)}`})`);
       } else {
         rentCardLines.push(`현재 전세(전환 0%) 유지 설정입니다. 월세 전환 슬라이더를 올려 보증금 축소와 월세 현금흐름의 손익분기점을 비교해 보세요.`);
+      }
+      if (reEvt.depReserve && reEvt.depReserve.principal > 0) {
+        rentCardLines.push(`<strong>예상 증액보증금 (${reEvt.useDepReserve ? '충당 반영' : '별도 표기'}):</strong> 미계약 추정 원금 ${fmtCompact(reEvt.depReserve.principal)} (연 ${reEvt.depReserve.ratePct}% 운용 시 <strong>${fmtCompact(reEvt.depReserve.total)}</strong>)은 비연금 잔고와 분리 관리 중입니다.`);
       }
     }
   } else if (effRent > 0 && rentGap > 0) {
@@ -3151,16 +3309,26 @@ function renderGoalRetirementTab() {
   const reDepIsMan = rl.depositManual !== null && rl.depositManual !== undefined;
   const reDepDispMan = Math.round(((reDepIsMan ? rl.depositManual : reSnap.baseDeposit) || 0) / 10000);
   const reModeLabelMap = { rental: '임대 유지 (전·월세 전환)', live_in: '실거주 입주 (전액 반환)', sell: '은퇴/지정시점 매각 (현금화)' };
+  const depRateInfo = getEffectiveDepReserveRatePct(rl, reSnap);
+  const reDepResInfo = (isReLinked && reEvt && reEvt.depReserve)
+    ? reEvt.depReserve
+    : calcDepositIncreaseReserveAtCalYear(reSnap, rl, reSnap.baseYear + Math.max(0, (Number(rl.actionAge) || cfg.retireAge) - cfg.curAge));
+
   const reSummaryPills = [];
+  let reDepReserveBarHtml = '';
   if (isReLinked && reEvt) {
     reSummaryPills.push(`<span style="font-weight:700; color:var(--text);">순수 금융자산 <strong>${fmtCompact(liqAssets.pureFinNetWorth)}</strong> <span style="color:var(--text-muted); font-weight:500;">(비연금 ${fmtCompact(liqAssets.nonPenNet)} + ISA ${fmtCompact(liqAssets.isaCur)} + 연금 ${fmtCompact(liqAssets.penCur)} · 부동산 지분 ${fmtCompact(reCurrentEquity)} 분리)</span></span>`);
     if (reEvt.mode === 'sell') {
-      reSummaryPills.push(`<span style="color:var(--col-income); font-weight:800;">${reEvt.age}세(${reEvt.calYear}) 예상매각 ${fmtCompact(reEvt.salePrice)} − 보증금 ${fmtCompact(reEvt.targetDeposit)} − 비용 ${fmtCompact(reEvt.sellCost)} = 순현금 +${fmtCompact(reEvt.netProceeds)}</span>`);
+      const sellResTxt = (reEvt.useDepReserve && reEvt.usedDepReserve > 0)
+        ? ` + 예상증액보증금 ${fmtCompact(reEvt.usedDepReserve)} = 총 +${fmtCompact(reEvt.netProceeds + reEvt.usedDepReserve)}`
+        : ` = 순현금 +${fmtCompact(reEvt.netProceeds)}`;
+      reSummaryPills.push(`<span style="color:var(--col-income); font-weight:800;">${reEvt.age}세(${reEvt.calYear}) 예상매각 ${fmtCompact(reEvt.salePrice)} − 보증금 ${fmtCompact(reEvt.targetDeposit)} − 비용 ${fmtCompact(reEvt.sellCost)}${sellResTxt}</span>`);
       reSummaryPills.push(`<span style="color:var(--col-expense); font-weight:700;">매각 후 임차 월세 ${fmtCompact(reEvt.postSellMonthlyRent)} · 재산 건보료 0원</span>`);
     } else {
       reSummaryPills.push(`<span style="color:var(--col-asset); font-weight:800;">${reEvt.age}세(${reEvt.calYear}) 예상보증금 ${fmtCompact(reEvt.targetDeposit)}${reEvt.renewals > 0 ? ` (${reEvt.renewals}회×${rl.depositEscalationPct}%)` : ''}</span>`);
       if (reEvt.returnAmt > 0) {
-        reSummaryPills.push(`<span style="color:#d97706; font-weight:800;">반환 ${fmtCompact(reEvt.returnAmt)} = 비연금 ${fmtCompact(reEvt.usedNp)}${rl.fundingOrder === 'nonpen_then_isa' ? ` + ISA ${fmtCompact(reEvt.usedIsa)}` : ''}${reEvt.loanCreated > 0 ? ` + 대출 ${fmtCompact(reEvt.loanCreated)} (월 ${fmtCompact(reEvt.loanPmtM)})` : ''}</span>`);
+        const resPartTxt = (reEvt.useDepReserve && reEvt.usedDepReserve > 0) ? `예상증액 ${fmtCompact(reEvt.usedDepReserve)} + ` : '';
+        reSummaryPills.push(`<span style="color:#d97706; font-weight:800;">반환 ${fmtCompact(reEvt.returnAmt)} = ${resPartTxt}비연금 ${fmtCompact(reEvt.usedNp)}${rl.fundingOrder === 'nonpen_then_isa' ? ` + ISA ${fmtCompact(reEvt.usedIsa)}` : ''}${reEvt.loanCreated > 0 ? ` + 대출 ${fmtCompact(reEvt.loanCreated)} (월 ${fmtCompact(reEvt.loanPmtM)})` : ''}</span>`);
       } else {
         reSummaryPills.push(`<span style="color:var(--text-muted); font-weight:700;">보증금 전액 유지(반환 0원)</span>`);
       }
@@ -3169,6 +3337,51 @@ function renderGoalRetirementTab() {
       } else {
         reSummaryPills.push(`<span style="color:var(--col-purple); font-weight:700;">실거주 입주 · 잔여 보증금 0원 · 임대 건보료 0원</span>`);
       }
+    }
+
+    // 예상 증액보증금 전용 표기 바 (미계약 추정 증액분 · 비연금 잔고와 분리) (v37.26)
+    if (reDepResInfo.principal > 0 || reDepResInfo.schedDiff > 0) {
+      const rateTag = reDepResInfo.isAutoRate
+        ? `연 ${reDepResInfo.ratePct}% (전환율 ${reDepResInfo.convRatePct}%÷2)`
+        : `연 ${reDepResInfo.ratePct}% (수동)`;
+      const resTip = reDepResInfo.events.length
+        ? reDepResInfo.events.map(ev => `${ev.calYear}년 ${ev.k}회차: 보증금 ${fmtCompact(ev.newDeposit)} (+${fmtCompact(ev.inc)}) → 누적 ${fmtCompact(ev.cumBal)}`).join('&#10;')
+        : '미계약 추정 증액 없음';
+      let compareTxt = '';
+      if (reEvt.mode === 'sell') {
+        if (!reEvt.useDepReserve && reDepResInfo.total > 0) {
+          compareTxt = `↳ 증액보증금 합산 시 가용현금: <strong>+${fmtCompact(reEvt.netProceeds + reDepResInfo.total)}</strong>`;
+        } else if (reEvt.useDepReserve) {
+          compareTxt = `↳ 미충당(보수적) 매각 순현금: <strong>+${fmtCompact(reEvt.netProceeds)}</strong>`;
+        }
+      } else if (reEvt.returnAmt > 0 && reDepResInfo.total > 0) {
+        if (!reEvt.useDepReserve) {
+          compareTxt = reEvt.altLoanCreated > 0
+            ? `↳ 충당 가정 시 대출: ${fmtCompact(reEvt.loanCreated)} → <strong style="color:var(--col-teal);">${fmtCompact(reEvt.altLoanCreated)}</strong> (월 ${fmtCompact(reEvt.altLoanPmtM)})`
+            : `↳ 충당 가정 시: <strong style="color:var(--col-income);">대출 0원 (자체 충당 가능)</strong>`;
+        } else {
+          compareTxt = reEvt.altLoanCreated > 0
+            ? `↳ 미충당(보수적) 시 대출: <strong>${fmtCompact(reEvt.altLoanCreated)}</strong> (월 ${fmtCompact(reEvt.altLoanPmtM)})`
+            : `↳ 미충당(보수적) 시에도 대출 0원`;
+        }
+      }
+      const schedTxt = reDepResInfo.schedDiff > 0
+        ? `<span style="color:var(--text-muted);" title="이미 체결된 예정 갱신 계약의 보증금 차액으로, 미계약 추정치와 별도 참고 표기됩니다.">계약예정(${reDepResInfo.schedStartYear}년) +${fmtCompact(reDepResInfo.schedDiff)} (${reDepResInfo.ratePct}% 기준 약 ${fmtCompact(reDepResInfo.schedDiffFv)})</span>`
+        : '';
+      const statusBadge = reEvt.useDepReserve
+        ? `<span style="padding:1px 6px; border-radius:999px; font-size:10px; font-weight:800; background:rgba(13,148,136,0.16); color:var(--col-teal);">반환·매각 시 충당 ON</span>`
+        : `<span style="padding:1px 6px; border-radius:999px; font-size:10px; font-weight:800; background:rgba(217,119,6,0.14); color:#d97706;">별도 표기 (비연금 미포함)</span>`;
+      reDepReserveBarHtml = `
+        <div title="${resTip}" style="padding:6px 10px; border-radius:8px; background:rgba(13,148,136,0.06); border:1px dashed rgba(13,148,136,0.38); font-size:11px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; line-height:1.45; cursor:help;">
+          <span style="font-weight:800; color:var(--col-teal);">💼 예상 증액보증금</span>
+          ${statusBadge}
+          ${reDepResInfo.principal > 0
+            ? `<span><strong style="color:var(--text);">${fmtCompact(reDepResInfo.total)}</strong> <span style="color:var(--text-muted);">(미계약 원금 ${fmtCompact(reDepResInfo.principal)} + 이자 ${fmtCompact(reDepResInfo.interest)} · ${rateTag})</span></span>`
+            : `<span style="color:var(--text-muted);">미계약 추정 증액 0원</span>`}
+          ${compareTxt ? `<span style="color:var(--text);">${compareTxt}</span>` : ''}
+          ${schedTxt ? `<span style="color:var(--border);">|</span>${schedTxt}` : ''}
+        </div>
+      `;
     }
   } else if (!reSnap.hasProperty) {
     reSummaryPills.push(`<span style="color:var(--text-muted);">등록된 보유 부동산이 없습니다. (자산 상세 › 부동산에 물건 등록 시 자동 연동)</span>`);
@@ -3211,7 +3424,7 @@ function renderGoalRetirementTab() {
             </span>
           </div>
 
-          <!-- Row 2: 보증금 · 상승률 기준 -->
+          <!-- Row 2: 보증금 · 상승률 · 전환이율 · 예상 증액 운용률 기준 -->
           <div style="display:flex; align-items:center; gap:9px; flex-wrap:wrap; font-size:11.5px; padding-top:6px; border-top:1px dashed var(--border);">
             <label>기준 보증금
               <input type="number" step="500" min="0" id="fireReDepManualInp" value="${reDepDispMan}" placeholder="${reDepAutoMan}" style="width:74px; padding:2px 5px; text-align:right; border:1px solid ${reDepIsMan ? 'var(--col-teal)' : 'var(--border)'}; border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />만원
@@ -3220,9 +3433,15 @@ function renderGoalRetirementTab() {
             ${reDepIsMan ? `<button type="button" class="btn-mini" id="fireResetReDepBtn" style="padding:1px 6px; font-size:10px;">자동복원</button>` : ''}
             <label title="예정 계약 만료 이후 2년 계약 주기마다 상승 가정">계약당(2년) 상승 <input type="number" step="0.5" min="0" max="20" id="fireReEscPctInp" value="${rl.depositEscalationPct}" style="width:46px; padding:2px 4px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
             <label>연 시세상승 <input type="number" step="0.5" min="-10" max="15" id="fireReGrowthPctInp" value="${rl.reGrowthPct}" style="width:46px; padding:2px 4px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
+            <label title="전월세 전환이율 (예상 증액보증금 기본 운용률은 이 값의 절반으로 자동 연동)">전환이율 <input type="number" step="0.1" min="0.5" max="15" id="fireReConvRateInp" value="${rl.convRatePct}" style="width:48px; padding:2px 4px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
+            <label title="미계약 예상 증액보증금 별도 운용수익률 (비우거나 '절반' 클릭 시 전환율의 절반 자동 적용)">증액 운용률
+              <input type="number" step="0.05" min="0" max="15" id="fireReDepResRateInp" value="${depRateInfo.ratePct}" style="width:52px; padding:2px 4px; text-align:right; border:1px solid ${depRateInfo.isManual ? 'var(--col-teal)' : 'var(--border)'}; border-radius:6px; background:var(--surface); color:${depRateInfo.isManual ? 'var(--col-teal)' : 'var(--text)'}; font-weight:700;" />%
+              <span style="font-size:10px; color:var(--text-muted);">${depRateInfo.isManual ? '(수동)' : '(절반)'}</span>
+            </label>
+            ${depRateInfo.isManual ? `<button type="button" class="btn-mini" id="fireResetDepResRateBtn" style="padding:1px 6px; font-size:10px;" title="전환이율의 절반(${depRateInfo.autoHalfRate}%)으로 복원">절반복원</button>` : ''}
           </div>
 
-          <!-- Row 3: 모드별 상세 컨트롤 -->
+          <!-- Row 3: 모드별 상세 컨트롤 + 예상 증액보증금 충당 토글 -->
           <div style="display:flex; align-items:center; gap:9px; flex-wrap:wrap; font-size:11.5px; padding-top:6px; border-top:1px dashed var(--border);">
             ${rl.mode === 'rental' ? `
               <label style="display:inline-flex; align-items:center; gap:5px; font-weight:800; color:var(--col-teal);">
@@ -3230,7 +3449,6 @@ function renderGoalRetirementTab() {
                 <input type="range" id="fireReConvRatioRange" min="0" max="100" step="5" value="${rl.convertRatioPct}" style="width:105px; accent-color:var(--col-teal);" />
                 <input type="number" id="fireReConvRatioInp" min="0" max="100" step="5" value="${rl.convertRatioPct}" style="width:44px; padding:2px 4px; text-align:right; border:1px solid var(--col-teal); border-radius:6px; background:var(--surface); color:var(--col-teal); font-weight:800;" />%
               </label>
-              <label>전환이율 <input type="number" step="0.1" min="0.5" max="15" id="fireReConvRateInp" value="${rl.convRatePct}" style="width:48px; padding:2px 4px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
             ` : ''}
             ${rl.mode !== 'sell' ? `
               <div style="display:inline-flex; align-items:center; gap:3px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border);">
@@ -3244,6 +3462,11 @@ function renderGoalRetirementTab() {
               <label>매도비용·양도세 <input type="number" step="0.5" min="0" max="45" id="fireReSellCostInp" value="${rl.sellCostPct}" style="width:48px; padding:2px 4px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
               <label>매각 후 임차 월세 <input type="number" step="10" min="0" id="fireRePostSellRentInp" value="${Math.round((rl.postSellMonthlyRent || 0) / 10000)}" style="width:62px; padding:2px 5px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />만원</label>
             `}
+            <div style="display:inline-flex; align-items:center; gap:3px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border);" title="미계약 예상 증액보증금은 비연금 잔고에 합산하지 않고 별도 추적됩니다">
+              <span style="font-size:10px; color:var(--text-muted); padding:0 4px;">예상증액</span>
+              <button type="button" class="btn-mini ${!rl.useDepReserve ? 'accent' : ''}" data-fire-usedepres="off" style="padding:2px 6px; font-size:10.5px; border:none;">별도 표기</button>
+              <button type="button" class="btn-mini ${rl.useDepReserve ? 'accent' : ''}" data-fire-usedepres="on" style="padding:2px 6px; font-size:10.5px; border:none; ${rl.useDepReserve ? 'background:var(--col-teal); color:#fff;' : ''}">반환·매각 시 충당</button>
+            </div>
             ${rl.mode === 'rental' ? `
               <div style="display:inline-flex; align-items:center; gap:3px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border);">
                 <button type="button" class="btn-mini ${rl.taxMode !== 'taxable' ? 'accent' : ''}" data-fire-retax="exempt" style="padding:2px 6px; font-size:10.5px; border:none;" title="1주택 기준시가 12억 이하 비과세(소득세 0원 · 건보료 소득 제외)">비과세(12억↓)</button>
@@ -3260,6 +3483,7 @@ function renderGoalRetirementTab() {
           <div style="padding:6px 10px; border-radius:8px; background:var(--surface-2); font-size:11px; display:flex; gap:10px; flex-wrap:wrap; align-items:center; line-height:1.45;">
             ${reSummaryPills.join('<span style="color:var(--border);">|</span>')}
           </div>
+          ${reDepReserveBarHtml}
         </div>
       ` : `
         <div style="font-size:11px; color:var(--text-muted); margin-top:4px;">${reSummaryPills.slice(0, 2).join(' · ')}</div>
@@ -3547,6 +3771,21 @@ function renderGoalRetirementTab() {
     if (ratioEl) nextRl.convertRatioPct = Math.max(0, Math.min(100, Number(ratioEl.value) || 0));
     const crEl = document.getElementById('fireReConvRateInp');
     if (crEl) nextRl.convRatePct = Math.max(0.5, Math.min(15, Number(crEl.value) || reSnap.defaultConvRate || 4.5));
+    const drrEl = document.getElementById('fireReDepResRateInp');
+    if (drrEl) {
+      const rawR = String(drrEl.value || '').trim();
+      const autoHalf = Number(((nextRl.convRatePct || reSnap.defaultConvRate || 4.5) * 0.5).toFixed(2));
+      if (rawR === '') {
+        nextRl.depReserveRateManual = null;
+      } else {
+        const valR = Math.max(0, Math.min(15, Number(Number(rawR).toFixed(2)) || 0));
+        if (nextRl.depReserveRateManual === null && Math.abs(valR - autoHalf) < 0.01) {
+          nextRl.depReserveRateManual = null;
+        } else {
+          nextRl.depReserveRateManual = valR;
+        }
+      }
+    }
     const lrEl = document.getElementById('fireReLoanRateInp');
     if (lrEl) nextRl.loanRatePct = Math.max(0.5, Math.min(15, Number(lrEl.value) || 4.0));
     const lyEl = document.getElementById('fireReLoanYearsInp');
@@ -3594,6 +3833,35 @@ function renderGoalRetirementTab() {
       renderGoalRetirementTab();
     });
   }
+
+  const reResetDepResRateBtn = document.getElementById('fireResetDepResRateBtn');
+  if (reResetDepResRateBtn) {
+    reResetDepResRateBtn.addEventListener('click', () => {
+      saveReLinkFromDom({ depReserveRateManual: null });
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+      if (typeof showToast === 'function') {
+        const autoHalf = Number(((cfg.reLink.convRatePct || 4.5) * 0.5).toFixed(2));
+        showToast(`예상 증액보증금 운용률을 전환율의 절반(${autoHalf}%)으로 복원했습니다.`);
+      }
+    });
+  }
+
+  container.querySelectorAll('[data-fire-usedepres]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextUse = btn.dataset.fireUsedepres === 'on';
+      saveReLinkFromDom({ useDepReserve: nextUse });
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+      if (typeof showToast === 'function') {
+        showToast(nextUse
+          ? '예상 증액보증금을 반환·매각 시점에 별도 버킷에서 충당하도록 반영했습니다.'
+          : '예상 증액보증금을 비연금 잔고와 분리해 별도 표기만 하도록 전환했습니다.');
+      }
+    });
+  });
 
   container.querySelectorAll('[data-fire-remode]').forEach(btn => {
     btn.addEventListener('click', () => {
