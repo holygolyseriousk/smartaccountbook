@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.27 · 실거주 입주 시점별 저축 배분 역산 테이블 & 원클릭 배분 적용) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.29 · 모바일(768px↓) 간편보기 자동 전환(간편/상세 토글 · 핵심 KPI 2칸 · 진단카드 기본 접힘) & 숨김 설정값 보존) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -2101,6 +2101,42 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
 let _lastFireModalCtx = null;
 let _fireChartSelectedKeys = []; // [] = 전체 6계좌 선택
 let _fireChartViewStyle = 'compare'; // 'compare' (개별 비교) | 'sum' (선택 합산)
+let _fireViewModeOverride = 'auto';  // 'auto' | 'simple' | 'detail' (세션 전용: 기기 간 백업 충돌 방지)
+let _fireSimpleAiCardsOpen = false;  // 간편보기 AI 정량 진단 카드 4개 기본 접힘 (v37.29)
+let _fireDetailAiCardsOpen = true;   // 상세보기 AI 정량 진단 카드 4개 기본 펼침 (v37.29)
+let _fireLastAutoIsSimple = null;
+let _fireResizeBound = false;
+
+function isFireMobileViewport() {
+  if (typeof isTabletDateMode === 'function') return !isTabletDateMode();
+  return typeof window !== 'undefined' && window.innerWidth < 768;
+}
+
+function isFireSimpleView() {
+  if (_fireViewModeOverride === 'simple') return true;
+  if (_fireViewModeOverride === 'detail') return false;
+  return isFireMobileViewport();
+}
+
+function ensureFireResizeListener() {
+  if (_fireResizeBound || typeof window === 'undefined') return;
+  _fireResizeBound = true;
+  let timer = null;
+  window.addEventListener('resize', () => {
+    if (_fireViewModeOverride !== 'auto') return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      const nextIsSimple = isFireMobileViewport();
+      if (_fireLastAutoIsSimple !== null && nextIsSimple === _fireLastAutoIsSimple) return;
+      const el = document.getElementById('goalAnalysisContainer');
+      if (!el || el.style.display === 'none' || el.offsetParent === null) {
+        _fireLastAutoIsSimple = nextIsSimple;
+        return;
+      }
+      renderGoalRetirementTab();
+    }, 180);
+  });
+}
 
 function closeFireBucketTrendModal() {
   const overlay = document.getElementById('fireBucketTrendModal');
@@ -2819,6 +2855,10 @@ async function runFireGeminiDeepAnalysis(aiPayloadSummary) {
 function renderGoalRetirementTab() {
   const container = document.getElementById('goalAnalysisContainer');
   if (!container) return;
+  ensureFireResizeListener();
+  const isSimpleView = isFireSimpleView();
+  if (_fireViewModeOverride === 'auto') _fireLastAutoIsSimple = isSimpleView;
+  const aiCardsOpen = isSimpleView ? _fireSimpleAiCardsOpen : _fireDetailAiCardsOpen;
 
   const { currentYear: y, currentMonth: m } = state;
   const totalAsset = typeof getSectionTotal === 'function' ? getSectionTotal('asset', y, m) : 0;
@@ -3198,14 +3238,16 @@ function renderGoalRetirementTab() {
 
     // 계좌 다중 선택 칩 (중복 선택 가능 · 비교/합산 + 국민연금 수입 토글)
     const focusChips = [
-      `<button type="button" data-fire-chart-focus="all" style="padding:3px 8px; border-radius:999px; font-size:11px; font-weight:800; cursor:pointer; border:1px solid ${isAllSelected ? 'var(--col-asset)' : 'var(--border)'}; background:${isAllSelected ? 'var(--col-asset)' : 'var(--surface-2)'}; color:${isAllSelected ? '#fff' : 'var(--text)'};">전체 6계좌</button>`,
+      `<button type="button" data-fire-chart-focus="all" style="padding:${isSimpleView ? '2px 7px' : '3px 8px'}; border-radius:999px; font-size:${isSimpleView ? '10.5px' : '11px'}; font-weight:800; cursor:pointer; white-space:nowrap; flex-shrink:0; border:1px solid ${isAllSelected ? 'var(--col-asset)' : 'var(--border)'}; background:${isAllSelected ? 'var(--col-asset)' : 'var(--surface-2)'}; color:${isAllSelected ? '#fff' : 'var(--text)'};">${isSimpleView ? '전체' : '전체 6계좌'}</button>`,
       ...traj.priorityOrder.map(k => {
         const mObj = FIRE_BUCKET_META.find(x => x.key === k);
         const st = traj.stats[k] || {};
         const prio = cfg.buckets[k] ? cfg.buckets[k].priority : '';
         const isOn = !isAllSelected && selectedKeys.includes(k);
-        const depTxt = st.depletedAge ? `${st.depletedAge}세 고갈` : (st.retireBal > 0 ? `${cfg.lifeExpectancy}세 유지` : '잔액없음');
-        return `<button type="button" data-fire-chart-focus="${k}" title="클릭하여 중복 선택/해제" style="padding:3px 8px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; border:1px solid ${mObj.col}; background:${isOn ? mObj.col : 'var(--surface)'}; color:${isOn ? '#fff' : 'var(--text)'}; display:inline-flex; align-items:center; gap:4px;"><span style="width:7px; height:7px; border-radius:50%; background:${isOn ? '#fff' : mObj.col}; display:inline-block;"></span><span>${prio}.${mObj.shortName}</span><span style="font-size:10px; opacity:0.85;">(${depTxt})</span></button>`;
+        const depTxt = isSimpleView
+          ? (st.depletedAge ? `${st.depletedAge}세` : (st.retireBal > 0 ? '유지' : '-'))
+          : (st.depletedAge ? `${st.depletedAge}세 고갈` : (st.retireBal > 0 ? `${cfg.lifeExpectancy}세 유지` : '잔액없음'));
+        return `<button type="button" data-fire-chart-focus="${k}" title="클릭하여 중복 선택/해제" style="padding:${isSimpleView ? '2px 7px' : '3px 8px'}; border-radius:999px; font-size:${isSimpleView ? '10.5px' : '11px'}; font-weight:700; cursor:pointer; white-space:nowrap; flex-shrink:0; border:1px solid ${mObj.col}; background:${isOn ? mObj.col : 'var(--surface)'}; color:${isOn ? '#fff' : 'var(--text)'}; display:inline-flex; align-items:center; gap:3px;"><span style="width:6.5px; height:6.5px; border-radius:50%; background:${isOn ? '#fff' : mObj.col}; display:inline-block;"></span><span>${prio}.${mObj.shortName}</span><span style="font-size:9.5px; opacity:0.85;">(${depTxt})</span></button>`;
       })
     ].join('');
 
@@ -3217,7 +3259,7 @@ function renderGoalRetirementTab() {
     lifeChartSubFooterHtml = `
       <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border); display:flex; flex-direction:column; gap:7px;">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
-          <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">${focusChips}</div>
+          <div style="display:flex; gap:5px; flex-wrap:${isSimpleView ? 'nowrap' : 'wrap'}; ${isSimpleView ? 'overflow-x:auto; max-width:100%; padding-bottom:2px; -webkit-overflow-scrolling:touch;' : ''} align-items:center;">${focusChips}</div>
           <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
             ${selectedKeys.length > 1 ? `
               <div style="display:inline-flex; gap:3px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border);">
@@ -3229,14 +3271,21 @@ function renderGoalRetirementTab() {
             <button type="button" class="btn-mini" data-fb-open-modal="${modalOpenKey}" style="font-size:10.5px;">🔍 상세표 모달</button>
           </div>
         </div>
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:6px 10px; border-radius:8px; background:var(--surface-2); font-size:11px; color:var(--text-muted);">
-          <span><strong style="color:var(--text);">선택 합산 (${selNamesTxt}):</strong> 현재 <strong style="color:var(--text);">${fmtCompact(combCurBal)}</strong> → ${cfg.retireAge}세 <strong style="color:var(--col-asset);">${fmtCompact(combRetireBal)}</strong> · ${combDepletedAge ? `<strong style="color:var(--col-expense);">${combDepletedAge}세 모두 고갈</strong>` : `<strong style="color:var(--col-income);">${cfg.lifeExpectancy}세 유지 (${fmtCompact(combEndBal)})</strong>`} · 누적출금 <strong>${fmtCompact(combTotalDraw)}</strong></span>
-          <span style="display:inline-flex; gap:10px; flex-wrap:wrap; align-items:center;">
-            <span style="color:var(--col-asset); font-weight:800;">연금수입 월 ${fmtCompact(bridgePensionMonthly)} → ${cfg.npsStartAge}세+ 월 ${fmtCompact(post65PensionMonthly)}</span>
-            ${showNpsBar ? `<span style="color:${npsBarCol}; font-weight:800;">(국민연금 월 ${fmtCompact(effNpsMonthly)})</span>` : ''}
-            <span title="${nhiTooltip}" style="color:var(--col-expense); font-weight:800; cursor:help;">예상 건보료 연 ${fmtCompact(nhiBridge.annualTotal)} → ${cfg.npsStartAge}세+ 연 ${fmtCompact(nhiPost65.annualTotal)}</span>
-          </span>
-        </div>
+        ${isSimpleView ? `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; padding:5px 8px; border-radius:8px; background:var(--surface-2); font-size:10.5px; color:var(--text-muted);">
+            <span><strong style="color:var(--text);">${selNamesTxt}:</strong> ${fmtCompact(combCurBal)} → ${cfg.retireAge}세 <strong style="color:var(--col-asset);">${fmtCompact(combRetireBal)}</strong> (${combDepletedAge ? `<strong style="color:var(--col-expense);">${combDepletedAge}세 고갈</strong>` : `<strong style="color:var(--col-income);">${cfg.lifeExpectancy}세 유지</strong>`})</span>
+            <span style="color:var(--col-expense); font-weight:700;">건보 연 ${fmtCompact(nhiBridge.annualTotal)}→${fmtCompact(nhiPost65.annualTotal)}</span>
+          </div>
+        ` : `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:6px 10px; border-radius:8px; background:var(--surface-2); font-size:11px; color:var(--text-muted);">
+            <span><strong style="color:var(--text);">선택 합산 (${selNamesTxt}):</strong> 현재 <strong style="color:var(--text);">${fmtCompact(combCurBal)}</strong> → ${cfg.retireAge}세 <strong style="color:var(--col-asset);">${fmtCompact(combRetireBal)}</strong> · ${combDepletedAge ? `<strong style="color:var(--col-expense);">${combDepletedAge}세 모두 고갈</strong>` : `<strong style="color:var(--col-income);">${cfg.lifeExpectancy}세 유지 (${fmtCompact(combEndBal)})</strong>`} · 누적출금 <strong>${fmtCompact(combTotalDraw)}</strong></span>
+            <span style="display:inline-flex; gap:10px; flex-wrap:wrap; align-items:center;">
+              <span style="color:var(--col-asset); font-weight:800;">연금수입 월 ${fmtCompact(bridgePensionMonthly)} → ${cfg.npsStartAge}세+ 월 ${fmtCompact(post65PensionMonthly)}</span>
+              ${showNpsBar ? `<span style="color:${npsBarCol}; font-weight:800;">(국민연금 월 ${fmtCompact(effNpsMonthly)})</span>` : ''}
+              <span title="${nhiTooltip}" style="color:var(--col-expense); font-weight:800; cursor:help;">예상 건보료 연 ${fmtCompact(nhiBridge.annualTotal)} → ${cfg.npsStartAge}세+ 연 ${fmtCompact(nhiPost65.annualTotal)}</span>
+            </span>
+          </div>
+        `}
       </div>
     `;
   }
@@ -3804,234 +3853,334 @@ function renderGoalRetirementTab() {
     </div>
   `;
 
+  // v37.29 간편보기 전용 부동산·보증금 적용 상태 1줄 배지 & 뷰 토글 HTML
+  const reStatusShort = (() => {
+    if (!isReLinked || !reEvt) return '연동 OFF · 총순자산 기준';
+    if (reEvt.mode === 'sell') return `순수금융 · ${reEvt.age}세 매각`;
+    if (reEvt.mode === 'live_in') return `순수금융 · ${reEvt.age}세 실거주(${fmtCompact(reEvt.targetDeposit)})`;
+    return `순수금융 · 임대 유지(전환 ${rl.convertRatioPct}% · ${reEvt.age}세)`;
+  })();
+  const viewModeToggleHtml = `
+    <div style="display:inline-flex; gap:2px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border); flex-shrink:0;" title="${_fireViewModeOverride === 'auto' ? '자동 감지 (768px 미만 간편보기 · 클릭해 수동 전환)' : '수동 전환 중'}">
+      <button type="button" class="btn-mini ${isSimpleView ? 'accent' : ''}" data-fire-viewmode="simple" style="padding:2px 7px; font-size:10.5px; border:none;">간편</button>
+      <button type="button" class="btn-mini ${!isSimpleView ? 'accent' : ''}" data-fire-viewmode="detail" style="padding:2px 7px; font-size:10.5px; border:none;">상세</button>
+    </div>
+  `;
+
   container.innerHTML = `
-    <!-- 전략 프리셋 바 -->
-    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px; padding:8px 12px; background:var(--surface); border:1px solid var(--border); border-radius:12px;">
-      <span style="font-size:12px; font-weight:800; color:var(--text);">🎯 은퇴 · 인출 전략 프리셋</span>
-      <div style="display:flex; gap:6px; flex-wrap:wrap;">
-        <button type="button" class="btn-mini ${cfg.preset === 'my_actual' ? 'accent' : ''}" data-fire-preset="my_actual" style="${cfg.preset === 'my_actual' ? '' : 'border-color:var(--col-teal); color:var(--col-teal);'}">★ 내 현황 기준 (실적 자동)</button>
-        <button type="button" class="btn-mini ${cfg.preset === 'min_tax' ? 'accent' : ''}" data-fire-preset="min_tax">① 최저 세금 · 건보료</button>
-        <button type="button" class="btn-mini ${cfg.preset === 'div_50m' ? 'accent' : ''}" data-fire-preset="div_50m">② 연 5,000만 현금흐름</button>
-        <button type="button" class="btn-mini ${cfg.preset === 'bridge_focus' ? 'accent' : ''}" data-fire-preset="bridge_focus">③ 55~64세 크레바스 집중</button>
-      </div>
-      <div style="width:100%; font-size:11px; color:var(--text-muted); padding-top:5px; border-top:1px dashed var(--border); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-          <span>📊 <strong>내 실적 참고(${snap.expScope === 'self' ? `${snap.primaryUser} 지출` : '전체 지출'} · ${snap.validMonths}개월 중앙값):</strong> 월 저축 <strong style="color:var(--col-income);">${fmtCompact(snap.avgSave)}</strong> (${snap.saveRatePct}%)</span>
-          <span>· 월 지출 <strong>${fmtCompact(snap.avgExp)}</strong></span>
-          <span>· 평가수익률 <strong style="color:var(--col-asset);">${snap.rawOverallRet >= 0 ? '+' : ''}${snap.rawOverallRet}%</strong></span>
-          <span>· 연금/ISA 배당률 <strong style="color:var(--col-purple);">연 ${autoDivStats.weightedCurYield.toFixed(2)}%</strong> (12개월 월 ${fmtCompact(autoDivStats.totalCurMonthlyDiv)})</span>
-        </div>
-        <div style="display:inline-flex; gap:3px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border); flex-shrink:0;">
-          <button type="button" class="btn-mini ${cfg.actualExpScope !== 'all' ? 'accent' : ''}" data-fire-expscope="self" style="padding:2px 7px; font-size:10.5px; border:none;">${snap.primaryUser}만</button>
-          <button type="button" class="btn-mini ${cfg.actualExpScope === 'all' ? 'accent' : ''}" data-fire-expscope="all" style="padding:2px 7px; font-size:10.5px; border:none;">전체</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 상단 핵심 결과 KPI 5칸 -->
-    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(195px, 1fr)); gap:10px; margin-bottom:12px;">
-      <div class="kpi-card" style="--kpi-accent: ${reqOverallTone};">
-        <div class="kpi-label">★ 목표 필요 수익률 (통합 역산)</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val" style="color:${reqOverallTone};">${reqOverallRate === 0 ? '0.0% (충분)' : `연 ${reqOverallRate.toFixed(2)}%`}</div>
-          <div class="kpi-sub">${isReLinked ? `순수금융 ${fmtCompact(liqAssets.pureFinNetWorth)} 시작 (부동산 분리)` : `총순자산 ${fmtCompact(curNetWorth)} 시작 (연동 OFF)`} · 월 ${fmtCompact(cfg.retireMonthlySpend)}</div>
-        </div>
-      </div>
-
-      <div class="kpi-card" style="--kpi-accent: ${reqPostTone};">
-        <div class="kpi-label">은퇴 후 필요 수익률 (${cfg.retireAge}→${cfg.lifeExpectancy}세)</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val" style="color:${reqPostTone};">${reqPostRate === 0 ? '0.0% (원금충분)' : `연 ${reqPostRate.toFixed(2)}%`}</div>
-          <div class="kpi-sub">${postRateSub}</div>
-        </div>
-      </div>
-
-      <div class="kpi-card" style="--kpi-accent: var(--col-purple);">
-        <div class="kpi-label">${cfg.retireAge}세 예상 배당 (${cfg.useAutoDiv ? '계좌별 자동' : '수동 입력'})</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val" style="color:var(--col-purple);">월 ${fmtCompact(effDivMonthly)}원</div>
-          <div class="kpi-sub">${cfg.useAutoDiv
-            ? `은퇴 가중배당률 연 ${bucketProj.weightedRetireDivYield.toFixed(2)}% · 현재 연 ${autoDivStats.weightedCurYield.toFixed(2)}%`
-            : `연 ${fmtCompact(effDivMonthly * 12)} (은퇴자본 대비 연 ${effDivYieldPct.toFixed(1)}%)`}</div>
-        </div>
-      </div>
-
-      <div class="kpi-card" style="--kpi-accent: var(--col-asset);">
-        <div class="kpi-label">국민연금 자동추산 (${cfg.npsStartAge}세 개시)</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val" style="color:var(--col-asset);">월 ${fmtCompact(effNpsMonthly)}원</div>
-          <div class="kpi-sub">${cfg.retireAge}세 누적예상 ${fmtCompact(dcNps.npsProjectedTotal)} (현재 ${fmtCompact(autoBuckets.npsTotal)})</div>
-        </div>
-      </div>
-
-      <div class="kpi-card" style="--kpi-accent: ${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">
-        <div class="kpi-label">${cfg.retireAge}~${cfg.npsStartAge - 1}세 크레바스 월 흐름</div>
-        <div class="kpi-val-row">
-          <div class="kpi-val" style="color:${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">${fmtCompact(effBridgeMonthlyIn)}원/월</div>
-          <div class="kpi-sub">65세+ 월 ${fmtCompact(effPost65MonthlyIn)} · 배당 월 ${fmtCompact(cfg.useAutoDiv ? simReq.bridgeActiveDivMonthly : effDivMonthly)}</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 세금 · 건보료 리스크 체크 바 -->
-    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
-      <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'}; border-color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'};">
-        ${isPrivateOver15M ? '⚠ 종합과세 포함 연금(퇴직후 운용수익 포함) 연 1,500만 초과' : '✓ 종합과세 포함 연금 저율분리(3.3~5.5%) 구간'} (최대 연 ${fmtCompact(effPrivateTaxAnnual)}${traj.allStats.maxPrivateTaxableAge ? ` · ${traj.allStats.maxPrivateTaxableAge}세` : ''})
-      </span>
-      <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'}; border-color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'};">
-        ${cfg.useAutoDiv
-          ? `✓ 연금·ISA 예상 배당 연 ${fmtCompact(bucketProj.totalRetireAnnualDiv)} (가중 연 ${bucketProj.weightedRetireDivYield.toFixed(1)}% · 종소세 제외)`
-          : (simReq.isDivOver20M
-            ? `⚠ 수동 배당 연 2,000만 초과 (연 ${fmtCompact(effDivMonthly * 12)})`
-            : `✓ 수동 배당 연 2,000만 이하 (연 ${fmtCompact(effDivMonthly * 12)})`)}
-      </span>
-      <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:var(--col-asset); border-color:var(--col-asset);">
-        DC(푸른씨앗) 은퇴까지 자동적립: 총 ${fmtCompact(dcNps.dcTotalAdd)} (연봉 1/12)
-      </span>
-      <span class="cat-mgr-count" title="${nhiTooltip}" style="padding:4px 10px; font-size:11.5px; color:var(--col-debt); border-color:var(--col-debt); cursor:help;">
-        🏥 연간 예상 건보료(지역): ${cfg.retireAge}~${cfg.npsStartAge - 1}세 연 ${fmtCompact(nhiBridge.annualTotal)} / ${cfg.npsStartAge}세+ 연 ${fmtCompact(nhiPost65.annualTotal)} (월 ${fmtCompact(nhiPost65.monthlyTotal)})
-      </span>
-      ${effExtraOther > 0 ? `<span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:var(--col-teal); border-color:var(--col-teal);">기타 월수입: 월 ${fmtCompact(effExtraOther)} (연 ${fmtCompact(effExtraOther * 12)})</span>` : ''}
-    </div>
-
-    <!-- 컨트롤 변수 설정 패널 -->
-    <div class="tax-salary-bar" style="margin-bottom:12px; flex-direction:column; align-items:stretch; gap:8px;">
-      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px;">
-        <label>현재 <input type="number" id="fireCurAge" min="20" max="80" value="${cfg.curAge}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
-        <label>은퇴 <input type="number" id="fireRetAge" min="30" max="85" value="${cfg.retireAge}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
-        <label>수명 <input type="number" id="fireLifeAge" min="65" max="105" value="${cfg.lifeExpectancy}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
-        <label>26년 연봉 <input type="text" inputmode="numeric" id="fireSal26Inp" value="${fmtNum(cfg.baseSalary2026)}" style="width:105px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
-        <label>연봉상승률 <input type="number" step="0.5" id="fireSalGrowInp" value="${cfg.salaryGrowthPct}" style="width:48px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
-        <label>월 저축 <input type="text" inputmode="numeric" id="fireSaveInp" value="${fmtNum(cfg.monthlySave)}" style="width:94px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
-        <label>은퇴 월생활비 <input type="number" step="10" min="50" id="fireSpendInp" value="${Math.round(cfg.retireMonthlySpend / 10000)}" style="width:62px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />만원</label>
-      </div>
-      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; padding-top:6px; border-top:1px dashed var(--border);">
-        ${isReLinked ? `
-          <span style="display:inline-flex; align-items:center; gap:4px; font-weight:800; color:var(--col-teal); padding:2px 7px; border-radius:6px; background:rgba(13,148,136,0.1); border:1px solid rgba(13,148,136,0.3);" title="아래 '부동산·보증금 연동' 패널에서 전월세전환/입주/매각 설정을 조정하세요">
-            🏠 연동 순월세 ${fmtCompact(effRent)}
-          </span>
-        ` : `
-          <label style="display:inline-flex; align-items:center; gap:4px; font-weight:700; color:var(--col-teal);">
-            <input type="checkbox" id="fireAutoRentChk" ${cfg.useAutoRent ? 'checked' : ''} /> 월세 자동(${fmtCompact(autoRent)})
-          </label>
-          <input type="text" inputmode="numeric" id="fireRentInp" value="${fmtNum(effRent)}" ${cfg.useAutoRent ? 'disabled' : ''} style="width:82px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
-        `}
-
-        <label style="display:inline-flex; align-items:center; gap:4px; font-weight:700; color:var(--col-purple);">
-          <input type="checkbox" id="fireAutoDivChk" ${cfg.useAutoDiv ? 'checked' : ''} /> 배당 자동(${fmtCompact(bucketProj.autoRetireMonthlyDiv)} · 연 ${bucketProj.weightedRetireDivYield.toFixed(1)}%)
-        </label>
-        <input type="text" inputmode="numeric" id="fireDivInp" value="${fmtNum(effDivMonthly)}" ${cfg.useAutoDiv ? 'disabled' : ''} style="width:82px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
-
-        <label>기타 <input type="text" inputmode="numeric" id="fireOtherInp" value="${fmtNum(effExtraOther)}" placeholder="0" style="width:82px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
-
-        <label style="display:inline-flex; align-items:center; gap:4px; font-weight:700; color:var(--col-asset);">
-          <input type="checkbox" id="fireAutoNpsChk" ${cfg.useAutoNps ? 'checked' : ''} /> 국민연금 자동(${fmtCompact(dcNps.estNpsMonthly)})
-        </label>
-        <input type="text" inputmode="numeric" id="fireNpsInp" value="${fmtNum(effNpsMonthly)}" ${cfg.useAutoNps ? 'disabled' : ''} style="width:82px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
-
-        <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; padding:3px 8px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11px;">
-          <span title="은퇴 첫해 계좌인출 월 ${fmtCompact(bridgePensionMonthly)} (연 ${fmtCompact(bridgePensionMonthly * 12)}) / ${cfg.npsStartAge}세+ 계좌인출+국민연금 월 ${fmtCompact(post65PensionMonthly)} (연 ${fmtCompact(post65PensionMonthly * 12)})" style="font-weight:800; color:var(--col-asset); cursor:help;">연금수입 월 ${fmtCompact(bridgePensionMonthly)}<span style="color:var(--text-muted); font-weight:600;"> (${cfg.npsStartAge}세+ ${fmtCompact(post65PensionMonthly)})</span></span>
-          <span style="color:var(--border);">|</span>
-          <span title="${nhiTooltip}" style="font-weight:800; color:var(--col-expense); cursor:help;">연간 예상 건보료 연 ${fmtCompact(nhiBridge.annualTotal)}<span style="color:var(--text-muted); font-weight:600;"> (${cfg.npsStartAge}세+ ${fmtCompact(nhiPost65.annualTotal)})</span></span>
-        </span>
-
-        <button type="button" class="btn-mini accent" id="fireApplyBtn" style="margin-left:auto;">역산 · 적용</button>
-      </div>
-    </div>
-
-    ${reLinkPanelHtml}
-
-    <!-- 생애 곡선 (토글: 순자산 곡선 / 계좌별 잔고·출금 곡선) (v37.20) -->
-    <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 16px; margin-bottom:12px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <span style="font-size:13px; font-weight:800; color:var(--text);">
-            ${isBucketsChart
-              ? `■ 계좌별 잔고 · 수입(출금+국민연금) 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`
-              : `■ 생애 순자산 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`}
-          </span>
-          <div style="display:inline-flex; gap:4px; background:var(--surface-2); padding:2px; border-radius:8px; border:1px solid var(--border);">
-            <button type="button" class="btn-mini ${!isBucketsChart ? 'accent' : ''}" data-fire-chartmode="networth" style="padding:3px 8px; font-size:11px; border:none;">순자산</button>
-            <button type="button" class="btn-mini ${isBucketsChart ? 'accent' : ''}" data-fire-chartmode="buckets" style="padding:3px 8px; font-size:11px; border:none;">계좌별 잔고·출금</button>
+    <!-- 전략 프리셋 바 + 간편/상세 뷰 토글 (v37.29) -->
+    ${isSimpleView ? `
+      <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:9px; padding:8px 10px; background:var(--surface); border:1px solid var(--border); border-radius:12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+          <span style="font-size:12px; font-weight:800; color:var(--text);">🎯 은퇴 간편보기</span>
+          <div style="display:flex; align-items:center; gap:5px;">
+            <div style="display:inline-flex; gap:2px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border);">
+              <button type="button" class="btn-mini ${cfg.actualExpScope !== 'all' ? 'accent' : ''}" data-fire-expscope="self" style="padding:2px 6px; font-size:10px; border:none;">${snap.primaryUser}만</button>
+              <button type="button" class="btn-mini ${cfg.actualExpScope === 'all' ? 'accent' : ''}" data-fire-expscope="all" style="padding:2px 6px; font-size:10px; border:none;">전체</button>
+            </div>
+            ${viewModeToggleHtml}
           </div>
         </div>
-        <span style="font-size:11px; font-weight:700; display:flex; gap:10px; flex-wrap:wrap;">
-          ${lifeChartLegendHtml}
-        </span>
+        <div style="display:flex; gap:4px; overflow-x:auto; -webkit-overflow-scrolling:touch; padding-bottom:1px;">
+          <button type="button" class="btn-mini ${cfg.preset === 'my_actual' ? 'accent' : ''}" data-fire-preset="my_actual" style="padding:3px 7px; font-size:10.5px; white-space:nowrap; flex-shrink:0; ${cfg.preset === 'my_actual' ? '' : 'border-color:var(--col-teal); color:var(--col-teal);'}">★ 내현황</button>
+          <button type="button" class="btn-mini ${cfg.preset === 'min_tax' ? 'accent' : ''}" data-fire-preset="min_tax" style="padding:3px 7px; font-size:10.5px; white-space:nowrap; flex-shrink:0;">① 최저세</button>
+          <button type="button" class="btn-mini ${cfg.preset === 'div_50m' ? 'accent' : ''}" data-fire-preset="div_50m" style="padding:3px 7px; font-size:10.5px; white-space:nowrap; flex-shrink:0;">② 연5천</button>
+          <button type="button" class="btn-mini ${cfg.preset === 'bridge_focus' ? 'accent' : ''}" data-fire-preset="bridge_focus" style="padding:3px 7px; font-size:10.5px; white-space:nowrap; flex-shrink:0;">③ 크레바스</button>
+        </div>
       </div>
-      <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:${isBucketsChart ? '235px' : '220px'}; display:block;">
+    ` : `
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px; padding:8px 12px; background:var(--surface); border:1px solid var(--border); border-radius:12px;">
+        <span style="font-size:12px; font-weight:800; color:var(--text);">🎯 은퇴 · 인출 전략 프리셋</span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <button type="button" class="btn-mini ${cfg.preset === 'my_actual' ? 'accent' : ''}" data-fire-preset="my_actual" style="${cfg.preset === 'my_actual' ? '' : 'border-color:var(--col-teal); color:var(--col-teal);'}">★ 내 현황 기준 (실적 자동)</button>
+          <button type="button" class="btn-mini ${cfg.preset === 'min_tax' ? 'accent' : ''}" data-fire-preset="min_tax">① 최저 세금 · 건보료</button>
+          <button type="button" class="btn-mini ${cfg.preset === 'div_50m' ? 'accent' : ''}" data-fire-preset="div_50m">② 연 5,000만 현금흐름</button>
+          <button type="button" class="btn-mini ${cfg.preset === 'bridge_focus' ? 'accent' : ''}" data-fire-preset="bridge_focus">③ 55~64세 크레바스 집중</button>
+          ${viewModeToggleHtml}
+        </div>
+        <div style="width:100%; font-size:11px; color:var(--text-muted); padding-top:5px; border-top:1px dashed var(--border); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+            <span>📊 <strong>내 실적 참고(${snap.expScope === 'self' ? `${snap.primaryUser} 지출` : '전체 지출'} · ${snap.validMonths}개월 중앙값):</strong> 월 저축 <strong style="color:var(--col-income);">${fmtCompact(snap.avgSave)}</strong> (${snap.saveRatePct}%)</span>
+            <span>· 월 지출 <strong>${fmtCompact(snap.avgExp)}</strong></span>
+            <span>· 평가수익률 <strong style="color:var(--col-asset);">${snap.rawOverallRet >= 0 ? '+' : ''}${snap.rawOverallRet}%</strong></span>
+            <span>· 연금/ISA 배당률 <strong style="color:var(--col-purple);">연 ${autoDivStats.weightedCurYield.toFixed(2)}%</strong> (12개월 월 ${fmtCompact(autoDivStats.totalCurMonthlyDiv)})</span>
+          </div>
+          <div style="display:inline-flex; gap:3px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border); flex-shrink:0;">
+            <button type="button" class="btn-mini ${cfg.actualExpScope !== 'all' ? 'accent' : ''}" data-fire-expscope="self" style="padding:2px 7px; font-size:10.5px; border:none;">${snap.primaryUser}만</button>
+            <button type="button" class="btn-mini ${cfg.actualExpScope === 'all' ? 'accent' : ''}" data-fire-expscope="all" style="padding:2px 7px; font-size:10.5px; border:none;">전체</button>
+          </div>
+        </div>
+      </div>
+    `}
+
+    <!-- 상단 핵심 결과 KPI (간편보기: 핵심 2칸 / 상세보기: 5칸 전체) -->
+    ${isSimpleView ? `
+      <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; margin-bottom:9px;">
+        <div class="kpi-card" style="--kpi-accent: ${reqOverallTone}; padding:10px 11px;">
+          <div class="kpi-label" style="font-size:10.5px;">★ 목표 필요 수익률</div>
+          <div class="kpi-val-row" style="flex-direction:column; align-items:flex-start; gap:2px;">
+            <div class="kpi-val" style="color:${reqOverallTone}; font-size:17px;">${reqOverallRate === 0 ? '0.0% (충분)' : `연 ${reqOverallRate.toFixed(2)}%`}</div>
+            <div class="kpi-sub" style="font-size:10px;">${isReLinked ? `순수금융 ${fmtCompact(liqAssets.pureFinNetWorth)}` : `총순자산 ${fmtCompact(curNetWorth)}`} · 월 ${fmtCompact(cfg.retireMonthlySpend)}</div>
+          </div>
+        </div>
+
+        <div class="kpi-card" style="--kpi-accent: ${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'}; padding:10px 11px;">
+          <div class="kpi-label" style="font-size:10.5px;">${cfg.retireAge}~${cfg.npsStartAge - 1}세 크레바스</div>
+          <div class="kpi-val-row" style="flex-direction:column; align-items:flex-start; gap:2px;">
+            <div class="kpi-val" style="color:${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'}; font-size:17px;">${fmtCompact(effBridgeMonthlyIn)}/월</div>
+            <div class="kpi-sub" style="font-size:10px;">${cfg.npsStartAge}세+ 월 ${fmtCompact(effPost65MonthlyIn)}</div>
+          </div>
+        </div>
+      </div>
+    ` : `
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(195px, 1fr)); gap:10px; margin-bottom:12px;">
+        <div class="kpi-card" style="--kpi-accent: ${reqOverallTone};">
+          <div class="kpi-label">★ 목표 필요 수익률 (통합 역산)</div>
+          <div class="kpi-val-row">
+            <div class="kpi-val" style="color:${reqOverallTone};">${reqOverallRate === 0 ? '0.0% (충분)' : `연 ${reqOverallRate.toFixed(2)}%`}</div>
+            <div class="kpi-sub">${isReLinked ? `순수금융 ${fmtCompact(liqAssets.pureFinNetWorth)} 시작 (부동산 분리)` : `총순자산 ${fmtCompact(curNetWorth)} 시작 (연동 OFF)`} · 월 ${fmtCompact(cfg.retireMonthlySpend)}</div>
+          </div>
+        </div>
+
+        <div class="kpi-card" style="--kpi-accent: ${reqPostTone};">
+          <div class="kpi-label">은퇴 후 필요 수익률 (${cfg.retireAge}→${cfg.lifeExpectancy}세)</div>
+          <div class="kpi-val-row">
+            <div class="kpi-val" style="color:${reqPostTone};">${reqPostRate === 0 ? '0.0% (원금충분)' : `연 ${reqPostRate.toFixed(2)}%`}</div>
+            <div class="kpi-sub">${postRateSub}</div>
+          </div>
+        </div>
+
+        <div class="kpi-card" style="--kpi-accent: var(--col-purple);">
+          <div class="kpi-label">${cfg.retireAge}세 예상 배당 (${cfg.useAutoDiv ? '계좌별 자동' : '수동 입력'})</div>
+          <div class="kpi-val-row">
+            <div class="kpi-val" style="color:var(--col-purple);">월 ${fmtCompact(effDivMonthly)}원</div>
+            <div class="kpi-sub">${cfg.useAutoDiv
+              ? `은퇴 가중배당률 연 ${bucketProj.weightedRetireDivYield.toFixed(2)}% · 현재 연 ${autoDivStats.weightedCurYield.toFixed(2)}%`
+              : `연 ${fmtCompact(effDivMonthly * 12)} (은퇴자본 대비 연 ${effDivYieldPct.toFixed(1)}%)`}</div>
+          </div>
+        </div>
+
+        <div class="kpi-card" style="--kpi-accent: var(--col-asset);">
+          <div class="kpi-label">국민연금 자동추산 (${cfg.npsStartAge}세 개시)</div>
+          <div class="kpi-val-row">
+            <div class="kpi-val" style="color:var(--col-asset);">월 ${fmtCompact(effNpsMonthly)}원</div>
+            <div class="kpi-sub">${cfg.retireAge}세 누적예상 ${fmtCompact(dcNps.npsProjectedTotal)} (현재 ${fmtCompact(autoBuckets.npsTotal)})</div>
+          </div>
+        </div>
+
+        <div class="kpi-card" style="--kpi-accent: ${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">
+          <div class="kpi-label">${cfg.retireAge}~${cfg.npsStartAge - 1}세 크레바스 월 흐름</div>
+          <div class="kpi-val-row">
+            <div class="kpi-val" style="color:${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">${fmtCompact(effBridgeMonthlyIn)}원/월</div>
+            <div class="kpi-sub">65세+ 월 ${fmtCompact(effPost65MonthlyIn)} · 배당 월 ${fmtCompact(cfg.useAutoDiv ? simReq.bridgeActiveDivMonthly : effDivMonthly)}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 세금 · 건보료 리스크 체크 바 -->
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+        <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'}; border-color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'};">
+          ${isPrivateOver15M ? '⚠ 종합과세 포함 연금(퇴직후 운용수익 포함) 연 1,500만 초과' : '✓ 종합과세 포함 연금 저율분리(3.3~5.5%) 구간'} (최대 연 ${fmtCompact(effPrivateTaxAnnual)}${traj.allStats.maxPrivateTaxableAge ? ` · ${traj.allStats.maxPrivateTaxableAge}세` : ''})
+        </span>
+        <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'}; border-color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'};">
+          ${cfg.useAutoDiv
+            ? `✓ 연금·ISA 예상 배당 연 ${fmtCompact(bucketProj.totalRetireAnnualDiv)} (가중 연 ${bucketProj.weightedRetireDivYield.toFixed(1)}% · 종소세 제외)`
+            : (simReq.isDivOver20M
+              ? `⚠ 수동 배당 연 2,000만 초과 (연 ${fmtCompact(effDivMonthly * 12)})`
+              : `✓ 수동 배당 연 2,000만 이하 (연 ${fmtCompact(effDivMonthly * 12)})`)}
+        </span>
+        <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:var(--col-asset); border-color:var(--col-asset);">
+          DC(푸른씨앗) 은퇴까지 자동적립: 총 ${fmtCompact(dcNps.dcTotalAdd)} (연봉 1/12)
+        </span>
+        <span class="cat-mgr-count" title="${nhiTooltip}" style="padding:4px 10px; font-size:11.5px; color:var(--col-debt); border-color:var(--col-debt); cursor:help;">
+          🏥 연간 예상 건보료(지역): ${cfg.retireAge}~${cfg.npsStartAge - 1}세 연 ${fmtCompact(nhiBridge.annualTotal)} / ${cfg.npsStartAge}세+ 연 ${fmtCompact(nhiPost65.annualTotal)} (월 ${fmtCompact(nhiPost65.monthlyTotal)})
+        </span>
+        ${effExtraOther > 0 ? `<span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:var(--col-teal); border-color:var(--col-teal);">기타 월수입: 월 ${fmtCompact(effExtraOther)} (연 ${fmtCompact(effExtraOther * 12)})</span>` : ''}
+      </div>
+    `}
+
+    <!-- 컨트롤 변수 설정 패널 -->
+    ${isSimpleView ? `
+      <div class="tax-salary-bar" style="margin-bottom:9px; padding:9px 10px; flex-direction:column; align-items:stretch; gap:7px;">
+        <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; font-size:11px;">
+          <label style="display:flex; flex-direction:column; gap:2px; font-weight:700; color:var(--text-muted);">현재(세)
+            <input type="number" id="fireCurAge" min="20" max="80" value="${cfg.curAge}" style="width:100%; box-sizing:border-box; padding:4px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />
+          </label>
+          <label style="display:flex; flex-direction:column; gap:2px; font-weight:700; color:var(--text-muted);">은퇴(세)
+            <input type="number" id="fireRetAge" min="30" max="85" value="${cfg.retireAge}" style="width:100%; box-sizing:border-box; padding:4px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />
+          </label>
+          <label style="display:flex; flex-direction:column; gap:2px; font-weight:700; color:var(--text-muted);">수명(세)
+            <input type="number" id="fireLifeAge" min="65" max="105" value="${cfg.lifeExpectancy}" style="width:100%; box-sizing:border-box; padding:4px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />
+          </label>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; font-size:11px;">
+          <label style="display:flex; flex-direction:column; gap:2px; font-weight:700; color:var(--text-muted);">26년 연봉(원)
+            <input type="text" inputmode="numeric" id="fireSal26Inp" value="${fmtNum(cfg.baseSalary2026)}" style="width:100%; box-sizing:border-box; padding:4px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />
+          </label>
+          <label style="display:flex; flex-direction:column; gap:2px; font-weight:700; color:var(--text-muted);">월 저축(원)
+            <input type="text" inputmode="numeric" id="fireSaveInp" value="${fmtNum(cfg.monthlySave)}" style="width:100%; box-sizing:border-box; padding:4px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />
+          </label>
+        </div>
+        <div style="display:flex; align-items:flex-end; gap:8px;">
+          <label style="flex:1; display:flex; flex-direction:column; gap:2px; font-size:11px; font-weight:700; color:var(--text-muted);">은퇴 월생활비(만원)
+            <input type="number" step="10" min="50" id="fireSpendInp" value="${Math.round(cfg.retireMonthlySpend / 10000)}" style="width:100%; box-sizing:border-box; padding:4px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:800;" />
+          </label>
+          <button type="button" class="btn-mini accent" id="fireApplyBtn" style="height:30px; padding:0 16px; font-weight:800;">역산 · 적용</button>
+        </div>
+      </div>
+
+      <!-- 간편보기: 숨김 처리된 부동산·연동 설정 상태 1줄 배지 -->
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; padding:5px 10px; margin-bottom:9px; border-radius:8px; background:var(--surface); border:1px dashed rgba(13,148,136,0.4); font-size:10.5px;">
+        <span style="color:var(--col-teal); font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">🏠 ${reStatusShort}</span>
+        <button type="button" class="btn-mini" data-fire-viewmode="detail" style="padding:1px 7px; font-size:10px; flex-shrink:0;">상세보기 ▸</button>
+      </div>
+    ` : `
+      <div class="tax-salary-bar" style="margin-bottom:12px; flex-direction:column; align-items:stretch; gap:8px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px;">
+          <label>현재 <input type="number" id="fireCurAge" min="20" max="80" value="${cfg.curAge}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
+          <label>은퇴 <input type="number" id="fireRetAge" min="30" max="85" value="${cfg.retireAge}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
+          <label>수명 <input type="number" id="fireLifeAge" min="65" max="105" value="${cfg.lifeExpectancy}" style="width:46px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />세</label>
+          <label>26년 연봉 <input type="text" inputmode="numeric" id="fireSal26Inp" value="${fmtNum(cfg.baseSalary2026)}" style="width:105px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
+          <label>연봉상승률 <input type="number" step="0.5" id="fireSalGrowInp" value="${cfg.salaryGrowthPct}" style="width:48px; padding:3px 5px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
+          <label>월 저축 <input type="text" inputmode="numeric" id="fireSaveInp" value="${fmtNum(cfg.monthlySave)}" style="width:94px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
+          <label>은퇴 월생활비 <input type="number" step="10" min="50" id="fireSpendInp" value="${Math.round(cfg.retireMonthlySpend / 10000)}" style="width:62px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />만원</label>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; padding-top:6px; border-top:1px dashed var(--border);">
+          ${isReLinked ? `
+            <span style="display:inline-flex; align-items:center; gap:4px; font-weight:800; color:var(--col-teal); padding:2px 7px; border-radius:6px; background:rgba(13,148,136,0.1); border:1px solid rgba(13,148,136,0.3);" title="아래 '부동산·보증금 연동' 패널에서 전월세전환/입주/매각 설정을 조정하세요">
+              🏠 연동 순월세 ${fmtCompact(effRent)}
+            </span>
+          ` : `
+            <label style="display:inline-flex; align-items:center; gap:4px; font-weight:700; color:var(--col-teal);">
+              <input type="checkbox" id="fireAutoRentChk" ${cfg.useAutoRent ? 'checked' : ''} /> 월세 자동(${fmtCompact(autoRent)})
+            </label>
+            <input type="text" inputmode="numeric" id="fireRentInp" value="${fmtNum(effRent)}" ${cfg.useAutoRent ? 'disabled' : ''} style="width:82px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+          `}
+
+          <label style="display:inline-flex; align-items:center; gap:4px; font-weight:700; color:var(--col-purple);">
+            <input type="checkbox" id="fireAutoDivChk" ${cfg.useAutoDiv ? 'checked' : ''} /> 배당 자동(${fmtCompact(bucketProj.autoRetireMonthlyDiv)} · 연 ${bucketProj.weightedRetireDivYield.toFixed(1)}%)
+          </label>
+          <input type="text" inputmode="numeric" id="fireDivInp" value="${fmtNum(effDivMonthly)}" ${cfg.useAutoDiv ? 'disabled' : ''} style="width:82px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+
+          <label>기타 <input type="text" inputmode="numeric" id="fireOtherInp" value="${fmtNum(effExtraOther)}" placeholder="0" style="width:82px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />원</label>
+
+          <label style="display:inline-flex; align-items:center; gap:4px; font-weight:700; color:var(--col-asset);">
+            <input type="checkbox" id="fireAutoNpsChk" ${cfg.useAutoNps ? 'checked' : ''} /> 국민연금 자동(${fmtCompact(dcNps.estNpsMonthly)})
+          </label>
+          <input type="text" inputmode="numeric" id="fireNpsInp" value="${fmtNum(effNpsMonthly)}" ${cfg.useAutoNps ? 'disabled' : ''} style="width:82px; padding:3px 6px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+
+          <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; padding:3px 8px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11px;">
+            <span title="은퇴 첫해 계좌인출 월 ${fmtCompact(bridgePensionMonthly)} (연 ${fmtCompact(bridgePensionMonthly * 12)}) / ${cfg.npsStartAge}세+ 계좌인출+국민연금 월 ${fmtCompact(post65PensionMonthly)} (연 ${fmtCompact(post65PensionMonthly * 12)})" style="font-weight:800; color:var(--col-asset); cursor:help;">연금수입 월 ${fmtCompact(bridgePensionMonthly)}<span style="color:var(--text-muted); font-weight:600;"> (${cfg.npsStartAge}세+ ${fmtCompact(post65PensionMonthly)})</span></span>
+            <span style="color:var(--border);">|</span>
+            <span title="${nhiTooltip}" style="font-weight:800; color:var(--col-expense); cursor:help;">연간 예상 건보료 연 ${fmtCompact(nhiBridge.annualTotal)}<span style="color:var(--text-muted); font-weight:600;"> (${cfg.npsStartAge}세+ ${fmtCompact(nhiPost65.annualTotal)})</span></span>
+          </span>
+
+          <button type="button" class="btn-mini accent" id="fireApplyBtn" style="margin-left:auto;">역산 · 적용</button>
+        </div>
+      </div>
+
+      ${reLinkPanelHtml}
+    `}
+
+    <!-- 생애 곡선 (토글: 순자산 곡선 / 계좌별 잔고·출금 곡선) (v37.20) -->
+    <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:${isSimpleView ? '11px 11px' : '14px 16px'}; margin-bottom:${isSimpleView ? '9px' : '12px'};">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <span style="font-size:${isSimpleView ? '12px' : '13px'}; font-weight:800; color:var(--text);">
+            ${isBucketsChart
+              ? (isSimpleView ? `■ 계좌별 잔고 · 수입 (${cfg.curAge}→${cfg.lifeExpectancy}세)` : `■ 계좌별 잔고 · 수입(출금+국민연금) 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`)
+              : (isSimpleView ? `■ 생애 순자산 (${cfg.curAge}→${cfg.lifeExpectancy}세)` : `■ 생애 순자산 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`)}
+          </span>
+          <div style="display:inline-flex; gap:3px; background:var(--surface-2); padding:2px; border-radius:8px; border:1px solid var(--border);">
+            <button type="button" class="btn-mini ${!isBucketsChart ? 'accent' : ''}" data-fire-chartmode="networth" style="padding:2px 7px; font-size:10.5px; border:none;">순자산</button>
+            <button type="button" class="btn-mini ${isBucketsChart ? 'accent' : ''}" data-fire-chartmode="buckets" style="padding:2px 7px; font-size:10.5px; border:none;">${isSimpleView ? '계좌별' : '계좌별 잔고·출금'}</button>
+          </div>
+        </div>
+        ${isSimpleView ? '' : `<span style="font-size:11px; font-weight:700; display:flex; gap:10px; flex-wrap:wrap;">${lifeChartLegendHtml}</span>`}
+      </div>
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:${isSimpleView ? (isBucketsChart ? '200px' : '185px') : (isBucketsChart ? '235px' : '220px')}; display:block;">
         ${lifeChartSvgInner}
       </svg>
+      ${isSimpleView ? `<div style="font-size:10px; color:var(--text-muted); display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">${lifeChartLegendHtml}</div>` : ''}
       ${lifeChartSubFooterHtml}
     </div>
 
-    <!-- 세분화 연금 · ISA 계좌별 종합과세 구분 · 출금 우선순위 · 고갈 추이 테이블 (접기/펼치기 지원 v37.23) -->
-    <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:12px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; ${cfg.bucketsCollapsed ? '' : 'margin-bottom:8px;'}">
-        <div style="display:flex; align-items:flex-start; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn-mini" id="fireToggleBucketsCollapseBtn" style="padding:3px 8px; font-size:11px; font-weight:800;">
-            ${cfg.bucketsCollapsed ? '▸ 펼치기' : '▾ 접기'}
-          </button>
-          <div>
-            <span style="font-size:13px; font-weight:800; color:var(--text);">■ 세분화 연금 · ISA 계좌별 운용 · 종합과세 구분 · 출금 우선순위</span>
-            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
-              ${cfg.bucketsCollapsed
-                ? `현재 <strong style="color:var(--text);">${fmtCompact(totalBucketCur)}</strong> → ${cfg.retireAge}세 <strong style="color:var(--col-asset);">${fmtCompact(bucketProj.totalProjBuckets)}</strong> · 순서: <strong style="color:var(--col-asset);">${prioFlowSummary}</strong>`
-                : `계좌명을 클릭하면 <strong>미래 잔고·고갈 그래프</strong>가 열립니다 · 순서: <strong style="color:var(--col-asset);">${prioFlowSummary}</strong>`}
+    ${isSimpleView ? '' : `
+      <!-- 세분화 연금 · ISA 계좌별 종합과세 구분 · 출금 우선순위 · 고갈 추이 테이블 (접기/펼치기 지원 v37.23) -->
+      <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; ${cfg.bucketsCollapsed ? '' : 'margin-bottom:8px;'}">
+          <div style="display:flex; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn-mini" id="fireToggleBucketsCollapseBtn" style="padding:3px 8px; font-size:11px; font-weight:800;">
+              ${cfg.bucketsCollapsed ? '▸ 펼치기' : '▾ 접기'}
+            </button>
+            <div>
+              <span style="font-size:13px; font-weight:800; color:var(--text);">■ 세분화 연금 · ISA 계좌별 운용 · 종합과세 구분 · 출금 우선순위</span>
+              <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+                ${cfg.bucketsCollapsed
+                  ? `현재 <strong style="color:var(--text);">${fmtCompact(totalBucketCur)}</strong> → ${cfg.retireAge}세 <strong style="color:var(--col-asset);">${fmtCompact(bucketProj.totalProjBuckets)}</strong> · 순서: <strong style="color:var(--col-asset);">${prioFlowSummary}</strong>`
+                  : `계좌명을 클릭하면 <strong>미래 잔고·고갈 그래프</strong>가 열립니다 · 순서: <strong style="color:var(--col-asset);">${prioFlowSummary}</strong>`}
+              </div>
             </div>
           </div>
-        </div>
-        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-          <button type="button" class="btn-mini ${cfg.drawMode === 'priority' ? 'accent' : ''}" data-fire-drawmode="priority" title="은퇴 생활비 부족분을 우선순위 1→6순위 계좌 순서대로 소진">우선순위 순차인출</button>
-          <button type="button" class="btn-mini ${cfg.drawMode === 'rate' ? 'accent' : ''}" data-fire-drawmode="rate" title="각 계좌 은퇴잔액 × 연 출금률만큼 정액 인출">계좌별 정액출금</button>
-          <button type="button" class="btn-mini" id="fireOpenAllTrendBtn">📈 전체 잔고추이</button>
-          <span style="display:${cfg.bucketsCollapsed ? 'none' : 'inline-flex'}; gap:5px; flex-wrap:wrap;">
-            <button type="button" class="btn-mini" id="fireResetActualDivBtn">실적 배당률</button>
-            <button type="button" class="btn-mini" id="fireMatchDrawToDivBtn">배당→출금</button>
-            <button type="button" class="btn-mini accent" id="fireApplySuggestedRatesBtn">권장수익률 적용</button>
-          </span>
-        </div>
-      </div>
-      <div id="fireBucketsTableWrap" style="overflow-x:auto; display:${cfg.bucketsCollapsed ? 'none' : 'block'};">
-        <table class="detail-table" style="width:100%; min-width:780px;">
-          <thead>
-            <tr>
-              <th style="text-align:center;">우선순위</th>
-              <th>계좌 구분 (클릭: 잔고추이)</th>
-              <th style="text-align:right;">현재 잔액</th>
-              <th style="text-align:center;">연 추가납입</th>
-              <th style="text-align:center;">목표수익률</th>
-              <th style="text-align:right;">${cfg.retireAge}세 예상 / 고갈</th>
-              <th style="text-align:center;">배당률(실적)</th>
-              <th style="text-align:center;">연 출금률</th>
-              <th style="text-align:center;">개시 나이</th>
-              <th style="text-align:right;">예상 수령(배당)</th>
-            </tr>
-          </thead>
-          <tbody>${tableBodyHtml}</tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- AI 은퇴 · 자산 종합 분석 & 실행 플랜 카드 (v37.23) -->
-    <div style="background:var(--surface); border:1px solid var(--border); border-left:3.5px solid var(--col-purple); border-radius:12px; padding:13px 15px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-        <div>
-          <span style="font-size:13.5px; font-weight:800; color:var(--text);">🤖 AI 은퇴 · 자산 종합 분석 & 실행 플랜</span>
-          <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
-            현재 수입·지출·자산·부채·부동산·연금 현황과 은퇴 세팅을 종합 역산해 <strong>지금 해야 할 일</strong>을 제안합니다.
+          <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            <button type="button" class="btn-mini ${cfg.drawMode === 'priority' ? 'accent' : ''}" data-fire-drawmode="priority" title="은퇴 생활비 부족분을 우선순위 1→6순위 계좌 순서대로 소진">우선순위 순차인출</button>
+            <button type="button" class="btn-mini ${cfg.drawMode === 'rate' ? 'accent' : ''}" data-fire-drawmode="rate" title="각 계좌 은퇴잔액 × 연 출금률만큼 정액 인출">계좌별 정액출금</button>
+            <button type="button" class="btn-mini" id="fireOpenAllTrendBtn">📈 전체 잔고추이</button>
+            <span style="display:${cfg.bucketsCollapsed ? 'none' : 'inline-flex'}; gap:5px; flex-wrap:wrap;">
+              <button type="button" class="btn-mini" id="fireResetActualDivBtn">실적 배당률</button>
+              <button type="button" class="btn-mini" id="fireMatchDrawToDivBtn">배당→출금</button>
+              <button type="button" class="btn-mini accent" id="fireApplySuggestedRatesBtn">권장수익률 적용</button>
+            </span>
           </div>
         </div>
-        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <div id="fireBucketsTableWrap" style="overflow-x:auto; display:${cfg.bucketsCollapsed ? 'none' : 'block'};">
+          <table class="detail-table" style="width:100%; min-width:780px;">
+            <thead>
+              <tr>
+                <th style="text-align:center;">우선순위</th>
+                <th>계좌 구분 (클릭: 잔고추이)</th>
+                <th style="text-align:right;">현재 잔액</th>
+                <th style="text-align:center;">연 추가납입</th>
+                <th style="text-align:center;">목표수익률</th>
+                <th style="text-align:right;">${cfg.retireAge}세 예상 / 고갈</th>
+                <th style="text-align:center;">배당률(실적)</th>
+                <th style="text-align:center;">연 출금률</th>
+                <th style="text-align:center;">개시 나이</th>
+                <th style="text-align:right;">예상 수령(배당)</th>
+              </tr>
+            </thead>
+            <tbody>${tableBodyHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    `}
+
+    <!-- AI 은퇴 · 자산 종합 분석 & 실행 플랜 카드 (간편보기: 정량 진단 4카드 기본 접힘 v37.29) -->
+    <div style="background:var(--surface); border:1px solid var(--border); border-left:3.5px solid var(--col-purple); border-radius:12px; padding:${isSimpleView ? '11px 12px' : '13px 15px'};">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; ${aiCardsOpen || geminiReportHtml ? 'margin-bottom:9px;' : ''}">
+        <div>
+          <span style="font-size:${isSimpleView ? '12.5px' : '13.5px'}; font-weight:800; color:var(--text);">🤖 ${isSimpleView ? 'AI 은퇴 분석' : 'AI 은퇴 · 자산 종합 분석 & 실행 플랜'}</span>
+          ${isSimpleView ? '' : `
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+              현재 수입·지출·자산·부채·부동산·연금 현황과 은퇴 세팅을 종합 역산해 <strong>지금 해야 할 일</strong>을 제안합니다.
+            </div>
+          `}
+        </div>
+        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+          <button type="button" class="btn-mini" id="fireToggleAiCardsBtn" style="padding:3px 7px; font-size:10.5px; font-weight:700;">
+            ${aiCardsOpen ? '▾ 진단카드 접기' : '▸ 진단카드 4개 펼치기'}
+          </button>
           <button type="button" class="btn-mini accent" id="fireRunGeminiAiBtn" ${_fireAiLoading ? 'disabled' : ''} style="background:var(--col-purple); border-color:var(--col-purple); color:#fff; font-weight:800;">
-            ${_fireAiLoading ? '✨ 분석 중…' : (cachedAiReport && cachedAiReport.text ? '✨ Gemini 재분석' : (hasGeminiKey ? '✨ Gemini 심층 AI 분석' : '✨ Gemini 심층 분석 (API 키 연동)'))}
+            ${_fireAiLoading ? '✨ 분석 중…' : (cachedAiReport && cachedAiReport.text ? '✨ Gemini 재분석' : (hasGeminiKey ? (isSimpleView ? '✨ Gemini 분석' : '✨ Gemini 심층 AI 분석') : (isSimpleView ? '✨ Gemini (API키)' : '✨ Gemini 심층 분석 (API 키 연동)')))}
           </button>
         </div>
       </div>
 
-      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:9px;">
-        ${aiCardsHtml}
-      </div>
+      ${aiCardsOpen ? `
+        <div style="display:grid; grid-template-columns:${isSimpleView ? '1fr' : 'repeat(auto-fit, minmax(290px, 1fr))'}; gap:9px;">
+          ${aiCardsHtml}
+        </div>
+      ` : ''}
 
       ${geminiReportHtml}
     </div>
@@ -4041,6 +4190,31 @@ function renderGoalRetirementTab() {
   container.querySelectorAll('[data-fire-preset]').forEach(btn => {
     btn.addEventListener('click', () => applyFirePreset(btn.dataset.firePreset));
   });
+
+  // Bind 간편/상세 보기 전환 토글 (v37.29)
+  container.querySelectorAll('[data-fire-viewmode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.fireViewmode === 'simple' ? 'simple' : 'detail';
+      if ((next === 'simple') === isSimpleView && _fireViewModeOverride === next) return;
+      _fireViewModeOverride = next;
+      renderGoalRetirementTab();
+      if (typeof showToast === 'function') {
+        showToast(next === 'simple'
+          ? '간편보기(핵심 KPI · 기본설정 · 곡선 · AI)로 전환했습니다.'
+          : '상세보기(부동산 연동 · 6계좌 · 진단카드 전체)로 전환했습니다.');
+      }
+    });
+  });
+
+  // Bind AI 정량 진단 카드 4개 접기/펼치기 (간편보기 기본 접힘 · 상세보기 기본 펼침 v37.29)
+  const toggleAiCardsBtn = document.getElementById('fireToggleAiCardsBtn');
+  if (toggleAiCardsBtn) {
+    toggleAiCardsBtn.addEventListener('click', () => {
+      if (isSimpleView) _fireSimpleAiCardsOpen = !_fireSimpleAiCardsOpen;
+      else _fireDetailAiCardsOpen = !_fireDetailAiCardsOpen;
+      renderGoalRetirementTab();
+    });
+  }
 
   // Bind actual expense scope toggle (본인만 / 전체) (v37.24)
   container.querySelectorAll('[data-fire-expscope]').forEach(btn => {
@@ -4529,8 +4703,13 @@ function renderGoalRetirementTab() {
   const applyBtn = document.getElementById('fireApplyBtn');
   if (applyBtn) {
     applyBtn.addEventListener('click', () => {
+      const hasBucketTable = !!container.querySelector('[data-fb-rate="genIrp"]');
       const nextBuckets = {};
       FIRE_BUCKET_KEYS.forEach(k => {
+        if (!hasBucketTable) {
+          nextBuckets[k] = { ...(cfg.buckets[k] || {}) };
+          return;
+        }
         const addEl = container.querySelector(`[data-fb-add="${k}"]`);
         const rEl = container.querySelector(`[data-fb-rate="${k}"]`);
         const drEl = container.querySelector(`[data-fb-divrate="${k}"]`);
@@ -4567,30 +4746,33 @@ function renderGoalRetirementTab() {
           }
         }
       }
-      const useAutoDivNext = !!(autoDivChk && autoDivChk.checked);
-      const nextManualDiv = useAutoDivNext
-        ? cfg.extraMonthlyDiv
-        : Math.max(0, parseNum(divInp ? divInp.value : 0));
-      const syncedReLink = saveReLinkFromDom();
+      const salGrowEl = document.getElementById('fireSalGrowInp');
+      const otherEl = document.getElementById('fireOtherInp');
+      const useAutoDivNext = autoDivChk ? !!autoDivChk.checked : cfg.useAutoDiv;
+      const nextManualDiv = (autoDivChk && !useAutoDivNext && divInp)
+        ? Math.max(0, parseNum(divInp.value))
+        : cfg.extraMonthlyDiv;
+      const hasRePanel = !!document.getElementById('fireReLinkEnabledChk');
+      const syncedReLink = hasRePanel ? saveReLinkFromDom() : cfg.reLink;
       state.fireSimConfig = {
         ...cfg,
         reLink: syncedReLink,
         penSavNonTaxPrincipalManual: nextNonTaxPrinManual,
         preset: 'custom',
-        curAge: Math.max(20, Math.min(80, Number(document.getElementById('fireCurAge').value) || 43)),
-        retireAge: Math.max(30, Math.min(85, Number(document.getElementById('fireRetAge').value) || 55)),
-        lifeExpectancy: Math.max(65, Math.min(105, Number(document.getElementById('fireLifeAge').value) || 90)),
+        curAge: Math.max(20, Math.min(80, Number(document.getElementById('fireCurAge').value) || cfg.curAge || 43)),
+        retireAge: Math.max(30, Math.min(85, Number(document.getElementById('fireRetAge').value) || cfg.retireAge || 55)),
+        lifeExpectancy: Math.max(65, Math.min(105, Number(document.getElementById('fireLifeAge').value) || cfg.lifeExpectancy || 90)),
         baseSalary2026: Math.max(10000000, parseNum(document.getElementById('fireSal26Inp').value)),
-        salaryGrowthPct: Math.max(0, Math.min(15, Number(document.getElementById('fireSalGrowInp').value) || 0)),
+        salaryGrowthPct: salGrowEl ? Math.max(0, Math.min(15, Number(salGrowEl.value) || 0)) : cfg.salaryGrowthPct,
         monthlySave: Math.max(0, parseNum(document.getElementById('fireSaveInp').value)),
         retireMonthlySpend: Math.max(500000, Math.round((Number(parseNum(document.getElementById('fireSpendInp').value)) || 0) * 10000)),
         useAutoRent: autoRentChk ? !!autoRentChk.checked : cfg.useAutoRent,
         extraMonthlyRent: rentInp ? Math.max(0, parseNum(rentInp.value)) : cfg.extraMonthlyRent,
         useAutoDiv: useAutoDivNext,
         extraMonthlyDiv: nextManualDiv,
-        extraMonthlyOther: Math.max(0, parseNum(document.getElementById('fireOtherInp') ? document.getElementById('fireOtherInp').value : 0)),
-        useAutoNps: !!(autoNpsChk && autoNpsChk.checked),
-        npsMonthlyManual: Math.max(0, parseNum(npsInp ? npsInp.value : 0)),
+        extraMonthlyOther: otherEl ? Math.max(0, parseNum(otherEl.value)) : cfg.extraMonthlyOther,
+        useAutoNps: autoNpsChk ? !!autoNpsChk.checked : cfg.useAutoNps,
+        npsMonthlyManual: npsInp ? Math.max(0, parseNum(npsInp.value)) : cfg.npsMonthlyManual,
         buckets: nextBuckets
       };
       if (typeof saveState === 'function') saveState();
