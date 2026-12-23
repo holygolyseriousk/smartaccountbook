@@ -520,9 +520,13 @@ function syncAccountRegistryToApp(targetState = state) {
       const cls = resolveProductClassification(prod.hashtags, targetState);
       const prodTags = normalizeHashtags(prod.hashtags);
       const isFundProd = prodTags.some(t => t.includes('펀드')) || String(prod.name || '').includes('펀드');
+      // v37.31: KRX 금현물 계좌는 g 단위·예수금·수수료 관리를 위해 증권(ast_sec) 계좌로 자동 편입 (ETF 상품명과 무관하게 계좌/상품 기준)
+      const goldSpotRe = /(금현물|KRX\s*금|골드\s*현물|gold\s*spot)/i;
+      const isGoldSpotProd = prodTags.some(t => goldSpotRe.test(t)) || goldSpotRe.test(String(prod.name || ''));
       (prod.accounts || []).forEach(acc => {
         const isFundAcc = isFundProd || String(acc.name || '').includes('펀드');
-        const isSec = !!acc.isSecurities || !!(cls && cls.isSecurities) || isFundAcc;
+        const isGoldSpotAcc = isGoldSpotProd || goldSpotRe.test(String(acc.name || ''));
+        const isSec = !!acc.isSecurities || !!(cls && cls.isSecurities) || isFundAcc || isGoldSpotAcc;
         if (!isSec) return;
         const isPen = !!(cls && cls.isPension) || Number(acc.taxLimit) > 0 || (acc.name || '').includes('연금') || (acc.name || '').includes('IRP');
         const key = `${inst.name}|${acc.name}`;
@@ -538,7 +542,7 @@ function syncAccountRegistryToApp(targetState = state) {
           isForeign: !!acc.isForeign,
           currency: acc.isForeign ? 'USD' : 'KRW',
           feeRate: Number(acc.feeRate) || 0,
-          sellTaxRate: Number(acc.sellTaxRate) || 0,
+          sellTaxRate: isGoldSpotAcc ? 0 : (Number(acc.sellTaxRate) || 0),
           baseCash: acc.baseCash !== undefined ? Number(acc.baseCash) : (prev ? Number(prev.baseCash || 0) : 0),
           taxLimit: Number(acc.taxLimit) || 0,
           baseYtdDeposit: acc.baseYtdDeposit !== undefined ? Number(acc.baseYtdDeposit) : (prev ? Number(prev.baseYtdDeposit || 0) : 0),
@@ -1080,7 +1084,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.30'
+        appVersion: 'v37.31'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

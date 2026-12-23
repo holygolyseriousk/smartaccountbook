@@ -891,8 +891,8 @@ function recomputeSecuritiesFromLedger() {
 
       if (!h) return;
       h.qty = Math.max(0, h.qty - qty);
-      // Sold out completely -> reset avgPrice to 0 so next buy starts fresh!
-      if (h.qty <= 0) {
+      // Sold out completely -> reset avgPrice to 0 so next buy starts fresh! (1e-9 clamp avoids decimal g/fund float dust)
+      if (h.qty <= 1e-9) {
         h.qty = 0;
         h.avgPrice = 0;
       }
@@ -964,7 +964,7 @@ function recomputeSecuritiesFromLedger() {
   secGroup.items = [];
   penGroup.items = [];
   holdingMap.forEach(h => {
-    if (h.qty > 0) {
+    if (h.qty > 1e-9) {
       const isFundH = !!h.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(h.ticker));
       const isNoTickerH = !(h.ticker && String(h.ticker).trim());
       const clean = {
@@ -974,7 +974,7 @@ function recomputeSecuritiesFromLedger() {
         ticker: h.ticker || '',
         isFund: isFundH,
         tags: h.tags || [],
-        qty: isFundH ? Number(Number(h.qty).toFixed(6)) : h.qty,
+        qty: (isFundH || isNoTickerH) ? Number(Number(h.qty).toFixed(6)) : h.qty,
         avgPrice: (isFundH || isNoTickerH) ? Number(Number(h.avgPrice).toFixed(2)) : Math.round(h.avgPrice),
         curPrice: isFundH ? Number(Number(h.curPrice).toFixed(2)) : (isNoTickerH ? Number(Number(h.curPrice).toFixed(4)) : Math.round(h.curPrice))
       };
@@ -2421,9 +2421,23 @@ function getVirtualIncomeForMonth(y, m) {
     .reduce((s, v) => s + (Number(v.amount) || 0), 0);
 }
 
+// v37.31: KRX 금현물 계좌 판별 (계좌/상품/해시태그 기준만 검사해 일반계좌 내 KRX금현물 ETF 오분류 방지)
+function isGoldSpotInvestAccount(accInfo, tx = null) {
+  const textPool = [
+    accInfo && accInfo.productName,
+    accInfo && accInfo.account,
+    accInfo && Array.isArray(accInfo.hashtags) ? accInfo.hashtags.join(' ') : '',
+    tx && tx.productName,
+    tx && tx.account
+  ].filter(Boolean).join(' ');
+  return /(금현물|KRX\s*금|골드\s*현물|gold\s*spot)/i.test(textPool);
+}
+
 function isTaxExemptInvestAccount(accInfo, tx = null) {
   if (accInfo && (accInfo.isPension || accInfo.groupCatId === 'ast_pen')) return true;
   if (tx && tx.groupCatId === 'ast_pen') return true;
+  // v37.31: KRX 금현물 계좌 매매차익 비과세 (단, 예탁금이용료 등 이자소득 과세 버킷 classifySecAccountTaxBucket은 'taxable' 유지)
+  if (isGoldSpotInvestAccount(accInfo, tx)) return true;
   const textPool = [
     accInfo && accInfo.productName,
     accInfo && accInfo.account,
@@ -2586,7 +2600,7 @@ function getRegisteredLiquidAccounts(includeSecCma = false) {
     list.push({ bank: b, account: a, isSecurities: !!isSec });
   };
 
-  const exclRe = /외화|예적금|정기예금|적금|청약|대출|ISA|연금|IRP|펀드|보증금|사인간/i;
+  const exclRe = /외화|예적금|정기예금|적금|청약|대출|ISA|연금|IRP|펀드|금현물|KRX\s*금|보증금|사인간/i;
   const liqProdRe = /입출금|CMA|파킹|생활비|월급통장|보통예금|자유입출금/i;
   const liqAccRe = /입출금|CMA|파킹|생활비|우대통장|거래통장|보통예금|월급/i;
 
@@ -4725,7 +4739,7 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
       const h = holdingMap.get(hKey);
       if (!h) return;
       h.qty = Math.max(0, h.qty - qty);
-      if (h.qty <= 0) { h.qty = 0; h.avgPrice = 0; }
+      if (h.qty <= 1e-9) { h.qty = 0; h.avgPrice = 0; }
     }
   });
 
