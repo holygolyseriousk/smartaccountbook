@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.30" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.30" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.30" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.30" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.30" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.30" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.31" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.31" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.31" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.31" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.31" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.31" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.30</span>
+      <span class="version-text">v37.31</span>
     </div>
   </header>
 
@@ -685,7 +685,7 @@
             <div class="field sec-trade-only">
               <label>티커 / 펀드코드 (신규종목 시 입력 후 조회)</label>
               <div class="ticker-input-row">
-                <input type="text" id="secTickerInput" placeholder="예: 005930, SCHD, 펀드코드(K55...) 또는 종목명" readonly />
+                <input type="text" id="secTickerInput" placeholder="예: 005930, SCHD, 펀드(K55...), 금현물(비워두기)" readonly />
                 <button type="button" id="secTickerLookupBtn" class="ticker-lookup-btn" style="display:none;">조회</button>
               </div>
             </div>
@@ -703,8 +703,8 @@
 
             <!-- 4행 (매수/매도): 거래수량 | 거래단가 -->
             <div class="field sec-trade-only">
-              <label id="secQtyLabel">거래수량 (주)</label>
-              <input type="text" inputmode="decimal" data-comma-input="dec" id="secQtyInput" placeholder="예: 100" style="text-align:right; font-variant-numeric:tabular-nums;" />
+              <label id="secQtyLabel">거래수량 (주 · g)</label>
+              <input type="text" inputmode="decimal" data-comma-input="dec" id="secQtyInput" placeholder="예: 100 (금현물: g 단위)" style="text-align:right; font-variant-numeric:tabular-nums;" />
             </div>
 
             <div class="field sec-trade-only">
@@ -1907,7 +1907,7 @@
 
             <div id="acctSecOptsBox" class="acct-sec-opts-box" style="display:none;">
               <div style="font-size:11px; color:var(--text-muted); font-weight:700;">
-                ETF 매도 시 거래세는 0% 자동 적용되며, 일반 주식 매도 시 아래 제세금율이 적용됩니다.
+                ETF 매도 시 거래세는 0% 자동 적용되며, 일반 주식 매도 시 아래 제세금율이 적용됩니다. (금현물 계좌는 매매차익 비과세 · 거래세 0% 자동 적용)
               </div>
               <div class="acct-sec-opts-grid">
                 <div class="field">
@@ -2440,20 +2440,20 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.30"></script>
-  <script src="js/02-ledger-utils.js?v=37.30"></script>
-  <script src="js/03-dashboard.js?v=37.30"></script>
-  <script src="js/04-analysis.js?v=37.30"></script>
-  <script src="js/05-invest.js?v=37.30"></script>
-  <script src="js/06-input-expense.js?v=37.30"></script>
-  <script src="js/07-input-income-payroll.js?v=37.30"></script>
-  <script src="js/08-input-asset-debt.js?v=37.30"></script>
-  <script src="js/09-input-securities.js?v=37.30"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.30"></script>
-  <script src="js/11-settings-user-data.js?v=37.30"></script>
-  <script src="js/13-cashflow.js?v=37.30"></script>
-  <script src="js/14-debt-analysis.js?v=37.30"></script>
-  <script src="js/15-fire-insights.js?v=37.30"></script>
-  <script src="js/12-app-init.js?v=37.30"></script>
+  <script src="js/01-state.js?v=37.31"></script>
+  <script src="js/02-ledger-utils.js?v=37.31"></script>
+  <script src="js/03-dashboard.js?v=37.31"></script>
+  <script src="js/04-analysis.js?v=37.31"></script>
+  <script src="js/05-invest.js?v=37.31"></script>
+  <script src="js/06-input-expense.js?v=37.31"></script>
+  <script src="js/07-input-income-payroll.js?v=37.31"></script>
+  <script src="js/08-input-asset-debt.js?v=37.31"></script>
+  <script src="js/09-input-securities.js?v=37.31"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.31"></script>
+  <script src="js/11-settings-user-data.js?v=37.31"></script>
+  <script src="js/13-cashflow.js?v=37.31"></script>
+  <script src="js/14-debt-analysis.js?v=37.31"></script>
+  <script src="js/15-fire-insights.js?v=37.31"></script>
+  <script src="js/12-app-init.js?v=37.31"></script>
 </body>
 </html>
