@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.26 · 예상 증액보증금(미계약 추정 · 전환율 절반 운용) 별도 표기 & 충당 토글 추가) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.27 · 실거주 입주 시점별 저축 배분 역산 테이블 & 원클릭 배분 적용) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -280,6 +280,200 @@ function calcDepositIncreaseReserveAtCalYear(reSnap, reLink, targetCalYear) {
     schedDiff,
     schedStartYear,
     schedDiffFv
+  };
+}
+
+// 실거주 입주 시점별 저축 배분 역산 (v37.27)
+// - 계약 만기(2년 주기) 및 은퇴 시점별로 예상 보증금·스트레스 DSR 40% 한도·필요 저축액·연금(세액공제) vs 비연금·ISA 권장 배분을 계산
+function buildMoveInSavingsPlan(cfg, reSnap, liqAssets, rl) {
+  const baseYear = Number(reSnap && reSnap.baseYear) || (Number(state.currentYear) || new Date().getFullYear());
+  const curAge = Number(cfg.curAge) || 43;
+  const retireAge = Number(cfg.retireAge) || 55;
+  const actionAge = Math.max(curAge, Math.min(cfg.lifeExpectancy || 90, Number(rl.actionAge) || retireAge));
+  const useIsa = rl.fundingOrder === 'nonpen_then_isa';
+  const useDepRes = !!rl.useDepReserve;
+  const allocRatePct = Math.max(0, Math.min(15, rl.allocReturnRatePct !== undefined ? Number(rl.allocReturnRatePct) : 4.0));
+  const bufferAmt = Math.max(0, Number(rl.allocBufferAmt !== undefined ? rl.allocBufferAmt : 30000000) || 0);
+  const loanMode = (rl.allocGoalLoanMode === 'zero_loan' || rl.allocGoalLoanMode === 'custom') ? rl.allocGoalLoanMode : 'dsr_max';
+  const customLoanCap = Math.max(0, Number(rl.allocCustomLoanCap !== undefined ? rl.allocCustomLoanCap : 300000000) || 0);
+  const loanRatePct = Math.max(0.5, Math.min(15, Number(rl.loanRatePct) || 4.0));
+  const loanYears = Math.max(5, Math.min(40, Number(rl.loanYears) || 30));
+  const salGrowthPct = Math.max(0, Math.min(15, Number(cfg.salaryGrowthPct) || 0));
+  const monthlySave = Math.max(0, Number(cfg.monthlySave) || 0);
+  const taxCreditCapM = 750000; // 연 900만 (연금저축1 600만 + 일반 IRP 300만)
+
+  const npStart = Math.max(0, (Number(liqAssets && liqAssets.nonPenGross) || 0) - (Number(liqAssets && liqAssets.nonDepositDebt) || 0));
+  const isaStart = Math.max(0, Number(liqAssets && liqAssets.isaCur) || 0);
+  const poolStart = npStart + (useIsa ? isaStart : 0);
+
+  const isaAddAnnCur = Math.max(0, Number(cfg.buckets && cfg.buckets.isa && cfg.buckets.isa.annualAdd) || 0);
+  const penPersAddAnnCur = ['genIrp', 'penSav', 'penSavNonTax', 'sevIrp'].reduce((s, k) => {
+    return s + Math.max(0, Number(cfg.buckets && cfg.buckets[k] && cfg.buckets[k].annualAdd) || 0);
+  }, 0);
+  const curNpSaveM = Math.max(0, monthlySave - (isaAddAnnCur + penPersAddAnnCur) / 12);
+  const curPoolAddM = curNpSaveM + (useIsa ? isaAddAnnCur / 12 : 0);
+
+  // 후보 시점 생성 (예정 만기 → 2년 주기 → 은퇴 시점 / 지정 입주 시점 포함)
+  const maxAge = Math.max(retireAge, actionAge);
+  const candSet = new Set();
+  const baseEndYr = Number(reSnap && reSnap.baseEndYear) || 0;
+  let startYr = (baseEndYr > baseYear) ? baseEndYr : (baseYear + 2);
+  const maxYr = baseYear + Math.max(2, maxAge - curAge);
+  for (let yr = startYr; yr <= maxYr && candSet.size < 6; yr += 2) {
+    if (yr > baseYear) candSet.add(yr);
+  }
+  const retYr = baseYear + (retireAge - curAge);
+  const actYr = baseYear + (actionAge - curAge);
+  if (retYr > baseYear) candSet.add(retYr);
+  if (actYr > baseYear) candSet.add(actYr);
+
+  const yearsSorted = Array.from(candSet).sort((a, b) => a - b);
+  const rM = (allocRatePct / 100) / 12;
+  const stressRatePct = loanRatePct + 1.5;
+  const srM = (stressRatePct / 100) / 12;
+  const loanN = Math.round(loanYears * 12);
+
+  const rows = yearsSorted.map(calYear => {
+    const yrs = Math.max(1, calYear - baseYear);
+    const age = curAge + (calYear - baseYear);
+    const n = yrs * 12;
+    const isSelected = (age === actionAge);
+    const isRetireYr = (age === retireAge);
+    const isPostRetire = (age > retireAge);
+    const isExpiryCycle = baseEndYr > 0 && calYear >= baseEndYr && (calYear - baseEndYr) % 2 === 0;
+
+    const depRes = calcDepositIncreaseReserveAtCalYear(reSnap, rl, calYear);
+    const targetDeposit = depRes.targetDeposit;
+    const depResUsed = useDepRes ? Math.min(depRes.total, targetDeposit) : 0;
+    const effectiveDepNeed = Math.max(0, targetDeposit - depResUsed);
+    const totalCashTarget = effectiveDepNeed + bufferAmt;
+
+    // 스트레스 DSR 40% 간이 추정 (은퇴 후에는 근로소득 종료로 0원)
+    const estSalary = Math.round((Number(cfg.baseSalary2026) || 0) * Math.pow(1 + salGrowthPct / 100, yrs));
+    let estDsrLimit = 0;
+    if (!isPostRetire && estSalary > 0) {
+      const maxMPmt = (estSalary * 0.40) / 12;
+      estDsrLimit = srM > 0
+        ? Math.round(maxMPmt * (1 - Math.pow(1 + srM, -loanN)) / srM)
+        : Math.round(maxMPmt * loanN);
+    }
+
+    let targetLoanCap = estDsrLimit;
+    let dsrCapWarn = false;
+    if (loanMode === 'zero_loan') {
+      targetLoanCap = 0;
+    } else if (loanMode === 'custom') {
+      targetLoanCap = customLoanCap;
+      if (customLoanCap > estDsrLimit) dsrCapWarn = true;
+    }
+
+    const fvStart = poolStart * Math.pow(1 + rM, n);
+    const fvFactor = rM > 0 ? ((Math.pow(1 + rM, n) - 1) / rM) : n;
+    const curPoolFv = Math.round(fvStart + curPoolAddM * fvFactor);
+    const curNeedLoan = Math.max(0, totalCashTarget - curPoolFv);
+    const curLoanPmtM = calcAmortizedMonthlyPayment(curNeedLoan, loanRatePct, loanYears);
+    const curDsrOk = isPostRetire ? curNeedLoan === 0 : curNeedLoan <= estDsrLimit;
+
+    // 목표 대출 한도(targetLoanCap)를 맞추기 위한 필요 월 적립액 (비연금·ISA 풀 기준)
+    const reqCashFromPool = Math.max(0, totalCashTarget - targetLoanCap);
+    const reqPoolMonthly = Math.max(0, Math.round(Math.max(0, reqCashFromPool - fvStart) / Math.max(1, fvFactor)));
+
+    let status = 'ok';
+    let statusLabel = '여유';
+    let recPoolM = reqPoolMonthly;
+    let recTaxPenM = taxCreditCapM;
+    let recSurplusM = 0;
+    let extraSaveNeededM = 0;
+
+    if (reqPoolMonthly <= Math.max(0, monthlySave - taxCreditCapM)) {
+      status = 'ok';
+      statusLabel = reqPoolMonthly === 0 ? '자체 충족' : '여유';
+      recPoolM = reqPoolMonthly;
+      recTaxPenM = taxCreditCapM;
+      recSurplusM = Math.max(0, monthlySave - taxCreditCapM - reqPoolMonthly);
+    } else if (reqPoolMonthly <= monthlySave) {
+      status = 'warn';
+      statusLabel = '연금 축소';
+      recPoolM = reqPoolMonthly;
+      recTaxPenM = Math.max(0, monthlySave - reqPoolMonthly);
+      recSurplusM = 0;
+    } else {
+      status = 'short';
+      statusLabel = '증액 필요';
+      recPoolM = reqPoolMonthly;
+      recTaxPenM = 0;
+      recSurplusM = 0;
+      extraSaveNeededM = reqPoolMonthly - monthlySave;
+    }
+
+    // 원클릭 적용용 연간 배분액 (만원 단위 반올림, 총액 = monthlySave × 12 이내 보존)
+    const totalSaveAnn = Math.round(monthlySave * 12);
+    const poolTargetAnn = Math.min(totalSaveAnn, Math.round(recPoolM / 10000) * 10000 * 12);
+    const penAvailAnn = Math.max(0, totalSaveAnn - poolTargetAnn);
+    const recPenSavAnn = Math.min(6000000, Math.round(penAvailAnn / 10000) * 10000);
+    const recGenIrpAnn = Math.min(3000000, Math.max(0, Math.round((penAvailAnn - recPenSavAnn) / 10000) * 10000));
+    const recNonTaxAnn = Math.max(0, Math.round((penAvailAnn - recPenSavAnn - recGenIrpAnn) / 10000) * 10000);
+    const recIsaAnn = useIsa ? Math.min(20000000, Math.round(poolTargetAnn / 10000) * 10000) : 0;
+    const recNpM = Math.max(0, Math.round(monthlySave - (recPenSavAnn + recGenIrpAnn + recNonTaxAnn + recIsaAnn) / 12));
+    const targetLoanPmtM = calcAmortizedMonthlyPayment(targetLoanCap, loanRatePct, loanYears);
+
+    let tagTxt = isExpiryCycle ? '만기' : '';
+    if (isRetireYr) tagTxt = tagTxt ? `${tagTxt}·은퇴` : '은퇴';
+    if (isSelected && !isRetireYr) tagTxt = tagTxt ? `${tagTxt}·선택` : '선택';
+
+    return {
+      calYear,
+      yrs,
+      age,
+      tagTxt,
+      isSelected,
+      isRetireYr,
+      isPostRetire,
+      targetDeposit,
+      depResTotal: depRes.total,
+      depResUsed,
+      effectiveDepNeed,
+      totalCashTarget,
+      estSalary,
+      estDsrLimit,
+      targetLoanCap,
+      targetLoanPmtM,
+      dsrCapWarn,
+      curPoolFv,
+      curNeedLoan,
+      curLoanPmtM,
+      curDsrOk,
+      reqPoolMonthly,
+      status,
+      statusLabel,
+      recPoolM,
+      recTaxPenM,
+      recSurplusM,
+      extraSaveNeededM,
+      applyPlan: {
+        age,
+        calYear,
+        penSavAnn: recPenSavAnn,
+        genIrpAnn: recGenIrpAnn,
+        penSavNonTaxAnn: recNonTaxAnn,
+        isaAnn: recIsaAnn,
+        npMonthly: recNpM
+      }
+    };
+  });
+
+  return {
+    useIsa,
+    useDepRes,
+    allocRatePct,
+    bufferAmt,
+    loanMode,
+    customLoanCap,
+    stressRatePct,
+    poolStart,
+    curPoolAddM: Math.round(curPoolAddM),
+    monthlySave,
+    rows
   };
 }
 
@@ -834,6 +1028,17 @@ function getFireConfig() {
         useDepReserve: rl.useDepReserve === true,
         taxMode: rl.taxMode === 'taxable' ? 'taxable' : 'exempt',
         bizReg: rl.bizReg === 'reg' ? 'reg' : 'unreg',
+        allocReturnRatePct: (rl.allocReturnRatePct !== undefined && rl.allocReturnRatePct !== null && rl.allocReturnRatePct !== '' && !Number.isNaN(Number(rl.allocReturnRatePct)))
+          ? Math.max(0, Math.min(15, Number(Number(rl.allocReturnRatePct).toFixed(2))))
+          : 4.0,
+        allocBufferAmt: (rl.allocBufferAmt !== undefined && rl.allocBufferAmt !== null && !Number.isNaN(Number(rl.allocBufferAmt)))
+          ? Math.max(0, Math.round(Number(rl.allocBufferAmt)))
+          : 30000000,
+        allocGoalLoanMode: (rl.allocGoalLoanMode === 'zero_loan' || rl.allocGoalLoanMode === 'custom') ? rl.allocGoalLoanMode : 'dsr_max',
+        allocCustomLoanCap: (rl.allocCustomLoanCap !== undefined && rl.allocCustomLoanCap !== null && !Number.isNaN(Number(rl.allocCustomLoanCap)))
+          ? Math.max(0, Math.round(Number(rl.allocCustomLoanCap)))
+          : 300000000,
+        allocPanelOpen: rl.allocPanelOpen !== false,
         panelCollapsed: !!rl.panelCollapsed
       };
     })(),
@@ -3389,6 +3594,113 @@ function renderGoalRetirementTab() {
     reSummaryPills.push(`<span style="color:var(--text-muted);">연동 OFF: 기존 방식(총 순자산 ${fmtCompact(curNetWorth)} · 부동산 순지분 ${fmtCompact(reCurrentEquity)} 포함)으로 계산 중입니다.</span>`);
   }
 
+  // v37.27 실거주 입주 시점별 저축 배분 역산 UI 조립
+  const moveInPlan = (isReLinked && rl.mode === 'live_in') ? buildMoveInSavingsPlan(cfg, reSnap, liqAssets, rl) : null;
+  let reMoveInAllocHtml = '';
+  if (moveInPlan) {
+    const allocOpen = rl.allocPanelOpen !== false;
+    const poolLabel = moveInPlan.useIsa ? '비연금+ISA' : '비연금';
+    const loanModeLabel = moveInPlan.loanMode === 'zero_loan'
+      ? '무대출(전액현금)'
+      : (moveInPlan.loanMode === 'custom' ? `대출 상한 ${fmtCompact(moveInPlan.customLoanCap)}` : `DSR 40% 한도 내`);
+    const rowsHtml = moveInPlan.rows.map(r => {
+      const rowBg = r.isSelected ? 'background:rgba(37,99,235,0.08);' : '';
+      const badgeCol = r.status === 'ok' ? 'var(--col-income)' : (r.status === 'warn' ? '#d97706' : 'var(--col-expense)');
+      const recPenTotM = Math.round((r.applyPlan.penSavAnn + r.applyPlan.genIrpAnn + r.applyPlan.penSavNonTaxAnn) / 12);
+      const recPoolTotM = Math.round(r.applyPlan.isaAnn / 12 + r.applyPlan.npMonthly);
+      const depSub = (moveInPlan.useDepRes && r.depResUsed > 0)
+        ? `<div style="font-size:10px; color:var(--col-teal);">증액충당 -${fmtCompact(r.depResUsed)}</div>`
+        : (r.depResTotal > 0 ? `<div style="font-size:10px; color:var(--text-muted);">증액별도 ${fmtCompact(r.depResTotal)}</div>` : '');
+      const curLoanTxt = r.curNeedLoan > 0
+        ? `<div style="font-weight:700; color:${r.curDsrOk ? 'var(--text)' : 'var(--col-expense)'};">대출 ${fmtCompact(r.curNeedLoan)}${!r.curDsrOk ? ' ⚠' : ''}</div><div style="font-size:10px; color:var(--text-muted);">월 ${fmtCompact(r.curLoanPmtM)}</div>`
+        : `<div style="font-weight:800; color:var(--col-income);">대출 0원 ✓</div>`;
+      const allocDetailSub = r.status === 'short'
+        ? `<div style="font-size:10px; color:var(--col-expense); font-weight:700;">총 저축 +월 ${fmtCompact(r.extraSaveNeededM)} 추가 필요</div>`
+        : (r.recSurplusM > 0
+          ? `<div style="font-size:10px; color:var(--col-income);">세액공제 연900만 유지 · 여유 +월 ${fmtCompact(r.recSurplusM)}</div>`
+          : `<div style="font-size:10px; color:#d97706;">세액공제 연 ${fmtCompact(r.applyPlan.penSavAnn + r.applyPlan.genIrpAnn)}로 축소</div>`);
+      return `
+        <tr style="${rowBg} border-bottom:1px solid var(--border);">
+          <td style="padding:6px 7px; white-space:nowrap;">
+            <strong style="color:${r.isSelected ? 'var(--col-asset)' : 'var(--text)'};">${r.calYear} (${r.age}세)</strong>
+            ${r.tagTxt ? `<span style="margin-left:3px; padding:0 5px; border-radius:999px; font-size:9.5px; font-weight:800; background:${r.isSelected ? 'var(--col-asset)' : 'var(--surface-2)'}; color:${r.isSelected ? '#fff' : 'var(--text-muted)'};">${r.tagTxt}</span>` : ''}
+          </td>
+          <td style="padding:6px 7px; text-align:right; font-variant-numeric:tabular-nums;">
+            <div style="font-weight:700;">${fmtCompact(r.effectiveDepNeed)}</div>
+            ${depSub}
+          </td>
+          <td style="padding:6px 7px; text-align:right; font-variant-numeric:tabular-nums;">
+            ${r.isPostRetire
+              ? `<span style="font-size:10.5px; color:var(--col-expense); font-weight:700;">은퇴후 0원</span>`
+              : `<div>${fmtCompact(r.estDsrLimit)}</div><div style="font-size:10px; color:var(--text-muted);">연봉 ~${fmtCompact(r.estSalary)}</div>`}
+            ${r.dsrCapWarn ? `<div style="font-size:9.5px; color:var(--col-expense);">상한>DSR</div>` : ''}
+          </td>
+          <td style="padding:6px 7px; text-align:right; font-variant-numeric:tabular-nums;">
+            <div style="font-size:10px; color:var(--text-muted);">모인돈 ${fmtCompact(r.curPoolFv)}</div>
+            ${curLoanTxt}
+          </td>
+          <td style="padding:6px 7px; text-align:right; font-variant-numeric:tabular-nums;">
+            <div style="font-weight:800; color:var(--text);">${poolLabel} 월 ${fmtCompact(r.reqPoolMonthly)}</div>
+            <div style="font-size:10px; font-weight:800; color:${badgeCol};">${r.statusLabel} (목표대출 ${fmtCompact(r.targetLoanCap)})</div>
+          </td>
+          <td style="padding:6px 7px; font-size:11px; font-variant-numeric:tabular-nums;">
+            <div><strong>연금</strong> 월 ${fmtCompact(recPenTotM)} <span style="color:var(--border);">|</span> <strong>${poolLabel}</strong> 월 ${fmtCompact(recPoolTotM)}${moveInPlan.useIsa && r.applyPlan.isaAnn > 0 ? ` <span style="font-size:10px; color:var(--text-muted);">(ISA 연 ${fmtCompact(r.applyPlan.isaAnn)})</span>` : ''}</div>
+            ${allocDetailSub}
+          </td>
+          <td style="padding:6px 7px; text-align:center; white-space:nowrap;">
+            <button type="button" class="btn-mini ${r.isSelected ? 'accent' : ''}" data-fire-apply-movein="${r.age}" style="padding:2px 7px; font-size:10.5px; ${r.isSelected ? 'background:var(--col-asset); border-color:var(--col-asset); color:#fff;' : ''}" title="${r.age}세 입주 및 위 월 배분(연금·ISA·비연금)을 시뮬레이션에 즉시 적용">적용</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    reMoveInAllocHtml = `
+      <div style="border-radius:9px; background:var(--surface); border:1px solid rgba(37,99,235,0.32); padding:8px 10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; ${allocOpen ? 'margin-bottom:7px;' : ''}">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn-mini" id="fireToggleAllocOpenBtn" style="padding:1px 6px; font-size:10px; font-weight:800;">${allocOpen ? '▾ 접기' : '▸ 펼치기'}</button>
+            <span style="font-size:12px; font-weight:800; color:var(--col-asset);">🎯 실거주 입주 시점별 저축 배분 역산</span>
+            <span style="font-size:10.5px; color:var(--text-muted);">${poolLabel} 시작 <strong>${fmtCompact(moveInPlan.poolStart)}</strong> · ${loanModeLabel} · 연 ${moveInPlan.allocRatePct}% · 버퍼 ${fmtCompact(moveInPlan.bufferAmt)}</span>
+          </div>
+          <span style="font-size:10.5px; color:var(--text-muted);">설정 월저축 <strong>${fmtCompact(moveInPlan.monthlySave)}</strong>${snap.validMonths > 0 ? ` (실적 중앙값 <strong>${fmtCompact(snap.avgSave)}</strong>)` : ''}</span>
+        </div>
+        ${allocOpen ? `
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; margin-bottom:7px; padding-bottom:6px; border-bottom:1px dashed var(--border);">
+            <div style="display:inline-flex; align-items:center; gap:3px; background:var(--surface-2); padding:2px; border-radius:7px; border:1px solid var(--border);">
+              <span style="font-size:10px; color:var(--text-muted); padding:0 4px;">목표대출</span>
+              <button type="button" class="btn-mini ${moveInPlan.loanMode === 'dsr_max' ? 'accent' : ''}" data-fire-allocloan="dsr_max" style="padding:2px 6px; font-size:10px; border:none;">DSR 한도 내</button>
+              <button type="button" class="btn-mini ${moveInPlan.loanMode === 'zero_loan' ? 'accent' : ''}" data-fire-allocloan="zero_loan" style="padding:2px 6px; font-size:10px; border:none;">무대출(0원)</button>
+              <button type="button" class="btn-mini ${moveInPlan.loanMode === 'custom' ? 'accent' : ''}" data-fire-allocloan="custom" style="padding:2px 6px; font-size:10px; border:none;">상한 지정</button>
+            </div>
+            ${moveInPlan.loanMode === 'custom' ? `<label>대출상한 <input type="number" step="5000" min="0" id="fireReAllocCustomLoanInp" value="${Math.round(moveInPlan.customLoanCap / 10000)}" style="width:66px; padding:2px 4px; text-align:right; border:1px solid var(--col-asset); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700;" />만원</label>` : ''}
+            <label title="보증금 마련용 비연금(및 ISA 선택 시) 적립 예상 연 수익률">적립 운용률 <input type="number" step="0.5" min="0" max="15" id="fireReAllocRateInp" value="${moveInPlan.allocRatePct}" style="width:46px; padding:2px 4px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />%</label>
+            <label title="이사비·중개수수료·수리비·비상금으로 입주 시 남겨둘 현금">이사·비상 버퍼 <input type="number" step="500" min="0" id="fireReAllocBufInp" value="${Math.round(moveInPlan.bufferAmt / 10000)}" style="width:58px; padding:2px 4px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />만원</label>
+            <button type="button" class="btn-mini accent" id="fireApplyAllocOptsBtn" style="padding:2px 7px; font-size:10px; margin-left:auto;">역산 갱신</button>
+          </div>
+          <div style="overflow-x:auto;">
+            <table style="width:100%; min-width:720px; border-collapse:collapse; font-size:11px;">
+              <thead>
+                <tr style="background:var(--surface-2); color:var(--text-muted); border-bottom:1.5px solid var(--border);">
+                  <th style="padding:5px 7px; text-align:left;">입주 시점</th>
+                  <th style="padding:5px 7px; text-align:right;">예상 보증금</th>
+                  <th style="padding:5px 7px; text-align:right;">DSR 한도(추정)</th>
+                  <th style="padding:5px 7px; text-align:right;">현 배분 모인돈/대출</th>
+                  <th style="padding:5px 7px; text-align:right;">필요 적립(${poolLabel})</th>
+                  <th style="padding:5px 7px; text-align:left;">권장 월 배분 (연금 vs ${poolLabel})</th>
+                  <th style="padding:5px 7px; text-align:center;">적용</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+          <div style="font-size:10px; color:var(--text-muted); margin-top:5px;">
+            ※ DSR 한도는 연봉상승률 ${cfg.salaryGrowthPct}% · 스트레스 금리 ${moveInPlan.stressRatePct.toFixed(1)}%(금리+1.5%p) · DSR 40% · ${rl.loanYears}년 원리금균등 간이 추정이며, 실제 오피스텔 LTV·규제·금리에 따라 달라질 수 있습니다. '적용' 클릭 시 입주 나이와 연금·ISA·비연금 배분이 한 번에 갱신됩니다.
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
   const reLinkPanelHtml = `
     <!-- 부동산 · 보증금 연동 패널 (순수 은퇴 시뮬레이션 v37.25) -->
     <div style="background:var(--surface); border:1px solid ${isReLinked ? 'rgba(13,148,136,0.45)' : 'var(--border)'}; border-left:3.5px solid var(--col-teal); border-radius:12px; padding:11px 14px; margin-bottom:12px;">
@@ -3484,6 +3796,7 @@ function renderGoalRetirementTab() {
             ${reSummaryPills.join('<span style="color:var(--border);">|</span>')}
           </div>
           ${reDepReserveBarHtml}
+          ${reMoveInAllocHtml}
         </div>
       ` : `
         <div style="font-size:11px; color:var(--text-muted); margin-top:4px;">${reSummaryPills.slice(0, 2).join(' · ')}</div>
@@ -3794,6 +4107,12 @@ function renderGoalRetirementTab() {
     if (scEl) nextRl.sellCostPct = Math.max(0, Math.min(45, Number(scEl.value) || 0));
     const prEl = document.getElementById('fireRePostSellRentInp');
     if (prEl) nextRl.postSellMonthlyRent = Math.max(0, Math.round((Number(prEl.value) || 0) * 10000));
+    const arEl = document.getElementById('fireReAllocRateInp');
+    if (arEl) nextRl.allocReturnRatePct = Math.max(0, Math.min(15, Number(Number(arEl.value).toFixed(2)) || 0));
+    const abEl = document.getElementById('fireReAllocBufInp');
+    if (abEl) nextRl.allocBufferAmt = Math.max(0, Math.round((Number(abEl.value) || 0) * 10000));
+    const acEl = document.getElementById('fireReAllocCustomLoanInp');
+    if (acEl) nextRl.allocCustomLoanCap = Math.max(0, Math.round((Number(acEl.value) || 0) * 10000));
     Object.assign(nextRl, overridePatch);
     cfg.reLink = nextRl;
     return nextRl;
@@ -3922,6 +4241,58 @@ function renderGoalRetirementTab() {
     });
     reRatioInp.addEventListener('input', () => { reRatioRange.value = Math.max(0, Math.min(100, Number(reRatioInp.value) || 0)); });
   }
+
+  const allocToggleBtn = document.getElementById('fireToggleAllocOpenBtn');
+  if (allocToggleBtn) {
+    allocToggleBtn.addEventListener('click', () => {
+      saveReLinkFromDom({ allocPanelOpen: !(cfg.reLink.allocPanelOpen !== false) });
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+    });
+  }
+
+  container.querySelectorAll('[data-fire-allocloan]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      saveReLinkFromDom({ allocGoalLoanMode: btn.dataset.fireAllocloan });
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+    });
+  });
+
+  const allocApplyOptsBtn = document.getElementById('fireApplyAllocOptsBtn');
+  if (allocApplyOptsBtn) {
+    allocApplyOptsBtn.addEventListener('click', () => {
+      saveReLinkFromDom();
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+      if (typeof showToast === 'function') showToast('입주 시점별 저축 배분 역산을 갱신했습니다.');
+    });
+  }
+
+  container.querySelectorAll('[data-fire-apply-movein]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!moveInPlan) return;
+      const targetAge = Number(btn.dataset.fireApplyMovein);
+      const row = moveInPlan.rows.find(x => x.age === targetAge);
+      if (!row) return;
+      const ap = row.applyPlan;
+      saveReLinkFromDom({ actionAge: ap.age });
+      if (!cfg.buckets) cfg.buckets = {};
+      if (cfg.buckets.penSav) cfg.buckets.penSav.annualAdd = ap.penSavAnn;
+      if (cfg.buckets.genIrp) cfg.buckets.genIrp.annualAdd = ap.genIrpAnn;
+      if (cfg.buckets.penSavNonTax) cfg.buckets.penSavNonTax.annualAdd = ap.penSavNonTaxAnn;
+      if (cfg.buckets.isa) cfg.buckets.isa.annualAdd = ap.isaAnn;
+      state.fireSimConfig = cfg;
+      if (typeof saveState === 'function') saveState();
+      renderGoalRetirementTab();
+      if (typeof showToast === 'function') {
+        showToast(`${ap.calYear}(${ap.age}세) 입주 배분 적용: 연금저축1 ${fmtCompact(ap.penSavAnn)} · IRP ${fmtCompact(ap.genIrpAnn)}${ap.penSavNonTaxAnn > 0 ? ` · 연금저축2 ${fmtCompact(ap.penSavNonTaxAnn)}` : ''}${ap.isaAnn > 0 ? ` · ISA ${fmtCompact(ap.isaAnn)}` : ''} · 비연금 월 ${fmtCompact(ap.npMonthly)}`);
+      }
+    });
+  });
 
   const reApplyBtn = document.getElementById('fireApplyReLinkBtn');
   if (reApplyBtn) {
