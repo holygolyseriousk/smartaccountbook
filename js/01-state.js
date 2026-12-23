@@ -275,6 +275,65 @@ function normalizeLoadedState(parsed) {
 }
 
 let state = loadState();
+/* ================= AUTO-SYNC APP DATE TO REAL TODAY (v37.30) ================= */
+let _lastAutoSyncedRealDate = '';
+
+function syncAppDateToTodayIfNeeded(force = false, opts = {}) {
+  if (typeof state === 'undefined' || !state) return false;
+  const now = new Date();
+  const ny = now.getFullYear();
+  const nm = now.getMonth() + 1;
+  const nd = now.getDate();
+  const mm = String(nm).padStart(2, '0');
+  const dd = String(nd).padStart(2, '0');
+  const realTodayIso = `${ny}-${mm}-${dd}`;
+
+  if (!force && _lastAutoSyncedRealDate === realTodayIso) return false;
+  _lastAutoSyncedRealDate = realTodayIso;
+
+  const changed =
+    Number(state.currentYear) !== ny ||
+    Number(state.currentMonth) !== nm ||
+    Number(state.currentDay) !== nd;
+
+  const alignTempDateVars = () => {
+    try { if (typeof tempYear !== 'undefined') tempYear = ny; } catch (e) {}
+    try { if (typeof tempMonth !== 'undefined') tempMonth = nm; } catch (e) {}
+    try { if (typeof tempDay !== 'undefined') tempDay = nd; } catch (e) {}
+  };
+
+  if (!changed) {
+    if (force) alignTempDateVars();
+    return false;
+  }
+
+  state.currentYear = ny;
+  state.currentMonth = nm;
+  state.currentDay = nd;
+  alignTempDateVars();
+
+  const doRecompute = opts.recompute !== false;
+  const doSave = opts.save !== false;
+  const doRender = opts.render !== false;
+
+  if (doRecompute && typeof recomputeAllDerivedLedgers === 'function') {
+    recomputeAllDerivedLedgers();
+  }
+  if (doSave && typeof saveState === 'function') {
+    saveState();
+  }
+  if (doRender && typeof renderAll === 'function') {
+    renderAll();
+  }
+  if (opts.toast && typeof showToast === 'function') {
+    const isTab = typeof isTabletDateMode === 'function' ? isTabletDateMode() : false;
+    showToast(isTab
+      ? `날짜가 바뀌어 기준일을 오늘(${ny}.${mm}.${dd})로 자동 동기화했습니다.`
+      : `날짜가 바뀌어 기준월을 이번 달(${ny}.${mm})로 자동 동기화했습니다.`);
+  }
+  return true;
+}
+
 
 function loadState() {
   try {
@@ -1021,7 +1080,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.29'
+        appVersion: 'v37.30'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

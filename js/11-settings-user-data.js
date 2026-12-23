@@ -1070,7 +1070,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.29',
+    appVersion: 'v37.30',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1250,7 +1250,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.29',
+    appVersion: 'v37.30',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1689,7 +1689,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.29',
+    appVersion: 'v37.30',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1819,6 +1819,9 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
       return;
     }
     state = restored;
+    const dateSyncedOnRestore = typeof syncAppDateToTodayIfNeeded === 'function'
+      ? syncAppDateToTodayIfNeeded(true, { recompute: false, save: false, render: false })
+      : false;
     ensureCategoryHierarchy(state);
     ensureTaxCategoryRules(state);
     syncAccountRegistryToApp(state);
@@ -1862,7 +1865,10 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     if (saveRes && !saveRes.ok) {
       showToast(`통합 복구 후 저장 실패: ${saveRes.error || '저장소 오류'}`, { type: 'error', duration: 5400 });
     } else {
-      showToast(`통합 백업(${fileStamp})이 복구되어 저장되었습니다.`);
+      const dayNote = dateSyncedOnRestore
+        ? ` · 기준일 오늘(${state.currentYear}.${pad2(state.currentMonth)}.${pad2(state.currentDay)}) 동기화`
+        : '';
+      showToast(`통합 백업(${fileStamp})이 복구되어 저장되었습니다.${dayNote}`);
     }
     return;
   }

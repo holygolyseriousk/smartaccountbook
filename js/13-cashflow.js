@@ -1552,24 +1552,7 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
 
 /* ---- 수지분석 서브탭(renderExpenseAnalysis) 안전 후킹 ---- */
 (function initCashflowTabHook() {
-  // 앱을 열었을 때(또는 포커스 복귀 시) 실제 오늘 날짜로 기준일 자동 동기화 (v37.03)
-  try {
-    const now = new Date();
-    const ny = now.getFullYear();
-    const nm = now.getMonth() + 1;
-    const nd = now.getDate();
-    if (typeof state !== 'undefined' && state) {
-      const changed = (state.currentYear !== ny || state.currentMonth !== nm || state.currentDay !== nd);
-      state.currentYear = ny;
-      state.currentMonth = nm;
-      state.currentDay = nd;
-      if (changed) {
-        if (typeof recomputeAllDerivedLedgers === 'function') recomputeAllDerivedLedgers();
-        if (typeof saveState === 'function') saveState();
-        if (typeof renderAll === 'function') setTimeout(() => renderAll(), 0);
-      }
-    }
-  } catch (e) {}
+  // v37.30: 오늘 날짜 자동 동기화는 IndexedDB 로드 직후(js/12-app-init.js) 및 통합복구 직후(js/11-settings-user-data.js)로 일원화됨
 
   const closeBtn = document.getElementById('closeCfDayModal');
   if (closeBtn) {

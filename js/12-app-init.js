@@ -129,6 +129,24 @@ function bindStorageLifecycleFlush() {
   window.addEventListener('beforeunload', triggerFlush);
 }
 
+// v37.30: 앱을 켜 둔 채 자정이 지난 뒤 복귀(visibilitychange/focus/pageshow)할 때만 오늘 날짜로 자동 전환
+// (같은 날 내부에서 사용자가 과거 날짜를 수동 조회할 때는 덮어쓰지 않음)
+function bindDateAutoSyncLifecycle() {
+  if (typeof window === 'undefined' || window._dateAutoSyncBound) return;
+  window._dateAutoSyncBound = true;
+  const checkRealTodayRollover = () => {
+    if (typeof storageRuntime !== 'undefined' && !storageRuntime.ready) return;
+    if (typeof syncAppDateToTodayIfNeeded === 'function') {
+      syncAppDateToTodayIfNeeded(false, { recompute: true, save: true, render: true, toast: true });
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkRealTodayRollover();
+  });
+  window.addEventListener('focus', checkRealTodayRollover);
+  window.addEventListener('pageshow', checkRealTodayRollover);
+}
+
 // Initial async boot (IndexedDB load + auto-migration from legacy localStorage)
 async function bootApp() {
   const overlay = document.getElementById('idbBootOverlay');
@@ -151,9 +169,15 @@ async function bootApp() {
     if (overlay) overlay.classList.remove('show');
   }
 
+  // v37.30: IndexedDB 로드 완료 직후 실제 오늘 날짜로 기준일 자동 동기화
+  const dateSyncedOnBoot = typeof syncAppDateToTodayIfNeeded === 'function'
+    ? syncAppDateToTodayIfNeeded(true, { recompute: false, save: false, render: false })
+    : false;
+
   // Re-sync 03-dashboard.js top-level date wheel variables after IndexedDB state is loaded
   if (typeof tempYear !== 'undefined' && state && state.currentYear) tempYear = state.currentYear;
   if (typeof tempMonth !== 'undefined' && state && state.currentMonth) tempMonth = state.currentMonth;
+  if (typeof tempDay !== 'undefined' && state && state.currentDay) tempDay = state.currentDay;
 
   ensureCategoryHierarchy(state);
   syncAccountRegistryToApp(state);
@@ -170,6 +194,7 @@ async function bootApp() {
   setAssetDateValue(getTodayISO());
   setSecDateValue(getTodayISO());
   recomputeAllDerivedLedgers();
+  if (dateSyncedOnBoot && typeof saveState === 'function') saveState();
   renderAll();
   updateExpInstallmentLock();
   updateExpBenefitAndPreview();
@@ -179,6 +204,7 @@ async function bootApp() {
 
   bindStorageManagementButtons();
   bindStorageLifecycleFlush();
+  bindDateAutoSyncLifecycle();
 
   if (bootRes.migratedFromLS) {
     showToast('기존 데이터를 IndexedDB 대용량 저장소로 안전하게 이관했습니다.', { duration: 3600 });
