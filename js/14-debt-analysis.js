@@ -1,4 +1,4 @@
-/* js/14-debt-analysis.js — 투자분석 [부채 분석 · DSR] 서브탭 (v37.04) */
+/* js/14-debt-analysis.js — 투자분석 [부채 분석 · DSR] 서브탭 (v37.28 · 대출 실계좌 연동 & 당월 납입확인) */
 
 let activeInvestSubTab = 'asset'; // 'asset' | 'debt'
 
@@ -80,8 +80,14 @@ function computeDebtDsrModel() {
     const dsrOn = isDefaultDsrIncluded(tx);
     const applyRate = Math.max(0, effRate + (dsrOn ? stressAdd : 0));
 
+    const curYM = ymKey(y, m);
+    const sched = (tx.category !== '임대보증금' && typeof getLoanScheduledPaymentForMonth === 'function')
+      ? getLoanScheduledPaymentForMonth(tx, y, m, allTxs)
+      : { hasPayment: false };
     let monthlyInt = 0;
-    if (tx.category !== '임대보증금' && remBal > 0 && effRate > 0) {
+    if (sched.hasPayment && sched.interest > 0) {
+      monthlyInt = sched.interest;
+    } else if (tx.category !== '임대보증금' && remBal > 0 && effRate > 0) {
       monthlyInt = Math.round(remBal * (effRate / 100) / 12);
     }
 
@@ -146,6 +152,12 @@ function computeDebtDsrModel() {
       repayType: tx.repayType || 'bullet',
       isCL,
       monthlyInt,
+      payBank: tx.payBank || '',
+      payAccount: tx.payAccount || '',
+      payDay: Number(tx.repayType === 'credit_line' ? tx.interestDay : tx.payDay) || 0,
+      autoSyncCash: !!tx.autoSyncCash,
+      curYM,
+      sched,
       dsrOn,
       dsrAnnualPmt,
       dsrNote
@@ -313,19 +325,35 @@ function renderDebtAnalysisTab() {
             : `<span class="cat-mgr-count">DSR 제외</span>`;
           const limHint = it.isCL && it.creditLimit > 0 ? ` · 한도 ${fmtCompact(it.creditLimit)}` : '';
           const endHint = it.endDate ? ` · 만기 ${it.endDate}` : '';
+          const acctBadge = (canToggle && it.category !== '임대보증금')
+            ? (it.payBank && it.payAccount
+                ? ` · <span style="color:var(--col-teal); font-weight:700;">출금 ${it.payBank} ${it.payAccount}${it.payDay ? `(${it.payDay}일)` : ''}${it.autoSyncCash ? '·자동' : ''}</span>`
+                : ` · <span style="color:var(--text-muted);">출금통장 미연동</span>`)
+            : '';
+          let schedBtnHtml = '';
+          if (canToggle && it.sched && it.sched.hasPayment && it.sched.total > 0) {
+            if (it.sched.isPaid) {
+              schedBtnHtml = `<button type="button" class="btn-mini" data-loan-pay-undo="${it.id}" data-loan-ym="${it.curYM}" style="padding:2px 7px; font-size:10px; color:var(--col-income); border-color:var(--col-income);">✓ 당월납입취소</button>`;
+            } else if (it.sched.autoSyncCash) {
+              schedBtnHtml = `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">자동차감(${it.sched.payDay}일)</span>`;
+            } else {
+              schedBtnHtml = `<button type="button" class="btn-mini accent" data-loan-pay-now="${it.id}" data-loan-ym="${it.curYM}" style="padding:2px 7px; font-size:10px;" title="원금 ${fmtNum(it.sched.principal)} + 이자 ${fmtNum(it.sched.interest)}원 납입 확인">당월납입(${fmtCompact(it.sched.total)})</button>`;
+            }
+          }
           return `
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 0; border-top:1px dashed var(--border); flex-wrap:wrap;">
               <div style="min-width:160px; flex:1;">
                 <div style="font-size:12.5px; font-weight:800; color:var(--text);">${it.title}</div>
                 <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
-                  ${it.rate > 0 ? `연 ${it.rate.toFixed(2)}%` : '무이자'}${limHint}${endHint} · ${it.dsrNote}
+                  ${it.rate > 0 ? `연 ${it.rate.toFixed(2)}%` : '무이자'}${limHint}${endHint} · ${it.dsrNote}${acctBadge}
                 </div>
               </div>
-              <div style="display:flex; align-items:center; gap:8px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
                 <div style="text-align:right; font-variant-numeric:tabular-nums;">
                   <div style="font-size:13px; font-weight:800; color:var(--text);">${fmtNum(it.balance)}원</div>
                   <div style="font-size:10.5px; color:var(--text-muted);">${it.dsrOn ? `DSR 연 ${fmtCompact(it.dsrAnnualPmt)}` : (it.monthlyInt > 0 ? `월 이자 ${fmtNum(it.monthlyInt)}원` : '이자 없음')}</div>
                 </div>
+                ${schedBtnHtml}
                 ${toggleBtn}
               </div>
             </div>
@@ -528,6 +556,31 @@ function renderDebtAnalysisTab() {
       saveState();
       renderDebtAnalysisTab();
       showToast(`'${tx.account || tx.category}' DSR ${tx.dsrInclude ? '포함' : '제외'}으로 변경되었습니다.`);
+    });
+  });
+
+  // Bind 당월 대출 납입확인 / 취소 (v37.28)
+  container.querySelectorAll('[data-loan-pay-now]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (typeof confirmLoanScheduledPayment !== 'function') return;
+      const res = confirmLoanScheduledPayment(btn.dataset.loanPayNow, btn.dataset.loanYm);
+      if (!res || !res.ok) {
+        showToast((res && res.error) || '납입 처리 실패', { type: 'error' });
+        return;
+      }
+      if (typeof renderAll === 'function') renderAll();
+      else renderDebtAnalysisTab();
+      const acctNote = res.payBank ? ` (${res.payBank} ${res.payAccount} -${fmtNum(res.total)}원)` : ' (출금통장 미지정 · 부채입력에서 연결 가능)';
+      showToast(`당월 납입 완료: 원금 ${fmtNum(res.principal)} + 이자 ${fmtNum(res.interest)}원${acctNote}`);
+    });
+  });
+  container.querySelectorAll('[data-loan-pay-undo]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (typeof undoLoanScheduledPayment !== 'function') return;
+      if (!undoLoanScheduledPayment(btn.dataset.loanPayUndo, btn.dataset.loanYm)) return;
+      if (typeof renderAll === 'function') renderAll();
+      else renderDebtAnalysisTab();
+      showToast('당월 정기납입을 취소하고 예정으로 복구했습니다.');
     });
   });
 

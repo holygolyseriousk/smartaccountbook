@@ -55,7 +55,7 @@ function calcDepositAfterTaxInterest({ amount = 0, rate = 0, startDate = '', end
   const gross = depositType === 'installment'
     ? Math.round(principal * r * ((months + 1) / 24))
     : Math.round(principal * r * (months / 12));
-  const taxRate = taxType === 'exempt' ? 0 : (taxType === 'low' ? 0.014 : 0.154);
+  const taxRate = taxType === 'exempt' ? 0 : ((taxType === 'low' || taxType === 'preferential') ? 0.014 : 0.154);
   const tax = Math.round(gross * taxRate);
   const net = Math.max(0, gross - tax);
   return { gross, tax, net, months, taxRate };
@@ -149,6 +149,499 @@ function collectDepositCashPayoutsAsOf(cutoffIso, filterUserFn = null) {
   });
 
   return payouts;
+}
+
+/* ================= INSTALLMENT ROUND & LOAN SCHEDULE CASHFLOW ENGINE (v37.28) ================= */
+function getInstallmentTotalRounds(tx) {
+  if (!tx) return 12;
+  if (Number(tx.totalRounds) > 0) return Math.round(Number(tx.totalRounds));
+  const sDt = String(tx.date || '').trim();
+  const eDt = String(tx.endDate || '').trim();
+  if (sDt && eDt && eDt > sDt) {
+    return calcInstallmentRoundsCount(sDt, eDt);
+  }
+  return 12;
+}
+
+function getInstallmentRoundDate(tx, roundIdx) {
+  const r = Math.max(1, Math.round(Number(roundIdx) || 1));
+  if (tx && tx.roundDates && typeof tx.roundDates === 'object' && tx.roundDates[r]) {
+    return String(tx.roundDates[r]).trim();
+  }
+  const sDt = String(tx && tx.date || '').trim();
+  if (!sDt) return '';
+  if (typeof addMonthsToIso === 'function') return addMonthsToIso(sDt, r - 1);
+  const [sy, sm, sd] = sDt.split('-').map(Number);
+  if (!sy || !sm || !sd) return sDt;
+  const tot = (sy * 12 + (sm - 1)) + (r - 1);
+  const ny = Math.floor(tot / 12);
+  const nm = (tot % 12) + 1;
+  const maxD = new Date(ny, nm, 0).getDate();
+  return `${ny}-${pad2(nm)}-${pad2(Math.min(sd, maxD))}`;
+}
+
+function collectDepositAndInstallmentCashOutflowsAsOf(cutoffIso, filterUserFn = null) {
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const outflows = [];
+
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || (tx.action || 'acquire') !== 'acquire' || !passUser(tx.owner)) return;
+    if (!/예금|적금|예적금|청약/.test(String(tx.category || ''))) return;
+    const fBank = String(tx.fundingBank || (tx.fundingAcctKey ? tx.fundingAcctKey.split('|')[0] : '') || '').trim();
+    const fAcct = String(tx.fundingAccount || (tx.fundingAcctKey ? tx.fundingAcctKey.split('|')[1] : '') || '').trim();
+    if (!fBank || !fAcct) return;
+
+    const depLabel = `${tx.bank || ''} ${tx.account || tx.itemName || '예적금'}`.trim();
+    const isInst = tx.depositType === 'installment' || /적금/.test(String(tx.account || tx.itemName || ''));
+    const baseCreatedAt = Number(tx.createdAt) || 0;
+
+    if (isInst) {
+      const mAmt = Math.round(Number(tx.monthlyAmount) || Number(tx.amount) || 0);
+      if (!(mAmt > 0)) return;
+      const totalR = getInstallmentTotalRounds(tx);
+      const paidArr = Array.isArray(tx.paidRounds)
+        ? [...new Set(tx.paidRounds.map(Number).filter(r => Number.isFinite(r) && r >= 1 && r <= totalR))].sort((a, b) => a - b)
+        : [];
+      paidArr.forEach(r => {
+        const rDate = getInstallmentRoundDate(tx, r);
+        if (!rDate || (cutoffIso && rDate > cutoffIso)) return;
+        const rCreatedAt = (tx.roundPaidAt && Number(tx.roundPaidAt[r]) > 0)
+          ? Number(tx.roundPaidAt[r])
+          : (baseCreatedAt + r);
+        outflows.push({
+          id: `dep_inst_${tx.id}_r${r}`,
+          date: rDate,
+          createdAt: rCreatedAt,
+          bank: fBank,
+          account: fAcct,
+          amount: mAmt,
+          kind: 'installment_pay',
+          label: `적금 납입 (${r}/${totalR}회차 · ${depLabel})`
+        });
+      });
+    } else {
+      const dt = String(tx.date || '').trim();
+      const amt = Math.round(Number(tx.amount) || 0);
+      if (!dt || !(amt > 0) || (cutoffIso && dt > cutoffIso)) return;
+      outflows.push({
+        id: `dep_start_${tx.id}`,
+        date: dt,
+        createdAt: baseCreatedAt,
+        bank: fBank,
+        account: fAcct,
+        amount: amt,
+        kind: 'deposit_start',
+        label: `예금 가입 출금 (${depLabel})`
+      });
+    }
+  });
+
+  return outflows;
+}
+
+function toggleInstallmentRoundPaid(assetTxId, roundIdx, options = {}) {
+  const tx = (state.assetTransactions || []).find(t => t && t.id === assetTxId);
+  if (!tx) return { ok: false, error: '적금 거래를 찾을 수 없습니다.' };
+  const r = Math.max(1, Math.round(Number(roundIdx) || 1));
+  const totalR = getInstallmentTotalRounds(tx);
+  if (r > totalR) return { ok: false, error: `총 회차(${totalR}회)를 초과했습니다.` };
+
+  if (!Array.isArray(tx.paidRounds)) tx.paidRounds = [];
+  if (!tx.roundDates || typeof tx.roundDates !== 'object') tx.roundDates = {};
+  if (!tx.roundPaidAt || typeof tx.roundPaidAt !== 'object') tx.roundPaidAt = {};
+
+  if (options && options.fundingBank && options.fundingAccount) {
+    tx.fundingBank = String(options.fundingBank).trim();
+    tx.fundingAccount = String(options.fundingAccount).trim();
+    tx.fundingAcctKey = `${tx.fundingBank}|${tx.fundingAccount}`;
+  }
+
+  const curSet = new Set(tx.paidRounds.map(Number).filter(n => Number.isFinite(n) && n >= 1));
+  const wantPaid = options && typeof options.forcePaid === 'boolean' ? options.forcePaid : !curSet.has(r);
+  const payDate = (options && options.payDate) ? String(options.payDate).trim() : getInstallmentRoundDate(tx, r);
+
+  if (wantPaid) {
+    curSet.add(r);
+    if (payDate) tx.roundDates[r] = payDate;
+    tx.roundPaidAt[r] = Date.now();
+  } else {
+    curSet.delete(r);
+    delete tx.roundDates[r];
+    delete tx.roundPaidAt[r];
+  }
+  tx.paidRounds = [...curSet].sort((a, b) => a - b);
+  tx.totalRounds = totalR;
+  if (!(Number(tx.monthlyAmount) > 0)) tx.monthlyAmount = Math.round(Number(tx.amount) || 0);
+
+  recomputeAllDerivedLedgers();
+  saveState();
+  return {
+    ok: true,
+    isPaid: wantPaid,
+    roundIdx: r,
+    totalRounds: totalR,
+    payDate,
+    amount: Math.round(Number(tx.monthlyAmount) || Number(tx.amount) || 0),
+    fundingBank: String(tx.fundingBank || '').trim(),
+    fundingAccount: String(tx.fundingAccount || '').trim()
+  };
+}
+
+function getStrictLinkedRepaysForLoan(loanTx, allDebtTxs) {
+  if (!loanTx) return [];
+  return (allDebtTxs || []).filter(r => {
+    if (!r || (r.action || 'start') !== 'repay') return false;
+    if (r.targetDebtId) return r.targetDebtId === loanTx.id;
+    // Legacy fallback: only match if NO targetDebtId AND no other start loan shares exact same bank+account+category
+    if (r.category !== loanTx.category || r.bank !== loanTx.bank || r.account !== loanTx.account) return false;
+    if ((r.startDate || '') < (loanTx.startDate || '')) return false;
+    const sameCount = (allDebtTxs || []).filter(x =>
+      x && (x.action || 'start') === 'start' &&
+      x.category === loanTx.category && x.bank === loanTx.bank && x.account === loanTx.account
+    ).length;
+    return sameCount <= 1;
+  });
+}
+
+function getLoanScheduledPaymentForMonth(loanTx, targetY, targetM, allDebtTxs = null) {
+  const empty = {
+    hasPayment: false, repayType: (loanTx && loanTx.repayType) || 'bullet',
+    payDay: 14, payDate: '', targetYM: ymKey(targetY, targetM),
+    principal: 0, interest: 0, total: 0,
+    remBalBefore: 0, remBalAfter: 0, totalMonths: 0, elapsed: 0, rate: 0,
+    isPaid: false, paidTx: null, isMaturityMonth: false, isSeparateOnly: false, autoSyncCash: false
+  };
+  if (!loanTx || (loanTx.action || 'start') !== 'start' || loanTx.category === '임대보증금' || !loanTx.startDate) {
+    return empty;
+  }
+  const txs = allDebtTxs || state.debtTransactions || [];
+  const targetYM = ymKey(targetY, targetM);
+  const maxD = typeof daysInMonth === 'function' ? daysInMonth(targetY, targetM) : new Date(targetY, targetM, 0).getDate();
+  const moEndIso = `${targetYM}-${pad2(maxD)}`;
+  const startYM = loanTx.startDate.slice(0, 7);
+  if (targetYM < startYM) return empty;
+
+  const rType = loanTx.repayType || 'bullet';
+  const effTerms = typeof resolveLoanEffectiveTermsAsOf === 'function'
+    ? resolveLoanEffectiveTermsAsOf(loanTx, txs, moEndIso)
+    : { rate: Number(loanTx.rate) || 0, endDate: loanTx.endDate || '', isClosed: false };
+  if (effTerms.isClosed) return empty;
+
+  const effEnd = effTerms.endDate || loanTx.endDate || '';
+  const effEndYM = effEnd ? effEnd.slice(0, 7) : '';
+  if (effEndYM && targetYM > effEndYM) return empty;
+
+  const effRate = effTerms.rate > 0 ? effTerms.rate : (Number(loanTx.rate) || 0);
+  const rawPayDay = rType === 'credit_line'
+    ? (Number(loanTx.interestDay) || Number(loanTx.payDay) || 25)
+    : (Number(loanTx.payDay) || Number(loanTx.startDate.slice(8, 10)) || 14);
+  const payDay = Math.max(1, Math.min(maxD, rawPayDay));
+  const payDate = `${targetYM}-${pad2(payDay)}`;
+
+  // Check explicit paid tx for this scheduled month
+  const schedKey = `${loanTx.id}|${targetYM}`;
+  const strictRepays = getStrictLinkedRepaysForLoan(loanTx, txs);
+  const paidTx = strictRepays.find(r =>
+    r.sourceSchedKey === schedKey ||
+    (r.schedYM === targetYM && r.targetDebtId === loanTx.id) ||
+    (!r.sourceSchedKey && String(r.startDate || '').startsWith(targetYM) && r.repayMode === 'scheduled')
+  ) || strictRepays.find(r => String(r.startDate || '').startsWith(targetYM)) || null;
+
+  // Handle credit_line (한도대출): only monthly cash outflow when interestMode === 'separate'
+  if (rType === 'credit_line') {
+    if (loanTx.interestMode !== 'separate') return { ...empty, repayType: 'credit_line', payDay, payDate, rate: effRate };
+    const sim = typeof simulateCreditLine === 'function' ? simulateCreditLine(loanTx, txs, moEndIso) : null;
+    if (!sim || sim.isClosed) return empty;
+    const intAmt = Math.round(Number(sim.interestByYM && sim.interestByYM[targetYM]) || 0);
+    if (!(intAmt > 0) && !paidTx) return { ...empty, repayType: 'credit_line', payDay, payDate, rate: sim.rate };
+    return {
+      hasPayment: true, repayType: 'credit_line', payDay, payDate, targetYM,
+      principal: 0, interest: intAmt, total: intAmt,
+      remBalBefore: sim.balance, remBalAfter: sim.balance, totalMonths: 0, elapsed: 0, rate: sim.rate,
+      isPaid: !!paidTx, paidTx, isMaturityMonth: effEndYM === targetYM,
+      isSeparateOnly: true, autoSyncCash: !!(loanTx.autoSyncCash && loanTx.payBank && loanTx.payAccount)
+    };
+  }
+
+  // Skip same-day start month (first installment typically next month unless explicitly after start)
+  if (payDate <= loanTx.startDate) {
+    if (!paidTx) return { ...empty, repayType: rType, payDay, payDate, rate: effRate, isMaturityMonth: effEndYM === targetYM };
+  }
+
+  const origAmt = Math.max(0, Number(loanTx.amount) || 0);
+  if (!(origAmt > 0)) return empty;
+
+  const repaysBefore = strictRepays.filter(r => r !== paidTx && String(r.startDate || '').slice(0, 7) < targetYM);
+  const manualRepaidBefore = repaysBefore.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+
+  const [sy, sm] = loanTx.startDate.split('-').map(Number);
+  const totalMonths = effEndYM
+    ? Math.max(1, (Number(effEndYM.slice(0, 4)) - sy) * 12 + (Number(effEndYM.slice(5, 7)) - sm))
+    : 12;
+  const elapsed = (targetY - sy) * 12 + (targetM - sm); // 1-indexed payment occurs at elapsed >= 1 (or 0 if payDate > startDate)
+  const rMon = (effRate / 100) / 12;
+
+  let remBalBefore = Math.max(0, origAmt - manualRepaidBefore);
+  // Adjust for scheduled amortization prior to targetYM when not fully captured by explicit repays
+  if (rType === 'equal' || rType === 'principal') {
+    const prevMo = shiftYM(targetY, targetM, -1);
+    const prevElapsed = Math.max(0, (prevMo.y - sy) * 12 + (prevMo.m - sm));
+    if (prevElapsed > 0) {
+      let schedPrevBal = origAmt;
+      if (rType === 'principal') {
+        schedPrevBal = Math.max(0, Math.round(origAmt * (1 - prevElapsed / totalMonths)));
+      } else if (rMon > 0) {
+        const powN = Math.pow(1 + rMon, totalMonths);
+        const powK = Math.pow(1 + rMon, prevElapsed);
+        schedPrevBal = powN > 1 ? Math.max(0, Math.round(origAmt * (powN - powK) / (powN - 1))) : 0;
+      } else {
+        schedPrevBal = Math.max(0, Math.round(origAmt * (1 - prevElapsed / totalMonths)));
+      }
+      remBalBefore = Math.min(remBalBefore, schedPrevBal);
+    }
+  }
+  if (remBalBefore <= 0 && !paidTx) return empty;
+
+  let principal = 0;
+  let interest = rMon > 0 ? Math.round(remBalBefore * rMon) : 0;
+  const isFinal = effEndYM ? (targetYM === effEndYM) : false;
+
+  if (rType === 'equal') {
+    let pmt = 0;
+    if (rMon > 0) {
+      const powN = Math.pow(1 + rMon, totalMonths);
+      pmt = Math.round(origAmt * (rMon * powN) / (powN - 1));
+    } else {
+      pmt = Math.round(origAmt / totalMonths);
+    }
+    principal = isFinal ? remBalBefore : Math.min(remBalBefore, Math.max(0, pmt - interest));
+  } else if (rType === 'principal') {
+    const basePrin = Math.round(origAmt / totalMonths);
+    principal = isFinal ? remBalBefore : Math.min(remBalBefore, basePrin);
+  } else {
+    // bullet: monthly interest only (maturity principal handled separately)
+    principal = 0;
+  }
+
+  const total = principal + interest;
+  if (!(total > 0) && !paidTx) return empty;
+
+  return {
+    hasPayment: true,
+    repayType: rType,
+    payDay,
+    payDate,
+    targetYM,
+    principal: Math.round(principal),
+    interest: Math.round(interest),
+    total: Math.round(total),
+    remBalBefore: Math.round(remBalBefore),
+    remBalAfter: Math.max(0, Math.round(remBalBefore - principal)),
+    totalMonths,
+    elapsed,
+    rate: effRate,
+    isPaid: !!paidTx,
+    paidTx,
+    isMaturityMonth: isFinal,
+    isSeparateOnly: false,
+    autoSyncCash: !!(loanTx.autoSyncCash && loanTx.payBank && loanTx.payAccount)
+  };
+}
+
+function collectLoanCashFlowsAsOf(cutoffIso, filterUserFn = null) {
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const allTxs = state.debtTransactions || [];
+  const flows = [];
+
+  allTxs.forEach(tx => {
+    if (!tx || tx.category === '임대보증금' || !passUser(tx.debtor)) return;
+    const act = tx.action || 'start';
+    const dt = String(tx.startDate || '').trim();
+    const baseCreatedAt = Number(tx.createdAt) || 0;
+
+    if (act === 'repay') {
+      const pBank = String(tx.payBank || '').trim();
+      const pAcct = String(tx.payAccount || '').trim();
+      if (!pBank || !pAcct || !dt || (cutoffIso && dt > cutoffIso)) return;
+      const prin = Math.max(0, Math.round(Number(tx.amount) || 0));
+      const intPaid = Math.max(0, Math.round(Number(tx.interestPaid) || 0));
+      const totOut = prin + intPaid;
+      if (!(totOut > 0)) return;
+      const partTxt = intPaid > 0 ? ` · 원금 ${fmtCompact(prin)} + 이자 ${fmtCompact(intPaid)}` : '';
+      flows.push({
+        id: `loan_rep_${tx.id}`,
+        date: dt,
+        createdAt: baseCreatedAt,
+        bank: pBank,
+        account: pAcct,
+        delta: -totOut,
+        kind: 'debt_repay',
+        label: `대출상환 (${tx.bank || ''} ${tx.account || tx.category}${partTxt})`.trim()
+      });
+      return;
+    }
+
+    if (act === 'draw') {
+      const pBank = String(tx.payBank || '').trim();
+      const pAcct = String(tx.payAccount || '').trim();
+      const amt = Math.max(0, Math.round(Number(tx.amount) || 0));
+      if (!pBank || !pAcct || !(amt > 0) || !dt || (cutoffIso && dt > cutoffIso)) return;
+      flows.push({
+        id: `loan_draw_${tx.id}`,
+        date: dt,
+        createdAt: baseCreatedAt,
+        bank: pBank,
+        account: pAcct,
+        delta: amt,
+        kind: 'debt_draw',
+        label: `한도대출 인출입금 (${tx.bank || ''} ${tx.account || tx.category})`.trim()
+      });
+      return;
+    }
+
+    if (act !== 'start') return;
+
+    // 1) Optional disbursement inflow on loan start
+    const dBank = String(tx.disburseBank || '').trim();
+    const dAcct = String(tx.disburseAccount || '').trim();
+    const amt = Math.max(0, Math.round(Number(tx.amount) || 0));
+    if (dBank && dAcct && amt > 0 && dt && (!cutoffIso || dt <= cutoffIso)) {
+      flows.push({
+        id: `loan_disb_${tx.id}`,
+        date: dt,
+        createdAt: baseCreatedAt,
+        bank: dBank,
+        account: dAcct,
+        delta: amt,
+        kind: 'debt_disburse',
+        label: `대출 실행입금 (${tx.bank || ''} ${tx.account || tx.category})`.trim()
+      });
+    }
+
+    // 2) Auto-synced scheduled monthly payments (ONLY when autoSyncCash === true and payBank/payAccount linked)
+    if (!tx.autoSyncCash || !tx.payBank || !tx.payAccount || !dt) return;
+    const pBank = String(tx.payBank).trim();
+    const pAcct = String(tx.payAccount).trim();
+    const effTerms = typeof resolveLoanEffectiveTermsAsOf === 'function'
+      ? resolveLoanEffectiveTermsAsOf(tx, allTxs, cutoffIso || '9999-12-31')
+      : { endDate: tx.endDate || '' };
+    const stopIso = (effTerms.endDate && cutoffIso && effTerms.endDate < cutoffIso) ? effTerms.endDate : (cutoffIso || effTerms.endDate || dt);
+    if (!stopIso || stopIso < dt) return;
+
+    let [cy, cm] = dt.split('-').map(Number);
+    const [ey, em] = stopIso.split('-').map(Number);
+    let guard = 0;
+    while ((cy < ey || (cy === ey && cm <= em)) && guard < 480) {
+      const sched = getLoanScheduledPaymentForMonth(tx, cy, cm, allTxs);
+      if (sched.hasPayment && !sched.isPaid && sched.total > 0 && (!cutoffIso || sched.payDate <= cutoffIso)) {
+        const partTxt = (sched.principal > 0 && sched.interest > 0)
+          ? ` (원금 ${fmtCompact(sched.principal)} + 이자 ${fmtCompact(sched.interest)})`
+          : (sched.interest > 0 ? ' (이자)' : '');
+        flows.push({
+          id: `loan_auto_${tx.id}_${sched.targetYM}`,
+          date: sched.payDate,
+          createdAt: baseCreatedAt + guard + 1,
+          bank: pBank,
+          account: pAcct,
+          delta: -sched.total,
+          kind: 'debt_auto_pmt',
+          label: `대출 자동상환 (${tx.bank || ''} ${tx.account || tx.category})${partTxt}`.trim()
+        });
+      }
+      cm += 1;
+      if (cm > 12) { cm = 1; cy += 1; }
+      guard += 1;
+    }
+  });
+
+  return flows;
+}
+
+function confirmLoanScheduledPayment(loanId, targetYM, options = {}) {
+  const allTxs = state.debtTransactions || [];
+  const loanTx = allTxs.find(t => t && t.id === loanId && (t.action || 'start') === 'start');
+  if (!loanTx) return { ok: false, error: '대상 대출을 찾을 수 없습니다.' };
+  const [yy, mm] = String(targetYM || '').split('-').map(Number);
+  if (!yy || !mm) return { ok: false, error: '대상 연월이 올바르지 않습니다.' };
+
+  const sched = getLoanScheduledPaymentForMonth(loanTx, yy, mm, allTxs);
+  if (!sched.hasPayment) return { ok: false, error: '해당 월 예정 납입액이 없습니다.' };
+  if (sched.isPaid) return { ok: false, error: '이미 납입 확인된 회차입니다.' };
+
+  const pBank = String((options && options.payBank) !== undefined ? options.payBank : (loanTx.payBank || '')).trim();
+  const pAcct = String((options && options.payAccount) !== undefined ? options.payAccount : (loanTx.payAccount || '')).trim();
+  const payDate = String((options && options.payDate) || sched.payDate || getTodayISO()).trim();
+
+  if (options && options.updateLoanAcct && pBank && pAcct) {
+    loanTx.payBank = pBank;
+    loanTx.payAccount = pAcct;
+  }
+
+  const schedKey = `${loanId}|${sched.targetYM}`;
+  const kindLbl = sched.repayType === 'equal' ? '원리금균등' : (sched.repayType === 'principal' ? '원금균등' : (sched.repayType === 'credit_line' ? '한도대출 이자' : '만기일시 이자'));
+  const detailTxt = sched.principal > 0
+    ? `원금 ${fmtNum(sched.principal)} + 이자 ${fmtNum(sched.interest)}원`
+    : `이자 ${fmtNum(sched.interest)}원`;
+
+  const repTx = {
+    id: `dtx_sch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    action: 'repay',
+    adjustMode: '',
+    startDate: payDate,
+    endDate: '',
+    debtor: loanTx.debtor || (state.users && state.users[0] && state.users[0].name) || '본인',
+    creditor: loanTx.creditor || '',
+    category: loanTx.category || '일반대출',
+    propertyName: loanTx.propertyName || '',
+    bank: loanTx.bank || '',
+    account: loanTx.account || '',
+    amount: sched.principal,
+    interestPaid: sched.interest,
+    rate: sched.rate,
+    repayType: '',
+    creditLimit: 0,
+    interestDay: 0,
+    interestMode: '',
+    loanKind: '',
+    collateralType: '',
+    collateralAsset: '',
+    targetDebtId: loanTx.id,
+    repayMode: 'scheduled',
+    sourceSchedKey: schedKey,
+    schedYM: sched.targetYM,
+    payBank: pBank,
+    payAccount: pAcct,
+    memo: `[정기납입 ${sched.targetYM}] ${kindLbl} (${detailTxt})`,
+    createdAt: Date.now()
+  };
+
+  if (!Array.isArray(state.debtTransactions)) state.debtTransactions = [];
+  state.debtTransactions.push(repTx);
+  recomputeAllDerivedLedgers();
+  saveState();
+  return {
+    ok: true,
+    tx: repTx,
+    principal: sched.principal,
+    interest: sched.interest,
+    total: sched.total,
+    payBank: pBank,
+    payAccount: pAcct
+  };
+}
+
+function undoLoanScheduledPayment(loanId, targetYM) {
+  const schedKey = `${loanId}|${targetYM}`;
+  const before = (state.debtTransactions || []).length;
+  state.debtTransactions = (state.debtTransactions || []).filter(t =>
+    !(t && t.action === 'repay' && (t.sourceSchedKey === schedKey || (t.targetDebtId === loanId && t.schedYM === targetYM)))
+  );
+  if (state.debtTransactions.length === before) return false;
+  recomputeAllDerivedLedgers();
+  saveState();
+  return true;
 }
 
 function recomputeDepositMaturityAndInterest() {
@@ -456,11 +949,16 @@ function recomputeSecuritiesFromLedger() {
       applyExternalFlowToSecCash(p.bank, p.account, p.amount);
     });
   }
-  (state.debtTransactions || []).forEach(tx => {
-    if (!tx || (tx.action || 'start') !== 'repay' || !tx.startDate || tx.startDate > cutoffIso) return;
-    if (!tx.payBank || !tx.payAccount) return;
-    applyExternalFlowToSecCash((tx.payBank || '').trim(), (tx.payAccount || '').trim(), -(Number(tx.amount) || 0));
-  });
+  if (typeof collectDepositAndInstallmentCashOutflowsAsOf === 'function') {
+    collectDepositAndInstallmentCashOutflowsAsOf(cutoffIso, null).forEach(p => {
+      applyExternalFlowToSecCash(p.bank, p.account, -p.amount);
+    });
+  }
+  if (typeof collectLoanCashFlowsAsOf === 'function') {
+    collectLoanCashFlowsAsOf(cutoffIso, null).forEach(p => {
+      applyExternalFlowToSecCash(p.bank, p.account, p.delta);
+    });
+  }
 
   // 5. Commit active holdings (qty > 0) back into secGroup.items and penGroup.items
   secGroup.items = [];
@@ -2433,21 +2931,35 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
       });
     }
 
-    // E) Debt repayment bank withdrawals (-)
-    (state.debtTransactions || []).forEach(tx => {
-      if (!tx || (tx.action || 'start') !== 'repay' || !passUser(tx.debtor)) return;
-      if ((tx.payBank || '').trim() !== bank || (tx.payAccount || '').trim() !== acct) return;
-      if (!isAfterAnchor(tx.startDate, tx.createdAt)) return;
-      const amt = Number(tx.amount) || 0;
-      if (amt <= 0) return;
-      events.push({
-        date: tx.startDate,
-        createdAt: Number(tx.createdAt) || 0,
-        delta: -amt,
-        kind: 'debt_repay',
-        label: `대출상환 (${tx.bank || ''} ${tx.account || tx.category})`.trim()
+    // D-3) Deposit start & installment round-by-round bank withdrawals (-) (v37.28)
+    if (typeof collectDepositAndInstallmentCashOutflowsAsOf === 'function') {
+      collectDepositAndInstallmentCashOutflowsAsOf(cutoffIso, filterUserFn).forEach(p => {
+        if (p.bank !== bank || p.account !== acct) return;
+        if (!isAfterAnchor(p.date, p.createdAt)) return;
+        events.push({
+          date: p.date,
+          createdAt: p.createdAt,
+          delta: -p.amount,
+          kind: p.kind,
+          label: p.label
+        });
       });
-    });
+    }
+
+    // E) Loan execution inflows (+), draws (+), explicit repayments (원금+이자 -) & auto-synced scheduled payments (-) (v37.28)
+    if (typeof collectLoanCashFlowsAsOf === 'function') {
+      collectLoanCashFlowsAsOf(cutoffIso, filterUserFn).forEach(p => {
+        if (p.bank !== bank || p.account !== acct) return;
+        if (!isAfterAnchor(p.date, p.createdAt)) return;
+        events.push({
+          date: p.date,
+          createdAt: p.createdAt,
+          delta: p.delta,
+          kind: p.kind,
+          label: p.label
+        });
+      });
+    }
 
     events.sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : a.createdAt - b.createdAt));
 
@@ -2476,6 +2988,7 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
       startDate: anchorDate,
       anchorDate,
       hasSnapshot,
+      snapshotDate: hasSnapshot ? anchorDate : '',
       snapshotBalance: hasSnapshot ? baseBalance : 0,
       endDate: '',
       depositType: 'deposit',
@@ -3167,6 +3680,9 @@ function recomputeNonSecAssetDetails() {
           row.monthlyAmount = mAmt;
           row.totalRounds = totalR;
           row.paidRounds = paidArr;
+          row.roundDates = (tx.roundDates && typeof tx.roundDates === 'object') ? { ...tx.roundDates } : {};
+          row.fundingBank = String(tx.fundingBank || '').trim();
+          row.fundingAccount = String(tx.fundingAccount || '').trim();
           row.balance = mAmt * paidArr.length;
           row.origPrincipal = mAmt * totalR;
         } else {
@@ -3880,7 +4396,7 @@ function recomputeDebtLedgerAndFinanceCost() {
     tx._isFullyRepaid = isStarted && remBal <= 0 && (totalRepaid > 0 || isAutoMatured);
     tx._isOverdue = isStarted && !tx._isFullyRepaid && remBal > 0 && !!effEndDate && cutoffIso > effEndDate && tx.category === '임대보증금';
     const lastRepay = repays.slice().sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''))[0];
-    tx._repayModeLabel = lastRepay ? (lastRepay.repayMode === 'early' ? '조기상환' : '만기상환') : (isAutoMatured ? '만기상환' : '');
+    tx._repayModeLabel = lastRepay ? (lastRepay.repayMode === 'early' ? '조기상환' : (lastRepay.repayMode === 'scheduled' ? '정기상환' : '만기상환')) : (isAutoMatured ? '만기상환' : '');
 
     if (isStarted && tx.category && tx.category !== '카드할부') {
       catBalanceSum[tx.category] = (catBalanceSum[tx.category] || 0) + remBal;
@@ -4270,11 +4786,16 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
       addSecCashAsOf(p.bank, p.account, p.amount);
     });
   }
-  (state.debtTransactions || []).forEach(tx => {
-    if (!tx || (tx.action || 'start') !== 'repay' || !tx.startDate || tx.startDate > cutoffIso) return;
-    if (!tx.payBank || !tx.payAccount) return;
-    addSecCashAsOf((tx.payBank || '').trim(), (tx.payAccount || '').trim(), -(Number(tx.amount) || 0));
-  });
+  if (typeof collectDepositAndInstallmentCashOutflowsAsOf === 'function') {
+    collectDepositAndInstallmentCashOutflowsAsOf(cutoffIso, null).forEach(p => {
+      addSecCashAsOf(p.bank, p.account, -p.amount);
+    });
+  }
+  if (typeof collectLoanCashFlowsAsOf === 'function') {
+    collectLoanCashFlowsAsOf(cutoffIso, null).forEach(p => {
+      addSecCashAsOf(p.bank, p.account, p.delta);
+    });
+  }
   const secCashSum = Object.values(secCash).reduce((s, v) => s + (Number(v) || 0), 0);
   const penCashSum = Object.values(penCash).reduce((s, v) => s + (Number(v) || 0), 0);
 

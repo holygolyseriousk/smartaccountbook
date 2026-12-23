@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.27" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.27" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.27" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.27" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.27" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.27" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.28" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.28" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.28" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.28" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.28" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.28" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.27</span>
+      <span class="version-text">v37.28</span>
     </div>
   </header>
 
@@ -980,6 +980,28 @@
               </div>
             </div>
 
+            <!-- 대출 실계좌 연동 (상환일 · 자동출금/실행입금 통장 · 잔고 자동 반영 v37.28) -->
+            <div id="debtScheduleLinkBox" class="exp-sub-card" style="margin-bottom:9px; padding:8px 10px;">
+              <div style="display:grid; grid-template-columns:0.7fr 1.15fr 1.15fr; gap:8px; align-items:end;">
+                <div class="field" id="debtPayDayWrap">
+                  <label>월 납입일</label>
+                  <input type="number" min="1" max="31" id="debtPayDayInput" placeholder="예: 14" style="text-align:right; height:32px; font-size:12px;" />
+                </div>
+                <div class="field">
+                  <label>상환 출금통장 (선택)</label>
+                  <select id="debtPayCashAcctSelect" style="height:32px; font-size:11.5px;"></select>
+                </div>
+                <div class="field">
+                  <label>실행 입금통장 (선택)</label>
+                  <select id="debtDisburseCashAcctSelect" style="height:32px; font-size:11.5px;"></select>
+                </div>
+              </div>
+              <label style="display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--text-sub); margin-top:6px; cursor:pointer; font-weight:700;">
+                <input type="checkbox" id="debtAutoSyncCashChk" />
+                <span>납입일 도래 시 연결 출금통장 잔고 자동 차감 (실지출 처리 · 현금흐름 연동)</span>
+              </label>
+            </div>
+
             <!-- 부채 상환 / 한도대출 추가인출·잔고금리 갱신 대상 선택 (v36.72) -->
             <div id="debtRepayTargetBox" class="exp-sub-card" style="display:none; margin-bottom:9px; padding:8px 10px;">
               <div id="debtTargetGrid" style="display:grid; grid-template-columns:1.35fr 0.85fr; gap:8px; align-items:end;">
@@ -1006,9 +1028,20 @@
                   <input type="hidden" id="debtAdjustModeVal" value="snapshot" />
                 </div>
               </div>
-              <div class="field" id="debtRepayCashAcctWrap" style="display:none; margin-top:8px;">
-                <label>상환 출금통장 (잔고 연동 · 선택)</label>
-                <select id="debtRepayCashAcctSelect"></select>
+              <div id="debtRepayCashAcctWrap" style="display:none; margin-top:8px;">
+                <div style="display:grid; grid-template-columns:1.25fr 0.75fr; gap:8px; align-items:end;">
+                  <div class="field">
+                    <label id="debtRepayCashAcctLabel">상환 출금통장 (잔고 연동 · 선택)</label>
+                    <select id="debtRepayCashAcctSelect"></select>
+                  </div>
+                  <div class="field" id="debtRepayInterestWrap">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
+                      <label style="margin:0;">별도 이자 (원)</label>
+                      <button type="button" class="mini-today-pill" id="debtFillSchedBtn" title="선택 대출의 당월 예정 원금·이자를 자동 채우기">예정채우기</button>
+                    </div>
+                    <input type="text" inputmode="numeric" data-comma-input="int" id="debtRepayInterestInput" placeholder="0 (원금만 상환 시)" style="text-align:right; font-variant-numeric:tabular-nums; height:32px; font-size:12px;" />
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2407,20 +2440,20 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.27"></script>
-  <script src="js/02-ledger-utils.js?v=37.27"></script>
-  <script src="js/03-dashboard.js?v=37.27"></script>
-  <script src="js/04-analysis.js?v=37.27"></script>
-  <script src="js/05-invest.js?v=37.27"></script>
-  <script src="js/06-input-expense.js?v=37.27"></script>
-  <script src="js/07-input-income-payroll.js?v=37.27"></script>
-  <script src="js/08-input-asset-debt.js?v=37.27"></script>
-  <script src="js/09-input-securities.js?v=37.27"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.27"></script>
-  <script src="js/11-settings-user-data.js?v=37.27"></script>
-  <script src="js/13-cashflow.js?v=37.27"></script>
-  <script src="js/14-debt-analysis.js?v=37.27"></script>
-  <script src="js/15-fire-insights.js?v=37.27"></script>
-  <script src="js/12-app-init.js?v=37.27"></script>
+  <script src="js/01-state.js?v=37.28"></script>
+  <script src="js/02-ledger-utils.js?v=37.28"></script>
+  <script src="js/03-dashboard.js?v=37.28"></script>
+  <script src="js/04-analysis.js?v=37.28"></script>
+  <script src="js/05-invest.js?v=37.28"></script>
+  <script src="js/06-input-expense.js?v=37.28"></script>
+  <script src="js/07-input-income-payroll.js?v=37.28"></script>
+  <script src="js/08-input-asset-debt.js?v=37.28"></script>
+  <script src="js/09-input-securities.js?v=37.28"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.28"></script>
+  <script src="js/11-settings-user-data.js?v=37.28"></script>
+  <script src="js/13-cashflow.js?v=37.28"></script>
+  <script src="js/14-debt-analysis.js?v=37.28"></script>
+  <script src="js/15-fire-insights.js?v=37.28"></script>
+  <script src="js/12-app-init.js?v=37.28"></script>
 </body>
 </html>

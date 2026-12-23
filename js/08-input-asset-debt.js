@@ -247,6 +247,17 @@ function syncSelectedRepayTargetInfo() {
   if (rModeWrap && act === 'repay') {
     rModeWrap.style.display = isTargetCL ? 'none' : '';
   }
+  if ((act === 'repay' || act === 'draw') && !editingDebtTxId) {
+    const matchedLoan = (state.debtTransactions || []).find(t => t && t.id === opt.value);
+    if (matchedLoan) {
+      populateLiquidAccountSelect(
+        'debtRepayCashAcctSelect',
+        matchedLoan.payBank || '',
+        matchedLoan.payAccount || '',
+        act === 'draw' ? '선택 안함 (입금통장 미연동)' : '선택 안함 (잔고 미연동 / 단독계좌)'
+      );
+    }
+  }
   if (act === 'adjust' && !editingDebtTxId) {
     const adjMode = (document.getElementById('debtAdjustModeVal') && document.getElementById('debtAdjustModeVal').value) || 'snapshot';
     const rateEl = document.getElementById('debtRateInput');
@@ -303,6 +314,16 @@ function setDebtActionUI(action) {
 
   const loanKindBox = document.getElementById('debtLoanKindBox');
   if (loanKindBox) loanKindBox.style.display = (isStart && !isRentDep) ? '' : 'none';
+  const schedLinkBox = document.getElementById('debtScheduleLinkBox');
+  if (schedLinkBox) {
+    schedLinkBox.style.display = (isStart && !isRentDep) ? '' : 'none';
+    if (isStart && !isRentDep) {
+      const payDayWrap = document.getElementById('debtPayDayWrap');
+      if (payDayWrap) payDayWrap.style.display = isCLStart ? 'none' : '';
+      populateLiquidAccountSelect('debtPayCashAcctSelect', null, null, '선택 안함 (수동 상환)');
+      populateLiquidAccountSelect('debtDisburseCashAcctSelect', null, null, '선택 안함 (입금 미연동)');
+    }
+  }
 
   const repayTargetBox = document.getElementById('debtRepayTargetBox');
   const targetLabelEl = document.getElementById('debtRepayTargetLabel');
@@ -314,8 +335,14 @@ function setDebtActionUI(action) {
   if (endLblEl) endLblEl.textContent = '종료날짜';
   const repayCashWrap = document.getElementById('debtRepayCashAcctWrap');
   if (repayCashWrap) {
-    repayCashWrap.style.display = isRepay ? '' : 'none';
-    if (isRepay) populateLiquidAccountSelect('debtRepayCashAcctSelect', null, null, '선택 안함 (잔고 미연동 / 단독계좌)');
+    repayCashWrap.style.display = (isRepay || isDraw) ? '' : 'none';
+    const lbl = document.getElementById('debtRepayCashAcctLabel');
+    if (lbl) lbl.textContent = isDraw ? '인출 입금통장 (잔고 연동 · 선택)' : '상환 출금통장 (잔고 연동 · 선택)';
+    const intWrap = document.getElementById('debtRepayInterestWrap');
+    if (intWrap) intWrap.style.display = isRepay ? '' : 'none';
+    if (isRepay || isDraw) {
+      populateLiquidAccountSelect('debtRepayCashAcctSelect', null, null, isDraw ? '선택 안함 (입금통장 미연동)' : '선택 안함 (잔고 미연동 / 단독계좌)');
+    }
   }
 
   if (repayTargetBox) {
@@ -392,7 +419,10 @@ function syncDebtCategoryMode(autoApplyDefaults = true) {
   const propWrap = document.getElementById('debtPropertyWrap');
   propWrap.style.display = isRentDeposit ? '' : 'none';
   const loanKindBox = document.getElementById('debtLoanKindBox');
-  if (loanKindBox) loanKindBox.style.display = (!isRepay && !isRentDeposit) ? '' : 'none';
+  const isStartMode = ((document.getElementById('debtActionType') && document.getElementById('debtActionType').value) || 'start') === 'start';
+  if (loanKindBox) loanKindBox.style.display = (isStartMode && !isRentDeposit) ? '' : 'none';
+  const schedLinkBox = document.getElementById('debtScheduleLinkBox');
+  if (schedLinkBox) schedLinkBox.style.display = (isStartMode && !isRentDeposit) ? '' : 'none';
 
   const rateLabel = document.getElementById('debtRateLabel');
   const creditorInp = document.getElementById('creditorInput');
@@ -452,6 +482,8 @@ function setDebtRepayUI(repayType) {
   if (limWrap && isStart) limWrap.style.display = isCreditLine ? '' : 'none';
   const clOptsWrap = document.getElementById('debtCreditLineOptsWrap');
   if (clOptsWrap) clOptsWrap.style.display = isCreditLine ? 'grid' : 'none';
+  const payDayWrap = document.getElementById('debtPayDayWrap');
+  if (payDayWrap && isStart) payDayWrap.style.display = isCreditLine ? 'none' : '';
   const amtLbl = document.getElementById('debtAmountLabel');
   const amtInp = document.getElementById('debtAmountInput');
   if (amtLbl && isStart) {
@@ -555,18 +587,21 @@ function updateDebtPreview() {
       ? ` · 상환 후 잔액 <strong>${fmtNum(remAfter)}원</strong>${lim > 0 ? ` (${((remAfter / lim) * 100).toFixed(1)}%)` : ''}`
       : (remBefore > 0 && remAfter === 0 ? ' · <strong style="color:var(--col-income);">상환완료</strong>' : (remBefore > 0 ? ` · 잔여 ${fmtNum(remAfter)}원` : ''));
     const intNote = cumInt > 0 ? ` · 누적 총이자 ${fmtNum(cumInt)}원` : '';
+    const intPaidAmt = parseNum(document.getElementById('debtRepayInterestInput') && document.getElementById('debtRepayInterestInput').value) || 0;
+    const totalOutAmt = amt + intPaidAmt;
     const payAcctVal = (document.getElementById('debtRepayCashAcctSelect') && document.getElementById('debtRepayCashAcctSelect').value) || '';
     let payAcctNote = '';
     if (payAcctVal) {
       const [pb, pa] = payAcctVal.split('|');
       const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(pb, pa) : null;
       payAcctNote = live
-        ? ` · ${pb} 잔고 ${fmtNum(live.balance)}원 → <strong style="color:var(--col-teal);">${fmtNum(live.balance - amt)}원</strong>`
-        : ` · 출금: ${pb} ${pa}`;
+        ? ` · ${pb} 잔고 ${fmtNum(live.balance)}원 → <strong style="color:var(--col-teal);">${fmtNum(live.balance - totalOutAmt)}원</strong>`
+        : ` · 출금: ${pb} ${pa} (-${fmtNum(totalOutAmt)}원)`;
     }
+    const intPaidTxt = intPaidAmt > 0 ? ` <span style="color:var(--col-debt); font-weight:700;">+ 별도이자 ${fmtNum(intPaidAmt)}원 (통장 -${fmtNum(totalOutAmt)}원)</span>` : '';
     box.style.borderLeftColor = 'var(--col-income)';
     box.innerHTML = `
-      <span>${rMode}액: <strong style="color:var(--col-income);">-${fmtNum(amt)}원</strong>${doneNote}</span>
+      <span>${rMode} 원금: <strong style="color:var(--col-income);">-${fmtNum(amt)}원</strong>${intPaidTxt}${doneNote}</span>
       <span>${catVal === '__NEW__' ? '신규 부채' : catVal} · ${bank}${intNote}${payAcctNote}</span>
     `;
     return;
@@ -620,9 +655,13 @@ function updateDebtPreview() {
     payLabel = `월 원리금 약 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (원리금균등 · ${months}개월)`;
   }
 
+  const sPayVal = (document.getElementById('debtPayCashAcctSelect') && document.getElementById('debtPayCashAcctSelect').value) || '';
+  const sAutoChk = !!(document.getElementById('debtAutoSyncCashChk') && document.getElementById('debtAutoSyncCashChk').checked);
+  const sPayDay = Number(document.getElementById('debtPayDayInput') && document.getElementById('debtPayDayInput').value) || contractDay;
+  const sLinkNote = sPayVal ? ` · 출금 ${sPayVal.replace('|', ' ')}(매월 ${sPayDay}일${sAutoChk ? ' · 자동차감' : ''})` : '';
   box.innerHTML = `
     <span>부채금액: <strong style="color:var(--col-debt);">+${fmtNum(amt)}원</strong> (연 ${rate.toFixed(2)}%)</span>
-    <span>${payLabel} · ${bank}</span>
+    <span>${payLabel} · ${bank}${sLinkNote}</span>
   `;
 }
 
@@ -681,6 +720,9 @@ function resetDebtEditMode() {
   document.getElementById('debtAmountInput').value = '';
   if (document.getElementById('debtCreditLimitInput')) document.getElementById('debtCreditLimitInput').value = '';
   if (document.getElementById('debtInterestDayInput')) document.getElementById('debtInterestDayInput').value = '25';
+  if (document.getElementById('debtPayDayInput')) document.getElementById('debtPayDayInput').value = '';
+  if (document.getElementById('debtAutoSyncCashChk')) document.getElementById('debtAutoSyncCashChk').checked = false;
+  if (document.getElementById('debtRepayInterestInput')) document.getElementById('debtRepayInterestInput').value = '';
   setDebtInterestModeUI('capitalize');
   setDebtAdjustModeUI('snapshot');
   document.getElementById('debtRateInput').value = '';
@@ -715,8 +757,17 @@ function populateDebtFormFromTx(tx, isEdit) {
     setDebtAdjustModeUI(tx.adjustMode || 'snapshot');
     if (tx.adjustMode === 'extend' && tx.endDate) setDebtEndDateValue(tx.endDate);
   }
-  if (tx.action === 'repay') {
-    populateLiquidAccountSelect('debtRepayCashAcctSelect', tx.payBank || '', tx.payAccount || '', '선택 안함 (잔고 미연동 / 단독계좌)');
+  if (tx.action === 'repay' || tx.action === 'draw') {
+    populateLiquidAccountSelect('debtRepayCashAcctSelect', tx.payBank || '', tx.payAccount || '', tx.action === 'draw' ? '선택 안함 (입금통장 미연동)' : '선택 안함 (잔고 미연동 / 단독계좌)');
+    if (document.getElementById('debtRepayInterestInput')) {
+      setCommaVal('debtRepayInterestInput', tx.interestPaid || '', false);
+    }
+  }
+  if ((tx.action || 'start') === 'start') {
+    if (document.getElementById('debtPayDayInput')) document.getElementById('debtPayDayInput').value = tx.payDay || '';
+    if (document.getElementById('debtAutoSyncCashChk')) document.getElementById('debtAutoSyncCashChk').checked = !!tx.autoSyncCash;
+    populateLiquidAccountSelect('debtPayCashAcctSelect', tx.payBank || '', tx.payAccount || '', '선택 안함 (수동 상환)');
+    populateLiquidAccountSelect('debtDisburseCashAcctSelect', tx.disburseBank || '', tx.disburseAccount || '', '선택 안함 (입금 미연동)');
   }
   if (document.getElementById('debtInterestDayInput')) {
     document.getElementById('debtInterestDayInput').value = tx.interestDay || 25;
@@ -834,7 +885,10 @@ function renderDebtRecentLogs() {
               : (tx.adjustMode === 'extend'
                   ? ` | 연장 만기일 ${tx.endDate || '-'}${Number(tx.rate) > 0 ? ` · 연 ${Number(tx.rate).toFixed(2)}%` : ''}`
                   : (tx.adjustMode === 'close' ? ' | 약정 해지 (종료)' : ` | 잔고 기준점 재설정${Number(tx.rate) > 0 ? ` · 연 ${Number(tx.rate).toFixed(2)}%` : ''}`)))
-          : (isRepay && tx.payBank && tx.payAccount ? ` | 출금통장: ${tx.payBank} ${tx.payAccount}` : ''));
+          : ((isRepay || isDraw) && tx.payBank && tx.payAccount ? ` | ${isDraw ? '입금통장' : '출금통장'}: ${tx.payBank} ${tx.payAccount}${isRepay && Number(tx.interestPaid) > 0 ? ` (별도이자 ${fmtNum(tx.interestPaid)}원)` : ''}` : (isRepay && Number(tx.interestPaid) > 0 ? ` | 별도이자 ${fmtNum(tx.interestPaid)}원` : '')));
+    const startLinkNote = (isStart && !isRent && tx.payBank && tx.payAccount)
+      ? ` · 출금 ${tx.payBank} ${tx.payAccount}(${tx.repayType === 'credit_line' ? (tx.interestDay || 25) : (tx.payDay || (tx.startDate ? Number(tx.startDate.slice(8, 10)) : 14))}일${tx.autoSyncCash ? ' · 자동차감' : ''})`
+      : '';
     const isFullyDone = isStart && !!tx._isFullyRepaid;
     const loanKindBadge = (isStart && !isRent && tx.loanKind)
       ? `<span class="cat-mgr-count">${tx.loanKind === 'collateral' ? `담보(${tx.collateralAsset || tx.collateralType || '자산'})` : '신용'}</span>`
@@ -876,7 +930,7 @@ function renderDebtRecentLogs() {
             <span style="font-size:11px; color:var(--text-muted);">(${tx.debtor})</span>
           </div>
           <div class="log-sub-line">
-            ${tx.bank} · ${tx.account}${propTag}${ratePart}${remNote}${clLimNote}${cumIntNote}${virtNote}${tx.memo ? ` | ${tx.memo}` : ''}
+            ${tx.bank} · ${tx.account}${propTag}${ratePart}${startLinkNote}${remNote}${clLimNote}${cumIntNote}${virtNote}${tx.memo ? ` | ${tx.memo}` : ''}
           </div>
         </div>
         <div class="log-right">
@@ -1017,6 +1071,39 @@ const debtRepayTargetEl = document.getElementById('debtRepayTargetSelect');
 if (debtRepayTargetEl) debtRepayTargetEl.addEventListener('change', syncSelectedRepayTargetInfo);
 const debtRepayCashEl = document.getElementById('debtRepayCashAcctSelect');
 if (debtRepayCashEl) debtRepayCashEl.addEventListener('change', updateDebtPreview);
+['debtPayDayInput', 'debtPayCashAcctSelect', 'debtDisburseCashAcctSelect', 'debtAutoSyncCashChk', 'debtRepayInterestInput'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener('input', updateDebtPreview);
+    el.addEventListener('change', updateDebtPreview);
+  }
+});
+const debtFillSchedBtnEl = document.getElementById('debtFillSchedBtn');
+if (debtFillSchedBtnEl) {
+  debtFillSchedBtnEl.addEventListener('click', () => {
+    const rSel = document.getElementById('debtRepayTargetSelect');
+    const loanId = rSel ? rSel.value : '';
+    const loanTx = (state.debtTransactions || []).find(t => t && t.id === loanId);
+    if (!loanTx || typeof getLoanScheduledPaymentForMonth !== 'function') {
+      showToast('먼저 상환할 보유 대출을 선택하세요.');
+      return;
+    }
+    const dt = (document.getElementById('debtStartDateVal') && document.getElementById('debtStartDateVal').value) || getTodayISO();
+    const [yy, mm] = dt.split('-').map(Number);
+    const sched = getLoanScheduledPaymentForMonth(loanTx, yy, mm, state.debtTransactions || []);
+    if (!sched.hasPayment) {
+      showToast(`${yy}.${pad2(mm)} 예정 상환액이 없습니다.`);
+      return;
+    }
+    setCommaVal('debtAmountInput', sched.principal, false);
+    setCommaVal('debtRepayInterestInput', sched.interest, false);
+    if (loanTx.payBank && loanTx.payAccount) {
+      populateLiquidAccountSelect('debtRepayCashAcctSelect', loanTx.payBank, loanTx.payAccount, '선택 안함 (잔고 미연동 / 단독계좌)');
+    }
+    updateDebtPreview();
+    showToast(`${yy}.${pad2(mm)} 예정 채움: 원금 ${fmtNum(sched.principal)} + 이자 ${fmtNum(sched.interest)}원`);
+  });
+}
 document.getElementById('debtAmountInput').addEventListener('input', updateDebtPreview);
 document.getElementById('debtRateInput').addEventListener('input', updateDebtPreview);
 const debtClInp = document.getElementById('debtCreditLimitInput');
@@ -1160,10 +1247,23 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
     ? ((document.getElementById('debtInterestModeVal') && document.getElementById('debtInterestModeVal').value) || 'capitalize')
     : '';
 
-  const repayCashVal = (isRepay && document.getElementById('debtRepayCashAcctSelect'))
-    ? (document.getElementById('debtRepayCashAcctSelect').value || '')
-    : '';
-  const [payBank, payAccount] = repayCashVal ? repayCashVal.split('|') : ['', ''];
+  let payBank = '', payAccount = '', disburseBank = '', disburseAccount = '', payDayVal = 0, autoSyncCash = false, interestPaidVal = 0;
+  if (isStart && !isRentDeposit) {
+    const startPayVal = (document.getElementById('debtPayCashAcctSelect') && document.getElementById('debtPayCashAcctSelect').value) || '';
+    if (startPayVal) [payBank, payAccount] = startPayVal.split('|');
+    const disbVal = (document.getElementById('debtDisburseCashAcctSelect') && document.getElementById('debtDisburseCashAcctSelect').value) || '';
+    if (disbVal) [disburseBank, disburseAccount] = disbVal.split('|');
+    const rawPd = Number(document.getElementById('debtPayDayInput') && document.getElementById('debtPayDayInput').value) || 0;
+    payDayVal = rawPd >= 1 && rawPd <= 31 ? Math.round(rawPd) : 0;
+    autoSyncCash = !!(document.getElementById('debtAutoSyncCashChk') && document.getElementById('debtAutoSyncCashChk').checked && payBank && payAccount);
+  } else if (isRepay || isDraw) {
+    const repayCashVal = (document.getElementById('debtRepayCashAcctSelect') && document.getElementById('debtRepayCashAcctSelect').value) || '';
+    if (repayCashVal) [payBank, payAccount] = repayCashVal.split('|');
+    if (isRepay) {
+      interestPaidVal = Math.max(0, Math.round(parseNum(document.getElementById('debtRepayInterestInput') && document.getElementById('debtRepayInterestInput').value) || 0));
+    }
+  }
+  const prevDebtObj = editingDebtTxId ? state.debtTransactions.find(t => t.id === editingDebtTxId) : null;
 
   const txObj = {
     id: editingDebtTxId || `dtx_${Date.now()}`,
@@ -1178,18 +1278,25 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
     bank,
     account,
     amount: amt,
+    interestPaid: interestPaidVal,
     rate: rateVal,
     repayType: repayTypeCur,
     creditLimit: limitVal,
     interestDay,
     interestMode,
+    payDay: payDayVal,
+    autoSyncCash,
     loanKind,
     collateralType: colType,
     collateralAsset: colAsset,
     targetDebtId,
     repayMode,
+    sourceSchedKey: (prevDebtObj && prevDebtObj.sourceSchedKey) || '',
+    schedYM: (prevDebtObj && prevDebtObj.schedYM) || '',
     payBank: payBank || '',
     payAccount: payAccount || '',
+    disburseBank: disburseBank || '',
+    disburseAccount: disburseAccount || '',
     memo: document.getElementById('debtMemoInput').value.trim(),
     createdAt: Date.now()
   };
@@ -1844,7 +1951,10 @@ function renderAssetRecentLogs() {
     if (isDepTx && !isDispose) {
       const dType = tx.depositType || (/적금/.test(`${tx.account || ''} ${tx.itemName || ''}`) ? 'installment' : 'deposit');
       const tType = tx.taxType || 'normal';
-      depBadgesHtml = `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">${dType === 'installment' ? '적금' : '예금'}</span><span class="cat-mgr-count">${depTaxLabels[tType] || '과세'}</span>`;
+      const totRHint = dType === 'installment' ? (typeof getInstallmentTotalRounds === 'function' ? getInstallmentTotalRounds(tx) : (Number(tx.totalRounds) || 12)) : 0;
+      const paidCntHint = dType === 'installment' && Array.isArray(tx.paidRounds) ? tx.paidRounds.length : 0;
+      const instHint = dType === 'installment' ? ` <span class="cat-mgr-count" style="color:var(--col-asset); border-color:var(--col-asset);">납입 ${paidCntHint}/${totRHint}회</span>` : '';
+      depBadgesHtml = `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">${dType === 'installment' ? '적금' : '예금'}</span>${instHint}<span class="cat-mgr-count">${depTaxLabels[tType] || '과세'}</span>`;
     } else if (isDepTx && isDispose && tx.isEarlyCancel) {
       depBadgesHtml = `<span class="cat-mgr-count" style="color:var(--col-expense); border-color:var(--col-expense);">중도해지</span>`;
     }
@@ -2201,6 +2311,8 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
     monthlyAmount: (!isDisposeAct && isDepositSavingsCategoryName(category) && ((document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) === 'installment')) ? amt : 0,
     totalRounds: (!isDisposeAct && isDepositSavingsCategoryName(category) && ((document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) === 'installment')) ? calcInstallmentRoundsCount(document.getElementById('assetDateVal').value || getTodayISO(), (document.getElementById('assetEndDateVal') && document.getElementById('assetEndDateVal').value) || '') : 0,
     paidRounds: (!isDisposeAct && isDepositSavingsCategoryName(category) && ((document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) === 'installment')) ? (() => { const prevP = editingAssetTxId && (state.assetTransactions.find(t => t.id === editingAssetTxId) || {}).paidRounds; return (Array.isArray(prevP) && prevP.length > 0) ? prevP.slice() : [1]; })() : [],
+    roundDates: (editingAssetTxId && ((state.assetTransactions.find(t => t.id === editingAssetTxId) || {}).roundDates)) || {},
+    roundPaidAt: (editingAssetTxId && ((state.assetTransactions.find(t => t.id === editingAssetTxId) || {}).roundPaidAt)) || {},
     disposeFee: (isDisposeAct && category === '부동산') ? (parseNum(document.getElementById('assetDisposeFeeInput') && document.getElementById('assetDisposeFeeInput').value) || 0) : 0,
     disposeTax: (isDisposeAct && category === '부동산') ? (parseNum(document.getElementById('assetDisposeTaxInput') && document.getElementById('assetDisposeTaxInput').value) || 0) : 0,
     isEarlyCancel: (isDisposeAct && isDepositSavingsCategoryName(category)) ? ((document.getElementById('assetEarlyCancelVal') && document.getElementById('assetEarlyCancelVal').value) === '1') : false,
