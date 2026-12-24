@@ -457,6 +457,132 @@ function renderIncomeSubAnalysis() {
 }
 
 const taxCardCollapsedSet = new Set();
+let taxSettlementDetailOpen = false;
+
+// v37.32: 현상황 기준 연말정산 결정세액 및 예상 추가납부(+)/환급(-) 모의계산 엔진 (2024~2026 소득세법 기준)
+function estimateYearEndSettlement({
+  salary = 0,
+  monthCnt = 0,
+  natPen = 0,
+  healthEmp = 0,
+  housingDed = 0,
+  cardDed = 0,
+  addDed = 0,
+  otherDed = 0,
+  specialCredit = 0,
+  penYtd = 0,
+  prepaidTax = 0
+}) {
+  const S = Math.max(0, Math.round(Number(salary) || 0));
+  const mCnt = Math.max(0, Math.min(12, Math.round(Number(monthCnt) || 0)));
+  const isAnnualized = mCnt > 0 && mCnt < 12;
+  const scale = isAnnualized ? (12 / mCnt) : 1;
+
+  // 1) 근로소득공제 (소득세법 제47조, 상한 2,000만원)
+  let rawEarnedDed = 0;
+  if (S <= 5000000) rawEarnedDed = S * 0.70;
+  else if (S <= 15000000) rawEarnedDed = 3500000 + (S - 5000000) * 0.40;
+  else if (S <= 45000000) rawEarnedDed = 7500000 + (S - 15000000) * 0.15;
+  else if (S <= 100000000) rawEarnedDed = 12000000 + (S - 45000000) * 0.05;
+  else rawEarnedDed = 14750000 + (S - 100000000) * 0.02;
+  const earnedIncomeDed = Math.min(20000000, Math.floor(rawEarnedDed));
+  const earnedIncomeAmt = Math.max(0, S - earnedIncomeDed);
+
+  // 2) 소득공제 (인적공제 본인 1인 150만 + 4대보험(미달월 연환산) + 주택 + 카드 + 기타)
+  const personalDed = 1500000;
+  const simNatPen = Math.round((Number(natPen) || 0) * scale);
+  const simHealthEmp = Math.round((Number(healthEmp) || 0) * scale);
+  const simPrepaidTax = Math.round((Number(prepaidTax) || 0) * scale);
+  const cardTotalDed = Math.max(0, Math.round((Number(cardDed) || 0) + (Number(addDed) || 0)));
+  const houseTotalDed = Math.max(0, Math.round(Number(housingDed) || 0));
+  const otherTotalDed = Math.max(0, Math.round(Number(otherDed) || 0));
+
+  // 종합소득세율표 (2023~2026 현행)
+  const calcProgressiveTax = (tb) => {
+    if (tb <= 0) return { tax: 0, ratePct: 6 };
+    if (tb <= 14000000) return { tax: Math.round(tb * 0.06), ratePct: 6 };
+    if (tb <= 50000000) return { tax: Math.round(tb * 0.15 - 1260000), ratePct: 15 };
+    if (tb <= 88000000) return { tax: Math.round(tb * 0.24 - 5760000), ratePct: 24 };
+    if (tb <= 150000000) return { tax: Math.round(tb * 0.35 - 15440000), ratePct: 35 };
+    if (tb <= 300000000) return { tax: Math.round(tb * 0.38 - 19940000), ratePct: 38 };
+    if (tb <= 500000000) return { tax: Math.round(tb * 0.40 - 25940000), ratePct: 40 };
+    if (tb <= 1000000000) return { tax: Math.round(tb * 0.42 - 35940000), ratePct: 42 };
+    return { tax: Math.round(tb * 0.45 - 65940000), ratePct: 45 };
+  };
+
+  // 근로소득세액공제 (소득세법 제59조)
+  const calcEarnedTaxCredit = (calcTax) => {
+    const raw = calcTax <= 1300000 ? calcTax * 0.55 : (715000 + (calcTax - 1300000) * 0.30);
+    let lim = 740000;
+    if (S <= 33000000) lim = 740000;
+    else if (S <= 70000000) lim = Math.max(660000, 740000 - (S - 33000000) * 0.008);
+    else if (S <= 120000000) lim = Math.max(500000, 660000 - (S - 70000000) * 0.5);
+    else lim = Math.max(200000, 500000 - (S - 120000000) * 0.5);
+    return Math.round(Math.min(raw, lim));
+  };
+
+  // 연금계좌 세액공제 (국세 기준 15% / 12% — 지방소득세 10%는 결정세액 단계에서 일괄 가산해 이중차감 방지)
+  const penNatRate = S <= 55000000 ? 0.15 : 0.12;
+  const penNatCredit = Math.round(Math.min(Math.max(0, Number(penYtd) || 0), 9000000) * penNatRate);
+  const specCreditAmt = Math.max(0, Math.round(Number(specialCredit) || 0));
+
+  // Option A: 특별소득공제(건보·고용·주택자금) + 특별세액공제/월세 적용
+  const incDedA = personalDed + simNatPen + simHealthEmp + houseTotalDed + cardTotalDed + otherTotalDed;
+  const taxBaseA = Math.max(0, earnedIncomeAmt - incDedA);
+  const progA = calcProgressiveTax(taxBaseA);
+  const etcA = calcEarnedTaxCredit(progA.tax);
+  const totalCreditA = etcA + specCreditAmt + penNatCredit;
+  const decidedNatA = Math.max(0, Math.floor((progA.tax - totalCreditA) / 10) * 10);
+
+  // Option B: 표준세액공제 13만원 적용 (특별소득공제·특별세액공제·월세 미적용)
+  const incDedB = personalDed + simNatPen + cardTotalDed + otherTotalDed;
+  const taxBaseB = Math.max(0, earnedIncomeAmt - incDedB);
+  const progB = calcProgressiveTax(taxBaseB);
+  const etcB = calcEarnedTaxCredit(progB.tax);
+  const totalCreditB = etcB + 130000 + penNatCredit;
+  const decidedNatB = Math.max(0, Math.floor((progB.tax - totalCreditB) / 10) * 10);
+
+  const usedStandardCredit = decidedNatB < decidedNatA;
+  const incomeDedTotal = usedStandardCredit ? incDedB : incDedA;
+  const taxBase = usedStandardCredit ? taxBaseB : taxBaseA;
+  const calcTax = usedStandardCredit ? progB.tax : progA.tax;
+  const marginalRatePct = usedStandardCredit ? progB.ratePct : progA.ratePct;
+  const earnedTaxCredit = usedStandardCredit ? etcB : etcA;
+  const totalTaxCredit = usedStandardCredit ? totalCreditB : totalCreditA;
+  const decidedNatTax = usedStandardCredit ? decidedNatB : decidedNatA;
+  const decidedLocalTax = Math.floor((decidedNatTax * 0.1) / 10) * 10;
+  const decidedTotalTax = decidedNatTax + decidedLocalTax;
+  const settlementDiff = decidedTotalTax - simPrepaidTax; // + 추가납부, - 환급
+
+  return {
+    salary: S,
+    monthCnt: mCnt,
+    isAnnualized,
+    earnedIncomeDed,
+    earnedIncomeAmt,
+    personalDed,
+    simNatPen,
+    simHealthEmp: usedStandardCredit ? 0 : simHealthEmp,
+    houseTotalDed: usedStandardCredit ? 0 : houseTotalDed,
+    cardTotalDed,
+    otherTotalDed,
+    incomeDedTotal,
+    taxBase,
+    calcTax,
+    marginalRatePct,
+    earnedTaxCredit,
+    specialCreditApplied: usedStandardCredit ? 130000 : specCreditAmt,
+    usedStandardCredit,
+    penNatRatePct: Math.round(penNatRate * 100),
+    penNatCredit,
+    totalTaxCredit,
+    decidedNatTax,
+    decidedLocalTax,
+    decidedTotalTax,
+    simPrepaidTax,
+    settlementDiff
+  };
+}
 
 function renderTaxProgressSubAnalysis() {
   const { currentYear: y, currentMonth: m } = state;
@@ -664,6 +790,42 @@ function renderTaxProgressSubAnalysis() {
     return `<div class="tax-month-cell ${isFilled ? 'filled' : ''}">${mo}월${isFilled ? ' ✓' : ''}</div>`;
   }).join('');
 
+  // 3-D) 현상황 기준 예상 추가납부(+) / 환급(-) 세액 실시간 계산 (v37.32)
+  const settle = estimateYearEndSettlement({
+    salary: refAnnualSalary,
+    monthCnt,
+    natPen: ytdDed.nationalPension,
+    healthEmp: ytdDed.healthInsurance + ytdDed.longTermCare + ytdDed.employmentInsurance,
+    housingDed: hDed.totalDed,
+    cardDed: estCardDed,
+    addDed: estAddDed,
+    otherDed: oDed.totalDed,
+    specialCredit: totalSpecialCredit,
+    penYtd: penTax.totalYtd,
+    prepaidTax: ytdPrepaidTax
+  });
+  const hasPayrollForSettle = monthCnt > 0;
+  const settleAccent = !hasPayrollForSettle
+    ? 'var(--text-muted)'
+    : (settle.settlementDiff > 0 ? 'var(--col-expense)' : (settle.settlementDiff < 0 ? 'var(--col-income)' : 'var(--col-asset)'));
+  const settleBadgeCls = !hasPayrollForSettle
+    ? 'neutral'
+    : (settle.settlementDiff > 0 ? 'pay' : (settle.settlementDiff < 0 ? 'refund' : 'neutral'));
+  const settleBadgeTxt = !hasPayrollForSettle
+    ? '급여 미등록'
+    : (settle.settlementDiff > 0 ? '추가납부' : (settle.settlementDiff < 0 ? '환급 예상' : '차액 0원'));
+  const settleMainText = !hasPayrollForSettle
+    ? `결정세액 ${fmtNum(settle.decidedTotalTax)}원`
+    : (settle.settlementDiff > 0
+      ? `+${fmtNum(settle.settlementDiff)}원`
+      : (settle.settlementDiff < 0 ? `-${fmtNum(Math.abs(settle.settlementDiff))}원` : '0원'));
+  const settleModeTag = !hasPayrollForSettle
+    ? '급여명세서 등록 시 계산'
+    : (monthCnt >= 12 ? '12개월 기준' : `${monthCnt}개월 연환산`);
+  const salaryBasisLabel = Number(state.annualSalaryOverride) > 0
+    ? '직접입력 적용중'
+    : (monthCnt >= 12 ? '급여명세서 12개월 합계' : (monthCnt > 0 ? `급여명세서 ${monthCnt}개월 연환산` : '근로소득 추정치'));
+
   const isCardCollapsed = (cid) => taxCardCollapsedSet.has(cid) ? 'collapsed' : '';
 
   document.getElementById('expenseAnalysisContainer').innerHTML = `
@@ -691,17 +853,66 @@ function renderTaxProgressSubAnalysis() {
       </div>
     </div>
 
-    <!-- 기준 연봉 (총급여) 설정 바 -->
-    <div class="tax-salary-bar">
-      <div>
-        <span>📌 연말정산 기준 예상 연간 총급여 (과세)</span>
-        <span style="font-size:11px; color:var(--text-muted); margin-left:6px;">${Number(state.annualSalaryOverride) > 0 ? '직접입력 적용중' : (monthCnt > 0 ? `급여명세서 ${monthCnt}개월 연환산` : '근로소득 추정치')}</span>
+    <!-- 기준 연봉 (총급여) 설정 바 + 예상 납부/환급 세액 2분할 (v37.32) -->
+    <div class="tax-summary-split">
+      <div class="tax-salary-bar">
+        <div class="tax-salary-head">
+          <span>📌 연말정산 기준 예상 연간 총급여 (과세)</span>
+          <span style="font-size:11px; color:var(--text-muted);">${salaryBasisLabel}</span>
+        </div>
+        <div class="tax-salary-input-group">
+          <input type="text" inputmode="numeric" id="taxRefSalaryInput" value="${fmtNum(refAnnualSalary)}" />
+          <span style="font-size:11.5px;">원</span>
+          <button type="button" class="btn-mini accent" id="saveTaxRefSalaryBtn">적용</button>
+          ${Number(state.annualSalaryOverride) > 0 ? `<button type="button" class="btn-mini" id="resetTaxRefSalaryBtn">자동</button>` : ''}
+        </div>
       </div>
-      <div class="tax-salary-input-group">
-        <input type="text" inputmode="numeric" id="taxRefSalaryInput" value="${fmtNum(refAnnualSalary)}" />
-        <span style="font-size:11.5px;">원</span>
-        <button type="button" class="btn-mini accent" id="saveTaxRefSalaryBtn">적용</button>
-        ${Number(state.annualSalaryOverride) > 0 ? `<button type="button" class="btn-mini" id="resetTaxRefSalaryBtn">자동</button>` : ''}
+
+      <div class="tax-settlement-bar" id="taxSettlementBar" style="--settle-accent:${settleAccent};" title="클릭하여 결정세액 산출내역 펼치기/접기">
+        <div class="tax-settlement-head">
+          <span>🧾 예상 납부 / 환급 세액 <span style="font-size:10.5px; color:var(--text-muted); font-weight:700;">(+납부 / -환급)</span></span>
+          <div style="display:inline-flex; align-items:center; gap:5px;">
+            <span class="cat-mgr-count">${settleModeTag}</span>
+            <button type="button" class="btn-mini" id="toggleTaxSettleDetailBtn" style="padding:2px 6px; font-size:10.5px;">${taxSettlementDetailOpen ? '내역 ▴' : '내역 ▾'}</button>
+          </div>
+        </div>
+        <div class="tax-settlement-main">
+          <span class="tax-settlement-val" style="color:${settleAccent};">${settleMainText}</span>
+          <span class="tax-settlement-badge ${settleBadgeCls}">${settleBadgeTxt}</span>
+        </div>
+        <div class="tax-settlement-sub">
+          <span>결정세액 ${fmtNum(settle.decidedTotalTax)}원 (세율 ${settle.marginalRatePct}%)</span>
+          <span>${hasPayrollForSettle ? `기납부 ${fmtNum(settle.simPrepaidTax)}원${settle.isAnnualized ? ' (연환산)' : ''}` : '급여 등록 시 차감액 표시'}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="tax-settlement-detail" id="taxSettlementDetailBox" style="display:${taxSettlementDetailOpen ? '' : 'none'};">
+      <div class="tax-settlement-detail-grid">
+        <div class="tax-settle-step">
+          <div class="ts-lbl">① 근로소득금액</div>
+          <div class="ts-val">${fmtNum(settle.earnedIncomeAmt)}원</div>
+          <div class="ts-sub">총급여 ${fmtCompact(settle.salary)} − 근로공제 ${fmtCompact(settle.earnedIncomeDed)}</div>
+        </div>
+        <div class="tax-settle-step">
+          <div class="ts-lbl">② 과세표준 (${settle.marginalRatePct}% 구간)</div>
+          <div class="ts-val">${fmtNum(settle.taxBase)}원</div>
+          <div class="ts-sub">소득공제 ${fmtCompact(settle.incomeDedTotal)} (인적150만·4대보험 ${fmtCompact(settle.simNatPen + settle.simHealthEmp)}·카드 ${fmtCompact(settle.cardTotalDed)}${settle.houseTotalDed > 0 ? `·주택 ${fmtCompact(settle.houseTotalDed)}` : ''}${settle.otherTotalDed > 0 ? `·기타 ${fmtCompact(settle.otherTotalDed)}` : ''})</div>
+        </div>
+        <div class="tax-settle-step">
+          <div class="ts-lbl">③ 산출세액 → 세액공제</div>
+          <div class="ts-val">${fmtNum(settle.calcTax)}원</div>
+          <div class="ts-sub">공제 −${fmtCompact(settle.totalTaxCredit)} (근로 ${fmtCompact(settle.earnedTaxCredit)}·${settle.usedStandardCredit ? '표준13만' : `특별 ${fmtCompact(settle.specialCreditApplied)}`}·연금${settle.penNatRatePct}% ${fmtCompact(settle.penNatCredit)})</div>
+        </div>
+        <div class="tax-settle-step">
+          <div class="ts-lbl">④ 결정세액 (지방세 포함)</div>
+          <div class="ts-val" style="color:${settleAccent};">${fmtNum(settle.decidedTotalTax)}원</div>
+          <div class="ts-sub">소득세 ${fmtNum(settle.decidedNatTax)} + 지방 ${fmtNum(settle.decidedLocalTax)}원</div>
+        </div>
+      </div>
+      <div style="font-size:10.5px; color:var(--text-muted); font-weight:600; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+        <span>※ 본인 기본공제 1인(150만원) 기준 모의계산 · 부양가족·중소기업 취업감면 등은 미반영${settle.isAnnualized ? ` · 4대보험·기납부세액은 ${monthCnt}개월 실적을 연환산` : ''}</span>
+        <span style="color:${settleAccent}; font-weight:800;">${hasPayrollForSettle ? `차감징수세액: ${settleMainText} (${settleBadgeTxt})` : '급여 등록 필요'}</span>
       </div>
     </div>
 
@@ -1241,6 +1452,22 @@ function renderTaxProgressSubAnalysis() {
       saveState();
       renderTaxProgressSubAnalysis();
       showToast('기준 연간 총급여를 자동 추정 모드로 전환했습니다.');
+    });
+  }
+  const toggleSettleDetail = () => {
+    taxSettlementDetailOpen = !taxSettlementDetailOpen;
+    const box = document.getElementById('taxSettlementDetailBox');
+    const btn = document.getElementById('toggleTaxSettleDetailBtn');
+    if (box) box.style.display = taxSettlementDetailOpen ? '' : 'none';
+    if (btn) btn.textContent = taxSettlementDetailOpen ? '내역 ▴' : '내역 ▾';
+  };
+  const settleBarEl = document.getElementById('taxSettlementBar');
+  if (settleBarEl) settleBarEl.addEventListener('click', toggleSettleDetail);
+  const settleToggleBtn = document.getElementById('toggleTaxSettleDetailBtn');
+  if (settleToggleBtn) {
+    settleToggleBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleSettleDetail();
     });
   }
   const openTaxMapBtn = document.getElementById('taxOpenMapSettingsBtn');
