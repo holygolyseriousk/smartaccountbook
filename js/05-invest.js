@@ -1493,6 +1493,9 @@ function renderAssetDetailModal() {
         : '';
       const cashPill = (activeHashtagFilter === 'ALL' && mInfo) ? `<span class="acct-cash-pill">예수금 ${fmtNum(acctCash)}원</span>${cmaSyncBtn}` : '';
       const cntBadge = `<span class="cat-mgr-count">${acctItems.length}종목</span>`;
+      const escInstAttr = String(instName ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const escAcctAttr = String(acctName ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const acctAnalysisBtn = `<button type="button" class="btn-mini acct-analysis-trigger" data-open-acct-analysis="1" data-acct-inst="${escInstAttr}" data-acct-name="${escAcctAttr}" title="계좌별 연도별 배당·이자·매매수익 분석 보기">📊 분석</button>`;
 
       const allowedNames = activeHashtagFilter === 'ALL' ? null : new Set(acctItems.map(it => it.name));
       const acctCum = computeAccountCumulativeStats(instName, acctName, allowedNames);
@@ -1511,10 +1514,11 @@ function renderAssetDetailModal() {
               <span class="acct-caret">▼</span>
               <span>계좌: ${acctName}</span>
               ${cntBadge}
+              ${acctAnalysisBtn}
               ${cashPill}
               ${acctTaxBadge}
             </div>
-            <div class="acct-tablet-metrics">
+            <div class="acct-tablet-metrics is-clickable" data-open-acct-analysis="1" data-acct-inst="${escInstAttr}" data-acct-name="${escAcctAttr}" title="클릭하여 계좌별 연도별 배당·이자·매매수익 분석 열기">
               <span class="acct-metric-pill">
                 <span class="am-lbl">누적매매</span>
                 <span class="${realizedTone}">${realizedText}</span>
@@ -1684,10 +1688,23 @@ function renderAssetDetailModal() {
       });
     });
   });
+  body.querySelectorAll('[data-open-acct-analysis]').forEach(el => {
+    el.addEventListener('click', e => {
+      e.stopPropagation();
+      if (typeof openAccountAnalysisModal === 'function') {
+        openAccountAnalysisModal(group.catId, el.dataset.acctInst || '', el.dataset.acctName || '');
+      }
+    });
+  });
   bindHashtagButtons(body);
   bindStockTagEditors(body, group);
   bindManualEvalEditors(body, group);
   bindStockRowClickers(body, group);
+  if (typeof activeAcctModalTarget !== 'undefined' && activeAcctModalTarget
+      && document.getElementById('acctAnalysisModal')
+      && document.getElementById('acctAnalysisModal').classList.contains('open')) {
+    renderAccountAnalysisModal();
+  }
 }
 
 function safeNormalizeTags(raw) {
@@ -2562,6 +2579,741 @@ if (stockModalBackdrop) {
   stockModalBackdrop.addEventListener('click', e => {
     if (e.target.id === 'stockAnalysisModal') {
       stockModalBackdrop.classList.remove('open');
+    }
+  });
+}
+
+
+
+
+/* ================= ACCOUNT DETAIL ANALYSIS MODAL (v37.38) ================= */
+let activeAcctModalTarget = null; // { catId, instName, acctName }
+let acctModalShowAllStocks = false;
+
+function escAcctHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function computeAccountAnalysis(instName, acctName, groupObj) {
+  const cutoffYM = ymKey(state.currentYear, state.currentMonth);
+  const todayIso = getTodayISO();
+  const monthEndIso = `${state.currentYear}-${pad2(state.currentMonth)}-${pad2(daysInMonth(state.currentYear, state.currentMonth))}`;
+  const refDateIso = todayIso.slice(0, 7) === cutoffYM ? todayIso : monthEndIso;
+  const curYearStr = String(state.currentYear);
+
+  const metaKey = `${instName}|${acctName}`;
+  const mInfo = (groupObj && groupObj.accountMeta && groupObj.accountMeta[metaKey]) || null;
+  const invAcc = (state.investAccounts || []).find(a => a.institution === instName && a.account === acctName) || null;
+  const isForeignAcct = !!(invAcc && invAcc.isForeign);
+  const isPensionAcct = !!((groupObj && groupObj.type === 'pension') || (mInfo && mInfo.isPension) || (invAcc && invAcc.isPension));
+  const isGoldSpotAcct = typeof isGoldSpotInvestAccount === 'function' ? isGoldSpotInvestAccount(invAcc, null) : false;
+  const isTaxExemptAcct = typeof isTaxExemptInvestAccount === 'function' ? isTaxExemptInvestAccount(invAcc, null) : isPensionAcct;
+
+  const allAcctTxs = (state.secTransactions || [])
+    .filter(tx => tx && tx.institution === instName && tx.account === acctName
+      && (!(tx.date || '') || (tx.date || '').slice(0, 7) <= cutoffYM))
+    .slice()
+    .sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)));
+
+  const yearMap = new Map();
+  const ensureYear = (yr) => {
+    const key = yr || curYearStr;
+    if (!yearMap.has(key)) {
+      yearMap.set(key, {
+        year: key,
+        deposit: 0, withdraw: 0,
+        buyAmt: 0, buyCount: 0,
+        sellAmt: 0, sellCount: 0,
+        realizedGain: 0, realizedCost: 0,
+        dividend: 0, divCount: 0,
+        interest: 0, intCount: 0,
+        divTax: 0, fee: 0, sellTax: 0
+      });
+    }
+    return yearMap.get(key);
+  };
+
+  const curYearQuarters = [
+    { q: 1, label: '1분기 (1~3월)', dividend: 0, interest: 0, realizedGain: 0, divCount: 0, sellCount: 0 },
+    { q: 2, label: '2분기 (4~6월)', dividend: 0, interest: 0, realizedGain: 0, divCount: 0, sellCount: 0 },
+    { q: 3, label: '3분기 (7~9월)', dividend: 0, interest: 0, realizedGain: 0, divCount: 0, sellCount: 0 },
+    { q: 4, label: '4분기 (10~12월)', dividend: 0, interest: 0, realizedGain: 0, divCount: 0, sellCount: 0 }
+  ];
+
+  const stockMap = new Map();
+  const ensureStock = (name) => {
+    const k = name || '__ACCT_COMMON__';
+    if (!stockMap.has(k)) {
+      stockMap.set(k, {
+        name: name || '(계좌 공통 이자·배당)',
+        isCommon: !name,
+        ticker: '',
+        isFund: false,
+        holdingIdx: -1,
+        curQty: 0,
+        curCost: 0,
+        curEval: 0,
+        unrealizedGain: 0,
+        realizedGain: 0,
+        dividend: 0,
+        interest: 0,
+        buyAmt: 0,
+        sellCount: 0,
+        divCount: 0
+      });
+    }
+    return stockMap.get(k);
+  };
+
+  // Seed active holdings in this account
+  const grpItems = (groupObj && Array.isArray(groupObj.items)) ? groupObj.items : [];
+  let curStockEval = 0;
+  let curStockCost = 0;
+  let activeCount = 0;
+
+  grpItems.forEach((it, idx) => {
+    if (!it || it.institution !== instName || it.account !== acctName) return;
+    const qty = Number(it.qty) || 0;
+    const avg = Number(it.avgPrice) || 0;
+    const cur = Number(it.curPrice) || 0;
+    const cost = Math.round(qty * avg);
+    const ev = Math.round(qty * cur);
+    curStockEval += ev;
+    curStockCost += cost;
+    activeCount += 1;
+
+    const st = ensureStock(it.name);
+    st.ticker = it.ticker || st.ticker;
+    st.isFund = !!it.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(it.ticker));
+    st.holdingIdx = idx;
+    st.curQty = qty;
+    st.curCost = cost;
+    st.curEval = ev;
+    st.unrealizedGain = ev - cost;
+  });
+
+  // Base items (if any migrated holdings exist)
+  let baseCostSum = 0;
+  ((groupObj && groupObj.baseItems) || []).forEach(b => {
+    if (!b || b.institution !== instName || b.account !== acctName) return;
+    const bq = Number(b.qty) || 0;
+    const ba = Number(b.avgPrice) || 0;
+    if (bq > 0 && ba > 0) baseCostSum += Math.round(bq * ba);
+  });
+
+  let firstDate = '';
+  let totalDeposit = 0;
+  let totalWithdraw = 0;
+  let totalBuyAmt = 0;
+  let totalBuyFee = 0;
+  let totalBuyCount = 0;
+  let totalSellAmt = 0;
+  let totalSellFee = 0;
+  let totalSellTax = 0;
+  let totalSellCount = 0;
+  let totalRealizedGain = 0;
+  let totalRealizedCost = 0;
+  let totalDividend = 0;
+  let totalDivCount = 0;
+  let totalInterest = 0;
+  let totalIntCount = 0;
+  let totalDivTax = 0;
+  let totalDivGross = 0;
+
+  allAcctTxs.forEach(tx => {
+    const d = String(tx.date || '').trim();
+    if (d && (!firstDate || d < firstDate)) firstDate = d;
+    const yr = d.slice(0, 4) || curYearStr;
+    const mo = Number(d.slice(5, 7)) || 1;
+    const qIdx = Math.min(3, Math.max(0, Math.floor((mo - 1) / 3)));
+    const yRow = ensureYear(yr);
+
+    if (tx.txType === 'deposit') {
+      const amt = Number(tx.amount) || 0;
+      totalDeposit += amt;
+      yRow.deposit += amt;
+      return;
+    }
+    if (tx.txType === 'withdraw') {
+      const amt = Number(tx.amount) || 0;
+      totalWithdraw += amt;
+      yRow.withdraw += amt;
+      return;
+    }
+    if (tx.txType === 'buy') {
+      const tradeAmt = Number(tx.amount) || Math.round((Number(tx.qty) || 0) * (Number(tx.price) || 0));
+      const fee = Number(tx.fee) || 0;
+      totalBuyAmt += tradeAmt;
+      totalBuyFee += fee;
+      totalBuyCount += 1;
+      yRow.buyAmt += tradeAmt;
+      yRow.buyCount += 1;
+      yRow.fee += fee;
+      if (tx.itemName) {
+        const st = ensureStock(tx.itemName);
+        st.buyAmt += tradeAmt + fee;
+        if (tx.ticker && !st.ticker) st.ticker = tx.ticker;
+      }
+      return;
+    }
+    if (tx.txType === 'sell') {
+      const tradeAmt = Number(tx.amount) || Math.round((Number(tx.qty) || 0) * (Number(tx.price) || 0));
+      const fee = Number(tx.fee) || 0;
+      const tax = Number(tx.tax) || 0;
+      const rg = Number(tx._realizedGain) || 0;
+      const rc = Number(tx._costBasis) || 0;
+      totalSellAmt += tradeAmt;
+      totalSellFee += fee;
+      totalSellTax += tax;
+      totalSellCount += 1;
+      totalRealizedGain += rg;
+      totalRealizedCost += rc;
+      yRow.sellAmt += tradeAmt;
+      yRow.sellCount += 1;
+      yRow.fee += fee;
+      yRow.sellTax += tax;
+      yRow.realizedGain += rg;
+      yRow.realizedCost += rc;
+      if (yr === curYearStr) {
+        curYearQuarters[qIdx].realizedGain += rg;
+        curYearQuarters[qIdx].sellCount += 1;
+      }
+      if (tx.itemName) {
+        const st = ensureStock(tx.itemName);
+        st.realizedGain += rg;
+        st.sellCount += 1;
+        if (tx.ticker && !st.ticker) st.ticker = tx.ticker;
+      }
+      return;
+    }
+    if (tx.txType === 'dividend') {
+      const amt = Number(tx.amount) || 0;
+      const dTax = Math.max(0, Number(tx.tax) || 0);
+      const dGross = Number(tx.grossAmount) > 0 ? Number(tx.grossAmount) : (amt + dTax);
+      const isPureDiv = typeof isPureStockDividendTx === 'function' ? isPureStockDividendTx(tx) : true;
+      if (amt > 0 || dTax > 0) {
+        totalDivTax += dTax;
+        totalDivGross += dGross;
+        yRow.divTax += dTax;
+      }
+      if (amt > 0) {
+        if (isPureDiv) {
+          totalDividend += amt;
+          totalDivCount += 1;
+          yRow.dividend += amt;
+          yRow.divCount += 1;
+          if (yr === curYearStr) {
+            curYearQuarters[qIdx].dividend += amt;
+            curYearQuarters[qIdx].divCount += 1;
+          }
+          const st = ensureStock(tx.itemName || '');
+          st.dividend += amt;
+          st.divCount += 1;
+          if (tx.ticker && !st.ticker) st.ticker = tx.ticker;
+        } else {
+          totalInterest += amt;
+          totalIntCount += 1;
+          yRow.interest += amt;
+          yRow.intCount += 1;
+          if (yr === curYearStr) {
+            curYearQuarters[qIdx].interest += amt;
+          }
+          const st = ensureStock(tx.itemName || '');
+          st.interest += amt;
+        }
+      }
+    }
+  });
+
+  const cash = mInfo ? Math.round(Number(mInfo.cash) || 0) : 0;
+  const totalBalance = curStockEval + cash;
+  const unrealizedGain = curStockEval - curStockCost;
+  const unrealizedRate = curStockCost > 0 ? (unrealizedGain / curStockCost) * 100 : 0;
+  const netDeposit = totalDeposit - totalWithdraw;
+  const totalBuyCost = totalBuyAmt + totalBuyFee + baseCostSum;
+  const totalFeesAndTaxes = totalBuyFee + totalSellFee + totalSellTax + totalDivTax;
+  const realizedRate = totalRealizedCost > 0 ? (totalRealizedGain / totalRealizedCost) * 100 : 0;
+  const totalConfirmedProfit = Math.round(totalRealizedGain + totalDividend + totalInterest);
+  const totalCumulativeGain = Math.round(unrealizedGain + totalConfirmedProfit);
+
+  let roiBase = 0;
+  let roiBaseLabel = '투입원금 대비';
+  if (netDeposit > 0) {
+    roiBase = netDeposit;
+    roiBaseLabel = '순입금 대비';
+  } else if (totalBuyCost > 0) {
+    roiBase = totalBuyCost;
+    roiBaseLabel = '매입누계 대비';
+  } else if (curStockCost > 0) {
+    roiBase = curStockCost;
+    roiBaseLabel = '보유원가 대비';
+  }
+  const totalCumulativeRate = roiBase > 0 ? (totalCumulativeGain / roiBase) * 100 : 0;
+  const elapsedDays = firstDate ? diffDaysSafe(firstDate, refDateIso) : 0;
+
+  const yearlyRows = [...yearMap.values()]
+    .map(r => ({
+      ...r,
+      netDeposit: Math.round(r.deposit - r.withdraw),
+      divIntTotal: Math.round(r.dividend + r.interest),
+      realizedGain: Math.round(r.realizedGain),
+      realizedRate: r.realizedCost > 0 ? (r.realizedGain / r.realizedCost) * 100 : 0,
+      confirmedProfit: Math.round(r.dividend + r.interest + r.realizedGain)
+    }))
+    .sort((a, b) => b.year.localeCompare(a.year));
+
+  const stockContribs = [...stockMap.values()]
+    .map(s => ({
+      ...s,
+      divInt: Math.round(s.dividend + s.interest),
+      totalGain: Math.round(s.unrealizedGain + s.realizedGain + s.dividend + s.interest)
+    }))
+    .sort((a, b) => (b.totalGain !== a.totalGain ? b.totalGain - a.totalGain : b.curEval - a.curEval));
+
+  const recent10 = allAcctTxs.slice().reverse().slice(0, 10);
+
+  return {
+    instName, acctName,
+    productName: (invAcc && invAcc.productName) || (mInfo && mInfo.productName) || '',
+    isForeignAcct, isPensionAcct, isGoldSpotAcct, isTaxExemptAcct,
+    taxLimit: mInfo ? (Number(mInfo.taxLimit) || 0) : 0,
+    ytdDeposit: mInfo ? (Number(mInfo.ytdDeposit) || 0) : 0,
+    includeTaxCredit: mInfo ? (mInfo.includeTaxCredit !== false) : false,
+    taxType: (mInfo && mInfo.taxType) || '',
+    refDateIso, firstDate, elapsedDays,
+    txCount: allAcctTxs.length,
+    activeCount, cash, totalBalance,
+    curStockEval: Math.round(curStockEval),
+    curStockCost: Math.round(curStockCost),
+    unrealizedGain: Math.round(unrealizedGain),
+    unrealizedRate,
+    totalDeposit: Math.round(totalDeposit),
+    totalWithdraw: Math.round(totalWithdraw),
+    netDeposit: Math.round(netDeposit),
+    totalBuyAmt: Math.round(totalBuyAmt),
+    totalBuyCount,
+    totalSellAmt: Math.round(totalSellAmt),
+    totalSellCount,
+    totalRealizedGain: Math.round(totalRealizedGain),
+    totalRealizedCost: Math.round(totalRealizedCost),
+    realizedRate,
+    totalDividend: Math.round(totalDividend),
+    totalDivCount,
+    totalInterest: Math.round(totalInterest),
+    totalIntCount,
+    totalDivTax: Math.round(totalDivTax),
+    totalDivGross: Math.round(totalDivGross),
+    totalBuyFee: Math.round(totalBuyFee),
+    totalSellFee: Math.round(totalSellFee),
+    totalSellTax: Math.round(totalSellTax),
+    totalFeesAndTaxes: Math.round(totalFeesAndTaxes),
+    totalConfirmedProfit,
+    totalCumulativeGain,
+    roiBase: Math.round(roiBase),
+    roiBaseLabel,
+    totalCumulativeRate,
+    yearlyRows,
+    curYearQuarters,
+    stockContribs,
+    recent10
+  };
+}
+
+function buildAccountYearlyChartSVG(yearlyRows) {
+  if (!yearlyRows || !yearlyRows.length) return '';
+  const rows = yearlyRows.slice().reverse(); // oldest -> newest
+  const n = rows.length;
+  const W = Math.max(420, n * 96 + 44);
+  const H = 190;
+  const padL = 22, padR = 22, padT = 26, padB = 30;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const colW = plotW / n;
+
+  const maxPos = Math.max(...rows.flatMap(r => [r.divIntTotal, Math.max(0, r.realizedGain)]), 10000);
+  const maxNeg = Math.max(...rows.map(r => Math.max(0, -r.realizedGain)), 0);
+  const span = maxPos + maxNeg || 10000;
+  const zeroY = padT + (maxPos / span) * plotH;
+
+  const bw = Math.min(26, Math.max(12, colW * 0.28));
+  const barsHtml = rows.map((r, i) => {
+    const cx = padL + colW * i + colW / 2;
+    const divH = r.divIntTotal > 0 ? Math.max(2, (r.divIntTotal / span) * plotH) : 0;
+    const rgH = Math.abs(r.realizedGain) > 0 ? Math.max(2, (Math.abs(r.realizedGain) / span) * plotH) : 0;
+    const divX = (cx - bw - 2).toFixed(1);
+    const rgX = (cx + 2).toFixed(1);
+    const divY = (zeroY - divH).toFixed(1);
+    const rgIsNeg = r.realizedGain < 0;
+    const rgY = rgIsNeg ? zeroY.toFixed(1) : (zeroY - rgH).toFixed(1);
+    const rgCol = r.realizedGain > 0 ? 'var(--up)' : (r.realizedGain < 0 ? 'var(--down)' : 'var(--border)');
+    const tip = `${r.year}년 · 배당/이자 +${fmtNum(r.divIntTotal)}원 · 실현수익 ${profitSign(r.realizedGain)}${fmtNum(Math.abs(r.realizedGain))}원 · 합계 ${profitSign(r.confirmedProfit)}${fmtNum(Math.abs(r.confirmedProfit))}원`;
+
+    const divLbl = r.divIntTotal > 0
+      ? `<text x="${(cx - bw / 2 - 2).toFixed(1)}" y="${Math.max(11, zeroY - divH - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--col-purple)">${fmtCompact(r.divIntTotal)}</text>`
+      : '';
+    const rgLbl = r.realizedGain !== 0
+      ? `<text x="${(cx + bw / 2 + 2).toFixed(1)}" y="${(rgIsNeg ? Math.min(H - 18, zeroY + rgH + 11) : Math.max(11, zeroY - rgH - 4)).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="${rgCol}">${r.realizedGain > 0 ? '+' : '-'}${fmtCompact(Math.abs(r.realizedGain))}</text>`
+      : '';
+
+    return `
+      <g>
+        <title>${escAcctHtml(tip)}</title>
+        ${divH > 0 ? `<rect x="${divX}" y="${divY}" width="${bw.toFixed(1)}" height="${divH.toFixed(1)}" rx="3" fill="var(--col-purple)" fill-opacity="0.86"/>` : ''}
+        ${rgH > 0 ? `<rect x="${rgX}" y="${rgY}" width="${bw.toFixed(1)}" height="${rgH.toFixed(1)}" rx="3" fill="${rgCol}" fill-opacity="0.86"/>` : ''}
+        ${divLbl}
+        ${rgLbl}
+        <text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="11" font-weight="800" fill="var(--text-sub)">${r.year}년</text>
+      </g>
+    `;
+  }).join('');
+
+  return `
+    <div class="acct-year-chart-box">
+      <div class="acct-year-chart-legend">
+        <div class="acct-year-legend-items">
+          <span><span class="acct-year-dot" style="background:var(--col-purple);"></span>배당 · 이자 (세후)</span>
+          <span><span class="acct-year-dot" style="background:var(--up);"></span>실현이익 (+)</span>
+          ${maxNeg > 0 ? `<span><span class="acct-year-dot" style="background:var(--down);"></span>실현손실 (-)</span>` : ''}
+        </div>
+        <span style="color:var(--text-muted); font-size:10.5px;">연도별 확정수익 추이</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; max-height:195px; overflow:visible;">
+          <line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${W - padR}" y2="${zeroY.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1"/>
+          ${barsHtml}
+        </svg>
+      </div>
+    </div>
+  `;
+}
+
+function openAccountAnalysisModal(catId, instName, acctName) {
+  if (!instName || !acctName) return;
+  activeAcctModalTarget = { catId, instName, acctName };
+  acctModalShowAllStocks = false;
+  renderAccountAnalysisModal();
+  const modal = document.getElementById('acctAnalysisModal');
+  if (modal) modal.classList.add('open');
+}
+
+function renderAccountAnalysisModal() {
+  if (!activeAcctModalTarget) return;
+  const { catId, instName, acctName } = activeAcctModalTarget;
+  const group = (state.assetDetails || []).find(d => d.catId === catId) || null;
+  if (!group) return;
+
+  const data = computeAccountAnalysis(instName, acctName, group);
+  const accent = (group && group.color) || 'var(--col-asset)';
+  const win = document.getElementById('acctAnalysisModalWindow');
+  if (win) win.style.setProperty('--modal-accent', accent);
+  const tagEl = document.getElementById('acctModalTag');
+  if (tagEl) tagEl.textContent = data.isPensionAcct ? '연금 계좌분석' : '증권 계좌분석';
+  const titleEl = document.getElementById('acctModalTitle');
+  if (titleEl) titleEl.textContent = `${instName} · ${acctName}`;
+
+  const body = document.getElementById('acctAnalysisModalBody');
+  if (!body) return;
+
+  const badgeChips = [];
+  if (data.isForeignAcct) badgeChips.push(`<span class="inline-htag">해외/USD</span>`);
+  if (data.isGoldSpotAcct) badgeChips.push(`<span class="inline-htag">금현물 · 비과세</span>`);
+  else if (data.isPensionAcct) badgeChips.push(`<span class="inline-htag">${data.includeTaxCredit ? '세액공제 포함' : '세액공제 제외'}</span>`);
+  else if (data.isTaxExemptAcct) badgeChips.push(`<span class="inline-htag">비과세/ISA</span>`);
+  if (data.productName && data.productName !== data.acctName) {
+    badgeChips.push(`<span class="acct-badge">${escAcctHtml(data.productName)}</span>`);
+  }
+
+  const cumTone = pnlToneClass(data.totalCumulativeGain);
+  const cumSign = profitSign(data.totalCumulativeGain);
+  const evalTone = pnlToneClass(data.unrealizedGain);
+  const evalSign = profitSign(data.unrealizedGain);
+  const rgTone = pnlToneClass(data.totalRealizedGain);
+  const rgSign = profitSign(data.totalRealizedGain);
+  const elapsedTxt = data.elapsedDays > 0
+    ? `${fmtNum(data.elapsedDays)}일 (${(data.elapsedDays / 365).toFixed(1)}년) · 총 ${data.txCount}건`
+    : `총 ${data.txCount}건`;
+  const feeTaxParts = [];
+  if (data.totalBuyFee + data.totalSellFee > 0) feeTaxParts.push(`수수료 ${fmtCompact(data.totalBuyFee + data.totalSellFee)}`);
+  if (data.totalSellTax > 0) feeTaxParts.push(`거래세 ${fmtCompact(data.totalSellTax)}`);
+  if (data.totalDivTax > 0) feeTaxParts.push(`배당세 ${fmtCompact(data.totalDivTax)}`);
+
+  // 1) Yearly table rows
+  const yearlyRowsHtml = data.yearlyRows.length
+    ? data.yearlyRows.map(r => {
+        const rTone = pnlToneClass(r.realizedGain);
+        const rSign = profitSign(r.realizedGain);
+        const cTone = pnlToneClass(r.confirmedProfit);
+        const cSign = profitSign(r.confirmedProfit);
+        const ndTone = pnlToneClass(r.netDeposit);
+        const ndSign = profitSign(r.netDeposit);
+        const rgTxt = r.sellCount > 0
+          ? `${rSign}${fmtNum(Math.abs(r.realizedGain))}원 <span style="font-size:10px; opacity:0.85;">(${rSign}${Math.abs(r.realizedRate).toFixed(1)}%)</span>`
+          : '-';
+        const divTxt = r.dividend > 0
+          ? `+${fmtNum(r.dividend)}원 <span style="font-size:10px; color:var(--text-muted);">(${r.divCount}회)</span>`
+          : '-';
+        const intTxt = r.interest > 0
+          ? `+${fmtNum(r.interest)}원 <span style="font-size:10px; color:var(--text-muted);">(${r.intCount}회)</span>`
+          : '-';
+        const ndTxt = (r.deposit > 0 || r.withdraw > 0)
+          ? `<span class="${ndTone}">${ndSign}${fmtCompact(Math.abs(r.netDeposit))}</span>`
+          : '-';
+        return `
+          <tr>
+            <td class="td-main">${r.year}년</td>
+            <td style="color:${r.dividend > 0 ? 'var(--col-purple)' : 'var(--text-muted)'}; font-weight:${r.dividend > 0 ? '800' : '600'};"${r.divTax > 0 ? ` title="원천징수 배당세 ${fmtNum(r.divTax)}원 차감 후"` : ''}>${divTxt}</td>
+            <td style="color:${r.interest > 0 ? 'var(--col-teal)' : 'var(--text-muted)'}; font-weight:${r.interest > 0 ? '700' : '600'};">${intTxt}</td>
+            <td class="${r.sellCount > 0 ? rTone : 'pnl-zero'}">${rgTxt}</td>
+            <td>${ndTxt}</td>
+            <td class="${cTone}" style="font-weight:800;">${r.confirmedProfit !== 0 ? `${cSign}${fmtNum(Math.abs(r.confirmedProfit))}원` : '0원'}</td>
+          </tr>
+        `;
+      }).join('') + `
+        <tr class="acct-total-row">
+          <td>합계</td>
+          <td style="color:var(--col-purple);">${data.totalDividend > 0 ? `+${fmtNum(data.totalDividend)}원` : '0원'}</td>
+          <td style="color:var(--col-teal);">${data.totalInterest > 0 ? `+${fmtNum(data.totalInterest)}원` : '0원'}</td>
+          <td class="${rgTone}">${rgSign}${fmtNum(Math.abs(data.totalRealizedGain))}원${data.totalRealizedCost > 0 ? ` <span style="font-size:10px;">(${rgSign}${Math.abs(data.realizedRate).toFixed(1)}%)</span>` : ''}</td>
+          <td class="${pnlToneClass(data.netDeposit)}">${profitSign(data.netDeposit)}${fmtCompact(Math.abs(data.netDeposit))}</td>
+          <td class="${pnlToneClass(data.totalConfirmedProfit)}">${profitSign(data.totalConfirmedProfit)}${fmtNum(Math.abs(data.totalConfirmedProfit))}원</td>
+        </tr>
+      `
+    : `<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:12px;">기록된 계좌 거래 내역이 없습니다.</td></tr>`;
+
+  // 2) Current year quarterly cards
+  const qCardsHtml = data.curYearQuarters.map(q => {
+    const qTot = Math.round(q.dividend + q.interest + q.realizedGain);
+    const lines = [];
+    if (q.dividend > 0) lines.push(`배당 +${fmtCompact(q.dividend)} (${q.divCount}회)`);
+    if (q.interest > 0) lines.push(`이자 +${fmtCompact(q.interest)}`);
+    if (q.sellCount > 0 || q.realizedGain !== 0) lines.push(`매매 ${profitSign(q.realizedGain)}${fmtCompact(Math.abs(q.realizedGain))} (${q.sellCount}회)`);
+    return `
+      <div class="acct-q-card ${qTot !== 0 || lines.length ? 'has-val' : ''}">
+        <div class="stock-q-lbl">${q.label}</div>
+        <div class="acct-q-main ${qTot !== 0 ? pnlToneClass(qTot) : 'pnl-zero'}">${qTot !== 0 ? `${profitSign(qTot)}${fmtCompact(Math.abs(qTot))}원` : '-'}</div>
+        <div class="acct-q-lines">${lines.length ? lines.join('<br/>') : '내역 없음'}</div>
+      </div>
+    `;
+  }).join('');
+
+  // 3) Per-stock contribution rows
+  const maxShow = acctModalShowAllStocks ? data.stockContribs.length : 12;
+  const visStocks = data.stockContribs.slice(0, maxShow);
+  const stockRowsHtml = visStocks.length
+    ? visStocks.map(s => {
+        const clickable = s.holdingIdx >= 0;
+        const statusTxt = s.isCommon
+          ? '공통'
+          : (s.holdingIdx >= 0 ? `${fmtNum(s.curEval)}원` : '전량매도');
+        const pillHtml = (!s.isCommon && s.holdingIdx < 0) ? `<span class="acct-soldout-pill">매도완료</span>` : '';
+        const evalCell = s.holdingIdx >= 0
+          ? `<span class="${pnlToneClass(s.unrealizedGain)}">${profitSign(s.unrealizedGain)}${fmtCompact(Math.abs(s.unrealizedGain))}</span>`
+          : '-';
+        const rgCell = s.sellCount > 0
+          ? `<span class="${pnlToneClass(s.realizedGain)}">${profitSign(s.realizedGain)}${fmtCompact(Math.abs(s.realizedGain))}</span>`
+          : '-';
+        const diCell = s.divInt > 0
+          ? `<span style="color:var(--col-purple); font-weight:700;">+${fmtCompact(s.divInt)}</span>`
+          : '-';
+        return `
+          <tr ${clickable ? `class="acct-row-clickable" data-acct-open-stock-idx="${s.holdingIdx}" title="클릭하여 '${escAcctHtml(s.name)}' 개별 종목분석 열기"` : ''}>
+            <td class="td-main" style="text-align:left;">${escAcctHtml(s.name)}${pillHtml}${s.ticker ? ` <span class="ticker-badge">${escAcctHtml(s.ticker)}</span>` : ''}</td>
+            <td style="color:${s.holdingIdx >= 0 ? 'var(--text)' : 'var(--text-muted)'};">${statusTxt}</td>
+            <td>${evalCell}</td>
+            <td>${rgCell}</td>
+            <td>${diCell}</td>
+            <td class="${pnlToneClass(s.totalGain)}" style="font-weight:800;">${profitSign(s.totalGain)}${fmtNum(Math.abs(s.totalGain))}원</td>
+          </tr>
+        `;
+      }).join('')
+    : `<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:12px;">종목별 내역이 없습니다.</td></tr>`;
+
+  // 4) Recent 10 transactions
+  const recentRowsHtml = data.recent10.length
+    ? data.recent10.map(tx => {
+        const isTrade = tx.txType === 'buy' || tx.txType === 'sell';
+        const bCls = typeof getSecTxBadgeClass === 'function' ? getSecTxBadgeClass(tx) : tx.txType;
+        const bLbl = typeof getSecTxBadgeLabel === 'function' ? getSecTxBadgeLabel(tx) : (TX_LABELS[tx.txType] || tx.txType);
+        let detailTxt = '';
+        if (isTrade) {
+          const unitTxt = tx.isFund
+            ? `${fmtNum(tx.fundUnits || Math.round((Number(tx.qty) || 0) * 1000))}좌`
+            : `${fmtNum(tx.qty)}주 × ${tx.isForeign ? `$${tx.rawPrice}` : `${fmtNum(tx.price)}원`}`;
+          detailTxt = `<strong>${escAcctHtml(tx.itemName || '-')}</strong> · ${unitTxt}`;
+          if (tx.txType === 'sell' && typeof tx._realizedGain === 'number') {
+            const g = tx._realizedGain;
+            detailTxt += ` <span class="${pnlToneClass(g)}">(${profitSign(g)}${fmtCompact(Math.abs(g))})</span>`;
+          }
+        } else if (tx.txType === 'dividend') {
+          const kMeta = typeof getSecIncomeKindMeta === 'function' ? getSecIncomeKindMeta(tx) : { label: '주식배당' };
+          const dTax = tx.isForeign ? (Number(tx.rawTax) || 0) : (Number(tx.tax) || 0);
+          detailTxt = `${escAcctHtml(tx.itemName || kMeta.label)}${tx.isForeign && tx.rawAmount ? ` ($${tx.rawAmount})` : ''}${dTax > 0 ? ` · <span style="color:var(--col-expense);">세금 -${tx.isForeign ? `$${dTax}` : `${fmtNum(dTax)}원`}</span>` : ''}`;
+        } else {
+          const dir = tx.txType === 'deposit' ? '←' : '→';
+          const cp = (tx.counterBank || tx.counterAccount) ? ` ${dir} ${escAcctHtml(tx.counterBank || '')} ${escAcctHtml(tx.counterAccount || '')}` : '';
+          detailTxt = `${escAcctHtml(tx.memo || (tx.txType === 'deposit' ? '입금' : '출금'))}${cp}`;
+        }
+        return `
+          <tr>
+            <td><span class="tx-badge ${bCls}">${bLbl}</span></td>
+            <td style="text-align:left; color:var(--text-muted); font-weight:700;">${tx.date || '-'}</td>
+            <td style="text-align:left;">${detailTxt}</td>
+            <td class="td-main">${fmtNum(tx.amount)}원</td>
+          </tr>
+        `;
+      }).join('')
+    : `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:12px;">기록된 거래 내역이 없습니다.</td></tr>`;
+
+  const taxLimitNote = (data.isPensionAcct && data.taxLimit > 0 && data.includeTaxCredit)
+    ? ` · 연말정산 납입 ${fmtManwon(data.ytdDeposit, false)} / 한도 ${fmtManwon(data.taxLimit)}`
+    : '';
+
+  body.innerHTML = `
+    <div class="stock-hero-meta">
+      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+        <strong>${escAcctHtml(instName)}</strong> · ${escAcctHtml(acctName)}
+        ${badgeChips.join(' ')}
+        <span style="font-size:11px; color:var(--text-muted);">${taxLimitNote}</span>
+      </div>
+      <span style="font-size:11px; color:var(--text-muted);">기준일 ${data.refDateIso} · 전체 계좌 기준</span>
+    </div>
+
+    <div class="stock-kpi-grid">
+      <div class="stock-kpi-card">
+        <div class="stock-kpi-lbl">최초 거래일</div>
+        <div class="stock-kpi-val">${data.firstDate || '기록 없음'}</div>
+        <div class="stock-kpi-sub">${elapsedTxt}</div>
+      </div>
+      <div class="stock-kpi-card">
+        <div class="stock-kpi-lbl">누적 총수익 (평가+실현+배당+이자)</div>
+        <div class="stock-kpi-val ${cumTone}">${cumSign}${fmtNum(Math.abs(data.totalCumulativeGain))}원</div>
+        <div class="stock-kpi-sub">평가 ${evalSign}${fmtCompact(Math.abs(data.unrealizedGain))} · 확정 ${profitSign(data.totalConfirmedProfit)}${fmtCompact(Math.abs(data.totalConfirmedProfit))}</div>
+      </div>
+      <div class="stock-kpi-card">
+        <div class="stock-kpi-lbl">누적 배당·이자 / 매매수익</div>
+        <div class="stock-kpi-val" style="color:var(--col-purple);">+${fmtNum(data.totalDividend + data.totalInterest)}원</div>
+        <div class="stock-kpi-sub">실현 <span class="${rgTone}">${rgSign}${fmtCompact(Math.abs(data.totalRealizedGain))}</span> (${data.totalSellCount}회) · 배당 ${data.totalDivCount}회</div>
+      </div>
+      <div class="stock-kpi-card">
+        <div class="stock-kpi-lbl">누적 수익률 (${data.roiBaseLabel})</div>
+        <div class="stock-kpi-val ${cumTone}">${cumSign}${Math.abs(data.totalCumulativeRate).toFixed(2)}%</div>
+        <div class="stock-kpi-sub">기준원금 ${fmtCompact(data.roiBase)}원</div>
+      </div>
+    </div>
+
+    <div class="detail-summary-strip">
+      <div class="detail-stat"><div class="detail-stat-label">현재 총잔고 (평가+예수금)</div><div class="detail-stat-val">${fmtNum(data.totalBalance)}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">평가손익 (${data.activeCount}종목)</div><div class="detail-stat-val ${evalTone}">${evalSign}${fmtNum(Math.abs(data.unrealizedGain))}원 (${evalSign}${Math.abs(data.unrealizedRate).toFixed(2)}%)</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">순입금 (입금 − 출금)</div><div class="detail-stat-val">${profitSign(data.netDeposit)}${fmtNum(Math.abs(data.netDeposit))}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">누적 비용 (수수료·세금)</div><div class="detail-stat-val" style="color:var(--text-sub);">${fmtNum(data.totalFeesAndTaxes)}원</div></div>
+    </div>
+    ${(data.totalDeposit > 0 || data.totalWithdraw > 0 || feeTaxParts.length) ? `<div style="font-size:10.5px; color:var(--text-muted); margin:-4px 2px 10px; font-weight:600; font-variant-numeric:tabular-nums;">입금 ${fmtNum(data.totalDeposit)}원 · 출금 ${fmtNum(data.totalWithdraw)}원 · 예수금 ${fmtNum(data.cash)}원${feeTaxParts.length ? ` · ${feeTaxParts.join(' / ')}` : ''}${data.totalDivTax > 0 ? ' (배당금은 세후 기준)' : ''}</div>` : ''}
+
+    <div class="stock-sec-block">
+      <div class="stock-sec-title">
+        <span>■ 연도별 배당 · 이자 · 매매수익</span>
+        <span style="font-size:11px; color:var(--col-purple);">누적 확정수익 ${profitSign(data.totalConfirmedProfit)}${fmtNum(Math.abs(data.totalConfirmedProfit))}원</span>
+      </div>
+      ${buildAccountYearlyChartSVG(data.yearlyRows)}
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+        <table class="detail-table" style="min-width:520px;">
+          <thead>
+            <tr>
+              <th>연도</th>
+              <th>주식배당 (세후)</th>
+              <th>이자 (RP/채권)</th>
+              <th>매매 실현수익</th>
+              <th>순입금</th>
+              <th>연간 확정수익</th>
+            </tr>
+          </thead>
+          <tbody>${yearlyRowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="stock-sec-block">
+      <div class="stock-sec-title">
+        <span>■ ${state.currentYear}년 분기별 확정수익 (배당 · 이자 · 매매)</span>
+        <span style="font-size:11px; color:var(--text-muted);">당해 연도 분기 합산</span>
+      </div>
+      <div class="acct-q-grid">${qCardsHtml}</div>
+    </div>
+
+    <div class="stock-sec-block">
+      <div class="stock-sec-title">
+        <span>■ 종목별 누적 기여도 (보유 · 매도완료 포함)</span>
+        <span style="font-size:11px; color:var(--text-muted);">보유 종목 클릭 시 개별 분석 열림</span>
+      </div>
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+        <table class="detail-table" style="min-width:480px;">
+          <thead>
+            <tr>
+              <th>종목명</th>
+              <th>현재 평가액</th>
+              <th>평가손익</th>
+              <th>실현수익</th>
+              <th>배당/이자</th>
+              <th>총 기여수익</th>
+            </tr>
+          </thead>
+          <tbody>${stockRowsHtml}</tbody>
+        </table>
+      </div>
+      ${data.stockContribs.length > 12 ? `<div style="text-align:center; margin-top:6px;"><button type="button" class="btn-mini" id="toggleAcctAllStocksBtn">${acctModalShowAllStocks ? '상위 12종목만 보기' : `전체 ${data.stockContribs.length}종목 보기`}</button></div>` : ''}
+    </div>
+
+    <div class="stock-sec-block">
+      <div class="stock-sec-title">
+        <span>■ 최근 10회 거래 내역 (매수 · 매도 · 배당/이자 · 입출금)</span>
+        <span style="font-size:11px; color:var(--text-muted);">최신순 최대 10건</span>
+      </div>
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+        <table class="detail-table" style="min-width:460px;">
+          <thead>
+            <tr>
+              <th>구분</th>
+              <th style="text-align:left;">거래일</th>
+              <th style="text-align:left;">세부 내역</th>
+              <th>금액</th>
+            </tr>
+          </thead>
+          <tbody>${recentRowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  body.querySelectorAll('[data-acct-open-stock-idx]').forEach(row => {
+    row.addEventListener('click', () => {
+      const idx = Number(row.dataset.acctOpenStockIdx);
+      if (idx >= 0) openStockAnalysisModal(group, idx);
+    });
+  });
+  const toggleAllBtn = body.querySelector('#toggleAcctAllStocksBtn');
+  if (toggleAllBtn) {
+    toggleAllBtn.addEventListener('click', () => {
+      acctModalShowAllStocks = !acctModalShowAllStocks;
+      renderAccountAnalysisModal();
+    });
+  }
+}
+
+const closeAcctModalBtn = document.getElementById('closeAcctAnalysisModal');
+if (closeAcctModalBtn) {
+  closeAcctModalBtn.addEventListener('click', () => {
+    document.getElementById('acctAnalysisModal').classList.remove('open');
+  });
+}
+const acctModalBackdrop = document.getElementById('acctAnalysisModal');
+if (acctModalBackdrop) {
+  acctModalBackdrop.addEventListener('click', e => {
+    if (e.target.id === 'acctAnalysisModal') {
+      acctModalBackdrop.classList.remove('open');
     }
   });
 }
