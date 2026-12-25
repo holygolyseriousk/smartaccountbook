@@ -180,6 +180,33 @@ function ensureTaxCategoryRules(targetState) {
   }
 }
 
+
+function getDefaultTaxRates() {
+  return {
+    domDividendTaxPct: 15.4,
+    forDividendTaxPct: 15.0,
+    lowDepositTaxPct: 1.4,
+    finTaxThreshold: 20000000
+  };
+}
+
+function ensureTaxRates(targetState) {
+  const def = getDefaultTaxRates();
+  if (!targetState) return def;
+  const cur = (targetState.taxRates && typeof targetState.taxRates === 'object') ? targetState.taxRates : {};
+  const toNonNeg = (v, fb) => {
+    const n = Number(v);
+    return (v !== undefined && v !== null && v !== '' && Number.isFinite(n) && n >= 0) ? n : fb;
+  };
+  targetState.taxRates = {
+    domDividendTaxPct: Math.min(100, toNonNeg(cur.domDividendTaxPct, def.domDividendTaxPct)),
+    forDividendTaxPct: Math.min(100, toNonNeg(cur.forDividendTaxPct, def.forDividendTaxPct)),
+    lowDepositTaxPct: Math.min(100, toNonNeg(cur.lowDepositTaxPct, def.lowDepositTaxPct)),
+    finTaxThreshold: Math.max(0, Math.round(toNonNeg(cur.finTaxThreshold, def.finTaxThreshold)))
+  };
+  return targetState.taxRates;
+}
+
 function getDefaultState() {
   const now = new Date();
   const s = {
@@ -188,6 +215,7 @@ function getDefaultState() {
     currentDay: now.getDate(),
     lastPriceSync: null,
     rentConversionRate: 0,
+    taxRates: getDefaultTaxRates(),
     users: getDefaultUsers(),
     virtualIncomeTransactions: [],
     investAccounts: [],
@@ -271,6 +299,7 @@ function normalizeLoadedState(parsed) {
     parsed.currentDay = new Date().getDate();
   }
   ensureTaxCategoryRules(parsed);
+  ensureTaxRates(parsed);
   return parsed;
 }
 
@@ -1084,7 +1113,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.36'
+        appVersion: 'v37.37'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

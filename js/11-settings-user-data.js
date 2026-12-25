@@ -224,9 +224,41 @@ document.getElementById('openUserSettingsBtn').addEventListener('click', () => {
   renderUserSettingsModal();
   openSettingsModal('userSettingsModal');
 });
+function syncTaxRatesModalUI() {
+  const tr = typeof getEffectiveTaxRates === 'function' ? getEffectiveTaxRates() : { domDividendTaxPct: 15.4, forDividendTaxPct: 15.0, lowDepositTaxPct: 1.4, finTaxThreshold: 20000000 };
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setVal('setDomDivTaxRateInput', tr.domDividendTaxPct);
+  setVal('setForDivTaxRateInput', tr.forDividendTaxPct);
+  setVal('setLowDepTaxRateInput', tr.lowDepositTaxPct);
+  const thrEl = document.getElementById('setFinTaxThresholdInput');
+  if (thrEl) {
+    if (typeof setCommaVal === 'function') setCommaVal(thrEl, tr.finTaxThreshold, false);
+    else thrEl.value = fmtNum(tr.finTaxThreshold);
+  }
+  setVal('setRentConvRateInput', Number(state.rentConversionRate ?? 0));
+
+  const box = document.getElementById('retroDivTaxPreviewBox');
+  const forBtn = document.getElementById('applyRetroForDivTaxBtn');
+  const allBtn = document.getElementById('applyRetroAllDivTaxBtn');
+  const undoBtn = document.getElementById('undoRetroDivTaxBtn');
+  if (box && typeof previewRetroactiveDividendTaxFix === 'function') {
+    const pv = previewRetroactiveDividendTaxFix();
+    if (pv.totalCount > 0) {
+      const parts = [];
+      if (pv.foreignCount > 0) parts.push(`해외배당 <strong style="color:var(--col-asset);">${pv.foreignCount}건</strong> (예상 차감 -$${pv.foreignTaxUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })} / 약 -${fmtNum(pv.foreignTaxKrw)}원)`);
+      if (pv.domesticCount > 0) parts.push(`국내 일반계좌 <strong style="color:var(--col-purple);">${pv.domesticCount}건</strong> (예상 차감 약 -${fmtNum(pv.domesticTaxKrw)}원)`);
+      box.innerHTML = `보정 대상: ${parts.join(' · ')}`;
+    } else {
+      box.innerHTML = `<span style="color:var(--col-income);">✓ 미차감 과세 배당 내역이 없습니다. (모든 대상 반영 완료)</span>`;
+    }
+    if (forBtn) forBtn.disabled = pv.foreignCount === 0;
+    if (allBtn) allBtn.disabled = pv.totalCount === 0;
+    if (undoBtn) undoBtn.style.display = pv.undoCount > 0 ? '' : 'none';
+  }
+}
+
 document.getElementById('openRentSettingsBtn').addEventListener('click', () => {
-  const convInp = document.getElementById('setRentConvRateInput');
-  if (convInp) convInp.value = Number(state.rentConversionRate ?? 0);
+  syncTaxRatesModalUI();
   openSettingsModal('rentRateSettingsModal');
 });
 document.getElementById('openDataSettingsBtn').addEventListener('click', () => {
@@ -556,8 +588,9 @@ function renderSettings() {
   const userBadge = document.getElementById('tileUserSummary');
   if (userBadge) userBadge.textContent = `사용자 ${(state.users || []).length}명`;
 
+  const trBadge = typeof getEffectiveTaxRates === 'function' ? getEffectiveTaxRates() : { domDividendTaxPct: 15.4, forDividendTaxPct: 15.0 };
   const rentBadge = document.getElementById('tileRentSummary');
-  if (rentBadge) rentBadge.textContent = `연 ${Number(state.rentConversionRate ?? 0)}%`;
+  if (rentBadge) rentBadge.textContent = `배당 ${trBadge.domDividendTaxPct}%/${trBadge.forDividendTaxPct}% · 전환 ${Number(state.rentConversionRate ?? 0)}%`;
 
   ensureTaxCategoryRules(state);
   const taxRuleCount = ['medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded']
@@ -698,17 +731,84 @@ function refreshStorageStatusUI(withEstimate = false) {
 }
 
 document.getElementById('saveRentConvRateBtn').addEventListener('click', () => {
-  const val = Number(document.getElementById('setRentConvRateInput').value);
-  if (isNaN(val) || val < 0) { showToast('올바른 전월세전환율을 입력하세요.'); return; }
-  state.rentConversionRate = val;
+  const domRate = Number(document.getElementById('setDomDivTaxRateInput') && document.getElementById('setDomDivTaxRateInput').value);
+  const forRate = Number(document.getElementById('setForDivTaxRateInput') && document.getElementById('setForDivTaxRateInput').value);
+  const lowRate = Number(document.getElementById('setLowDepTaxRateInput') && document.getElementById('setLowDepTaxRateInput').value);
+  const finThr = parseNum(document.getElementById('setFinTaxThresholdInput') && document.getElementById('setFinTaxThresholdInput').value);
+  const rentVal = Number(document.getElementById('setRentConvRateInput').value);
+  if (isNaN(domRate) || domRate < 0 || domRate > 100) { showToast('올바른 국내 배당·이자 세율(0~100%)을 입력하세요.'); return; }
+  if (isNaN(forRate) || forRate < 0 || forRate > 100) { showToast('올바른 해외 배당 세율(0~100%)을 입력하세요.'); return; }
+  if (isNaN(lowRate) || lowRate < 0 || lowRate > 100) { showToast('올바른 저율과세 세율(0~100%)을 입력하세요.'); return; }
+  if (isNaN(finThr) || finThr < 0) { showToast('올바른 금융소득종합과세 기준금액을 입력하세요.'); return; }
+  if (isNaN(rentVal) || rentVal < 0) { showToast('올바른 전월세전환율을 입력하세요.'); return; }
+
+  state.taxRates = {
+    domDividendTaxPct: domRate,
+    forDividendTaxPct: forRate,
+    lowDepositTaxPct: lowRate,
+    finTaxThreshold: Math.round(finThr)
+  };
+  state.rentConversionRate = rentVal;
+  recomputeAllDerivedLedgers();
   saveState();
-  if (document.getElementById('debtCatSelect').value === '임대보증금') {
-    setCommaVal('debtRateInput', val, true);
+  if (document.getElementById('debtCatSelect') && document.getElementById('debtCatSelect').value === '임대보증금') {
+    setCommaVal('debtRateInput', rentVal, true);
     updateDebtPreview();
   }
-  renderSettings();
-  showToast(`기본 전월세전환율이 연 ${val}%로 저장되었습니다.`);
+  renderAll();
+  syncTaxRatesModalUI();
+  showToast(`세율·기준비율 저장 완료 (국내 ${domRate}% · 해외 ${forRate}% · 종소세 ${fmtCompact(finThr)} · 전환 ${rentVal}%)`);
 });
+
+const resetTaxRatesBtn = document.getElementById('resetTaxRatesDefaultBtn');
+if (resetTaxRatesBtn) {
+  resetTaxRatesBtn.addEventListener('click', () => {
+    const def = typeof getDefaultTaxRates === 'function'
+      ? getDefaultTaxRates()
+      : { domDividendTaxPct: 15.4, forDividendTaxPct: 15.0, lowDepositTaxPct: 1.4, finTaxThreshold: 20000000 };
+    state.taxRates = def;
+    recomputeAllDerivedLedgers();
+    saveState();
+    renderAll();
+    syncTaxRatesModalUI();
+    showToast('세율·기준비율을 법정 기본값(15.4% / 15% / 1.4% / 2,000만원)으로 복원했습니다.');
+  });
+}
+
+const bindRetroDivFixBtn = (btnId, scope, label) => {
+  const btn = document.getElementById(btnId);
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    if (typeof previewRetroactiveDividendTaxFix !== 'function' || typeof applyRetroactiveDividendTaxFix !== 'function') return;
+    const pv = previewRetroactiveDividendTaxFix();
+    const targetCnt = scope === 'foreign' ? pv.foreignCount : pv.totalCount;
+    const targetKrw = scope === 'foreign' ? pv.foreignTaxKrw : pv.totalTaxKrw;
+    if (!(targetCnt > 0)) {
+      showToast('보정할 미차감 배당 내역이 없습니다.');
+      return;
+    }
+    const usdNote = (scope === 'foreign' || pv.foreignCount > 0) && pv.foreignTaxUsd > 0 ? ` (USD -$${pv.foreignTaxUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })})` : '';
+    if (!confirm(`${label} ${targetCnt}건에 원천징수세액 약 -${fmtNum(targetKrw)}원${usdNote}을 일괄 반영할까요?\n(계좌 예수금과 금융소득이 세후 실수령 기준으로 재계산되며, 언제든 되돌릴 수 있습니다.)`)) return;
+    const res = applyRetroactiveDividendTaxFix(scope);
+    renderAll();
+    syncTaxRatesModalUI();
+    showToast(`${label} ${res.updatedCount}건 세후 보정 완료 (차감 세액 -${fmtNum(res.totalTaxKrw)}원)`);
+  });
+};
+bindRetroDivFixBtn('applyRetroForDivTaxBtn', 'foreign', '해외배당');
+bindRetroDivFixBtn('applyRetroAllDivTaxBtn', 'all', '국내+해외 일반계좌 배당');
+
+const undoRetroDivBtn = document.getElementById('undoRetroDivTaxBtn');
+if (undoRetroDivBtn) {
+  undoRetroDivBtn.addEventListener('click', () => {
+    if (typeof undoRetroactiveDividendTaxFix !== 'function') return;
+    if (!confirm('직전에 일괄 보정한 배당 원천징수 차감을 원래대로 되돌릴까요?')) return;
+    const res = undoRetroactiveDividendTaxFix();
+    renderAll();
+    syncTaxRatesModalUI();
+    showToast(`배당 일괄 보정 ${res.restoredCount}건을 원래대로 복원했습니다.`);
+  });
+}
 
 function zeroAllDataOnly(targetState) {
   if (!targetState) return;
@@ -794,6 +894,7 @@ function clearSavedSettingsOnly(targetState) {
   targetState.investAccounts = [];
   targetState.users = [];
   targetState.rentConversionRate = 0;
+  targetState.taxRates = typeof getDefaultTaxRates === 'function' ? getDefaultTaxRates() : { domDividendTaxPct: 15.4, forDividendTaxPct: 15.0, lowDepositTaxPct: 1.4, finTaxThreshold: 20000000 };
   targetState.annualSalaryOverride = 0;
   targetState.taxCategoryRules = getDefaultTaxCategoryRules();
   targetState.taxExtraInputs = {};
@@ -811,6 +912,7 @@ function snapshotPresetSetup(curState) {
     paymentHierarchy: clone(curState.paymentHierarchy),
     users: clone(curState.users),
     rentConvRate: curState.rentConversionRate,
+    taxRates: clone(typeof ensureTaxRates === 'function' ? ensureTaxRates(curState) : curState.taxRates),
     taxCategoryRules: clone(curState.taxCategoryRules),
     annualSalaryOverride: Number(curState.annualSalaryOverride) || 0
   };
@@ -824,6 +926,10 @@ function applyPresetSetup(targetState, snap) {
   if (snap.users) targetState.users = snap.users;
   if (typeof snap.rentConvRate === 'number' && !isNaN(snap.rentConvRate)) {
     targetState.rentConversionRate = snap.rentConvRate;
+  }
+  if (snap.taxRates && typeof snap.taxRates === 'object') {
+    targetState.taxRates = snap.taxRates;
+    if (typeof ensureTaxRates === 'function') ensureTaxRates(targetState);
   }
   if (snap.taxCategoryRules && typeof snap.taxCategoryRules === 'object') {
     targetState.taxCategoryRules = snap.taxCategoryRules;
@@ -1070,7 +1176,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.36',
+    appVersion: 'v37.37',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1236,6 +1342,9 @@ function buildSettingsBackupPayload(selectedSet = null) {
     if (state.taxExtraInputs && typeof state.taxExtraInputs === 'object' && Object.keys(state.taxExtraInputs).length) {
       settingsObj.taxExtraInputs = JSON.parse(JSON.stringify(state.taxExtraInputs));
     }
+    if (typeof ensureTaxRates === 'function') {
+      settingsObj.taxRates = JSON.parse(JSON.stringify(ensureTaxRates(state)));
+    }
   }
   // v37.11: 은퇴·DSR·비상금 버퍼 시뮬레이션 설정 백업 포함
   if (state.fireSimConfig && typeof state.fireSimConfig === 'object' && Object.keys(state.fireSimConfig).length) {
@@ -1250,7 +1359,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.36',
+    appVersion: 'v37.37',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1266,6 +1375,10 @@ function applySettingsBackupPayload(parsed) {
 
   if (typeof cfg.rentConversionRate === 'number' && cfg.rentConversionRate >= 0) {
     state.rentConversionRate = cfg.rentConversionRate;
+  }
+  if (cfg.taxRates && typeof cfg.taxRates === 'object') {
+    state.taxRates = JSON.parse(JSON.stringify(cfg.taxRates));
+    if (typeof ensureTaxRates === 'function') ensureTaxRates(state);
   }
   if (Array.isArray(cfg.users) && cfg.users.length) {
     state.users = cfg.users.map((u, idx) => ({
@@ -1689,7 +1802,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.36',
+    appVersion: 'v37.37',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },

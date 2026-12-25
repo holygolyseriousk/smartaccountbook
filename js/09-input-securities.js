@@ -278,7 +278,18 @@ function updateForeignAccountUI() {
       cashLabel.textContent = `예탁금이용료 수령액 (세후 · ${unitTxt})`;
       if (memoInp) memoInp.placeholder = '예: 분기 예탁금이용료';
     } else {
-      cashLabel.textContent = isForeign ? '총 배당금 (세후 실수령 · USD)' : '총 배당금 (수량×단가 · 원)';
+      const accInfoForDiv = getSelectedInvestAccount();
+      const divTaxPct = typeof getDividendWithholdingTaxRatePct === 'function'
+        ? getDividendWithholdingTaxRatePct(accInfoForDiv)
+        : (isForeign ? 15 : 0);
+      const taxTag = divTaxPct > 0 ? `세후 실수령 · ${unitTxt}` : `비과세 0% · ${unitTxt}`;
+      cashLabel.textContent = `총 배당금 (${taxTag})`;
+      const divTaxLbl = document.getElementById('secDivTaxLabel');
+      if (divTaxLbl) {
+        divTaxLbl.textContent = divTaxPct > 0
+          ? `배당 원천징수세액 (${divTaxPct}% 자동 · ${unitTxt})`
+          : `배당 원천징수세액 (비과세 0% · ${unitTxt})`;
+      }
       if (memoInp) memoInp.placeholder = '예: 분기 배당금, ETF 분배금 등';
     }
   } else if (txType === 'withdraw' && updatePensionWithdrawVisibility(false) && getSelectedSecPensionPayoutSource() !== 'general') {
@@ -425,10 +436,35 @@ function recalcDividendTotalFromQtyUnit() {
   if (document.getElementById('secTxType').value !== 'dividend') return;
   const qty = parseNum(document.getElementById('secDivQtyInput') && document.getElementById('secDivQtyInput').value) || 0;
   const unit = parseNum(document.getElementById('secDivUnitInput') && document.getElementById('secDivUnitInput').value) || 0;
+  const isForeign = isEffectiveForeignMode();
+  const accInfo = getSelectedInvestAccount();
+  if (qty > 0 && unit > 0) {
+    const ratePct = typeof getDividendWithholdingTaxRatePct === 'function'
+      ? getDividendWithholdingTaxRatePct(accInfo)
+      : (isForeign ? 15 : 0);
+    const calc = typeof calcDividendWithholding === 'function'
+      ? calcDividendWithholding({ gross: qty * unit, taxRatePct: ratePct, isForeign })
+      : { gross: qty * unit, tax: 0, net: isForeign ? Number((qty * unit).toFixed(2)) : Math.round(qty * unit), taxRatePct: ratePct };
+    if (document.getElementById('secDivTaxInput')) {
+      setCommaVal('secDivTaxInput', calc.tax > 0 ? calc.tax : '', isForeign);
+    }
+    setCommaVal('secCashAmountInput', calc.net, isForeign);
+  }
+  updateSecPreview();
+}
+
+function recalcDividendNetFromTaxInput() {
+  if (document.getElementById('secTxType').value !== 'dividend') return;
+  const qty = parseNum(document.getElementById('secDivQtyInput') && document.getElementById('secDivQtyInput').value) || 0;
+  const unit = parseNum(document.getElementById('secDivUnitInput') && document.getElementById('secDivUnitInput').value) || 0;
   if (qty > 0 && unit > 0) {
     const isForeign = isEffectiveForeignMode();
-    const total = isForeign ? Number((qty * unit).toFixed(2)) : Math.round(qty * unit);
-    setCommaVal('secCashAmountInput', total, isForeign);
+    const customTax = Math.max(0, parseNum(document.getElementById('secDivTaxInput') && document.getElementById('secDivTaxInput').value) || 0);
+    const gross = qty * unit;
+    const net = isForeign
+      ? Math.max(0, Number((gross - customTax).toFixed(2)))
+      : Math.max(0, Math.round(gross) - Math.round(customTax));
+    setCommaVal('secCashAmountInput', net, isForeign);
   }
   updateSecPreview();
 }
@@ -723,13 +759,18 @@ function updateSecPreview() {
       const kMeta = (typeof SEC_INCOME_KIND_META !== 'undefined' && SEC_INCOME_KIND_META[divKind]) || { label: '배당금', isDividend: true };
       const dQty = divKind === 'dividend' ? (parseNum(document.getElementById('secDivQtyInput') && document.getElementById('secDivQtyInput').value) || 0) : 0;
       const dUnit = divKind === 'dividend' ? (parseNum(document.getElementById('secDivUnitInput') && document.getElementById('secDivUnitInput').value) || 0) : 0;
+      const dRawTax = divKind === 'dividend' ? Math.max(0, parseNum(document.getElementById('secDivTaxInput') && document.getElementById('secDivTaxInput').value) || 0) : 0;
+      const dTaxKrw = Math.round(dRawTax * fxRate);
       const recDt = divKind === 'dividend' ? ((document.getElementById('secDivRecordDate') && document.getElementById('secDivRecordDate').value) || '') : '';
       const calcStr = (dQty > 0 && dUnit > 0) ? ` (${fmtNum(dQty)}주 × ${isForeign ? `$${dUnit}` : `${fmtNum(dUnit)}원`}${recDt ? ` · 기준 ${recDt}` : ''})` : '';
+      const taxStr = dRawTax > 0
+        ? ` · <span style="color:var(--col-expense); font-weight:700;">세금 -${isForeign ? `$${dRawTax.toLocaleString('en-US', { maximumFractionDigits: 2 })} (${fmtNum(dTaxKrw)}원)` : `${fmtNum(dTaxKrw)}원`}</span>`
+        : '';
       const fxWarn = (isForeign && !(fxRate > 0)) ? ` <span style="color:var(--col-expense); font-weight:800;">(적용 환율 입력 필요)</span>` : '';
-      const kindTitle = kMeta.isDividend ? (isForeign ? '배당금(원화환산)' : '배당금') : (isForeign ? `${kMeta.label}(원화환산)` : kMeta.label);
+      const kindTitle = kMeta.isDividend ? (isForeign ? '세후 배당금(원화환산)' : (dRawTax > 0 ? '세후 배당금' : '배당금')) : (isForeign ? `${kMeta.label}(원화환산)` : kMeta.label);
       const exclNote = !kMeta.isDividend ? ' <span style="font-size:10.5px; color:var(--text-muted);">(금융소득 반영 · 배당률 제외)</span>' : '';
       box.innerHTML = `
-        <span>${kindTitle}: <strong style="color:var(--col-purple);">${fmtNum(krwAmt)}원</strong>${calcStr}${fxNote}${fxWarn}${exclNote}</span>
+        <span>${kindTitle}: <strong style="color:var(--col-purple);">${fmtNum(krwAmt)}원</strong>${calcStr}${fxNote}${taxStr}${fxWarn}${exclNote}</span>
         <span>예수금: ${fmtNum(curCash)}원 → <strong style="color:var(--col-asset);">${fmtNum(nextCash)}원</strong></span>
       `;
     } else if (txType === 'withdraw' && typeof isPensionInvestAccount === 'function' && isPensionInvestAccount(accInfo) && getSelectedSecPensionPayoutSource() !== 'general') {
@@ -864,6 +905,7 @@ function resetSecEditMode() {
   document.getElementById('secCashMemoInput').value = '';
   if (document.getElementById('secDivQtyInput')) document.getElementById('secDivQtyInput').value = '';
   if (document.getElementById('secDivUnitInput')) document.getElementById('secDivUnitInput').value = '';
+  if (document.getElementById('secDivTaxInput')) document.getElementById('secDivTaxInput').value = '';
   setSecDivIncomeKindUI('dividend', true);
   setSecPensionPayoutUI('general', true);
   setSecDateValue(getTodayISO());
@@ -927,6 +969,10 @@ function startEditSecTx(txId) {
       setSecDivRecordDateValue(tx.recordDate || tx.date || getTodayISO());
       setCommaVal('secDivQtyInput', tx.divQty || '', true);
       setCommaVal('secDivUnitInput', tx.divUnit || '', true);
+      if (document.getElementById('secDivTaxInput')) {
+        const tVal = tx.isForeign ? (tx.rawTax || '') : (tx.tax || '');
+        setCommaVal('secDivTaxInput', tVal, !!tx.isForeign);
+      }
     } else if (tx.txType === 'deposit' || tx.txType === 'withdraw') {
       refreshSecCounterAccountDropdowns(tx.counterBank || '', tx.counterAccount || '');
       if (tx.txType === 'withdraw') {
@@ -1100,10 +1146,14 @@ function renderSecRecentLogs() {
       sellProfitHtml = ` · <strong style="color:${gCol};">수익 ${gSgn}${fmtNum(Math.abs(g))}원 (${gSgn}${Math.abs(r).toFixed(2)}%)</strong>${capTag}`;
     }
     let extraCashNote = '';
-    if (tx.txType === 'dividend' && (!kMeta || kMeta.isDividend) && (tx.divQty || tx.recordDate)) {
+    if (tx.txType === 'dividend' && (!kMeta || kMeta.isDividend)) {
       const parts = [];
       if (tx.recordDate) parts.push(`기준일 ${tx.recordDate}`);
       if (tx.divQty > 0 && tx.divUnit > 0) parts.push(`${fmtNum(tx.divQty)}주 × ${tx.isForeign ? `$${tx.divUnit}` : `${fmtNum(tx.divUnit)}원`}`);
+      const divTaxAmt = tx.isForeign ? (Number(tx.rawTax) || 0) : (Number(tx.tax) || 0);
+      if (divTaxAmt > 0) {
+        parts.push(`세금 -${tx.isForeign ? `$${divTaxAmt}` : `${fmtNum(divTaxAmt)}원`}`);
+      }
       if (parts.length) extraCashNote = ` · ${parts.join(' · ')}`;
     } else if ((tx.txType === 'deposit' || tx.txType === 'withdraw') && tx.counterBank && tx.counterAccount) {
       const dirArrow = tx.txType === 'deposit' ? '←' : '→';
@@ -1193,6 +1243,10 @@ function renderSecRecentLogs() {
           setSecDivRecordDateValue(tx.recordDate || tx.date || getTodayISO());
           setCommaVal('secDivQtyInput', tx.divQty || '', true);
           setCommaVal('secDivUnitInput', tx.divUnit || '', true);
+          if (document.getElementById('secDivTaxInput')) {
+            const tVal = tx.isForeign ? (tx.rawTax || '') : (tx.tax || '');
+            setCommaVal('secDivTaxInput', tVal, !!tx.isForeign);
+          }
         } else if (tx.txType === 'deposit' || tx.txType === 'withdraw') {
           refreshSecCounterAccountDropdowns(tx.counterBank || '', tx.counterAccount || '');
           if (tx.txType === 'withdraw') {
@@ -1280,6 +1334,8 @@ const secDivQtyEl = document.getElementById('secDivQtyInput');
 if (secDivQtyEl) secDivQtyEl.addEventListener('input', recalcDividendTotalFromQtyUnit);
 const secDivUnitEl = document.getElementById('secDivUnitInput');
 if (secDivUnitEl) secDivUnitEl.addEventListener('input', recalcDividendTotalFromQtyUnit);
+const secDivTaxEl = document.getElementById('secDivTaxInput');
+if (secDivTaxEl) secDivTaxEl.addEventListener('input', recalcDividendNetFromTaxInput);
 const secDivLookupBtnEl = document.getElementById('secDivLookupBtn');
 if (secDivLookupBtnEl) secDivLookupBtnEl.addEventListener('click', lookupDividendForSelectedStock);
 const secCounterBankEl = document.getElementById('secCounterBankSelect');
@@ -1490,6 +1546,16 @@ document.getElementById('secEntryForm').addEventListener('submit', e => {
         txObj.recordDate = (document.getElementById('secDivRecordDate') && document.getElementById('secDivRecordDate').value) || date;
         txObj.divQty = parseNum(document.getElementById('secDivQtyInput') && document.getElementById('secDivQtyInput').value) || 0;
         txObj.divUnit = parseNum(document.getElementById('secDivUnitInput') && document.getElementById('secDivUnitInput').value) || 0;
+        const dRawTax = Math.max(0, parseNum(document.getElementById('secDivTaxInput') && document.getElementById('secDivTaxInput').value) || 0);
+        const dRawGross = (txObj.divQty > 0 && txObj.divUnit > 0)
+          ? (isForeign ? Number((txObj.divQty * txObj.divUnit).toFixed(4)) : Math.round(txObj.divQty * txObj.divUnit))
+          : (isForeign ? Number((rawAmt + dRawTax).toFixed(4)) : Math.round(rawAmt + dRawTax));
+        txObj.rawTax = dRawTax;
+        txObj.tax = Math.round(dRawTax * fxRate);
+        txObj.rawGrossAmount = dRawGross;
+        txObj.grossAmount = Math.round(dRawGross * fxRate);
+        txObj.divTaxRatePct = typeof getDividendWithholdingTaxRatePct === 'function' ? getDividendWithholdingTaxRatePct(accInfo, txObj) : (isForeign ? 15 : 0);
+        txObj.divTaxApplied = true;
       } else {
         txObj.recordDate = date;
         txObj.divQty = 0;

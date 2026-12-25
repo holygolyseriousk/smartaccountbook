@@ -595,7 +595,8 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       // 세후이자 계산 (적금: 납입한 각 회차의 만기까지 잔여 개월수 합산 / 예금: 단리)
       let netInterest = 0;
       if (rate > 0) {
-        const taxRate = tx.taxType === 'exempt' ? 0 : ((tx.taxType === 'low' || tx.taxType === 'preferential') ? 0.014 : 0.154);
+        const _trCf = typeof getEffectiveTaxRates === 'function' ? getEffectiveTaxRates() : { domDividendTaxPct: 15.4, lowDepositTaxPct: 1.4 };
+        const taxRate = tx.taxType === 'exempt' ? 0 : ((tx.taxType === 'low' || tx.taxType === 'preferential') ? (_trCf.lowDepositTaxPct / 100) : (_trCf.domDividendTaxPct / 100));
         let grossInt = 0;
         if (isInstallment) {
           const monthSum = hasPaidRounds

@@ -296,7 +296,7 @@ function renderIncomeSubAnalysis() {
         finTaxStripHtml = `
           <div class="payroll-mini-strip">
             <span class="payroll-link-pill" style="background:${finTax.isGrossExceeded ? 'var(--col-expense)' : 'var(--col-asset)'};">금융소득종합과세 (1~${m}월)</span>
-            <span>과세대상 <strong style="color:${toneCol};">${fmtNum(finTax.taxableTotal)}원</strong> / 2,000만 (${finTax.pct.toFixed(1)}%)</span>
+            <span>과세대상 <strong style="color:${toneCol};">${fmtNum(finTax.taxableTotal)}원</strong> / ${fmtCompact(finTax.limit)} (${finTax.pct.toFixed(1)}%)</span>
             <span>세전추정 <strong style="color:${toneCol};">${fmtNum(finTax.taxableGrossEst)}원</strong> (${finTax.grossPct.toFixed(1)}%)</span>
             <span>분리·비과세 제외 <strong>${fmtNum(finTax.exemptTotal)}원</strong>${finTax.isaTotal > 0 ? ` (ISA ${fmtCompact(finTax.isaTotal)})` : ''}</span>
           </div>
@@ -1268,24 +1268,24 @@ function renderTaxProgressSubAnalysis() {
       </div>
     </div>
 
-    <!-- 4. 금융소득종합과세 진행률 (연 2,000만원 기준 · ISA/연금 분리과세 자동 제외) -->
+    <!-- 4. 금융소득종합과세 진행률 (설정 기준금액 · ISA/연금 분리과세 자동 제외) -->
     <div class="tax-card ${isCardCollapsed('tax_card_fin_tax')}" data-tax-card-id="tax_card_fin_tax">
       <div class="tax-card-head" data-tax-card-toggle="tax_card_fin_tax">
-        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 금융소득종합과세 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(연 2,000만원 기준 · ISA·연금·비과세 자동 제외)</span></span></span>
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 금융소득종합과세 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(연 ${fmtCompact(finTax.limit)}원 기준 · ISA·연금·비과세 자동 제외)</span></span></span>
         <span class="cat-level-pill" style="color:${finTaxTone};">${finTaxStatusPill}</span>
       </div>
       <div class="tax-card-body">
         <div class="tax-gauge-block">
           <div class="tax-gauge-top">
-            <span>종합과세 대상 금융소득 (세전 환산 추정 / 2,000만원)</span>
-            <span style="color:${finTaxTone};">${finTax.grossPct.toFixed(1)}% (${fmtNum(finTax.taxableGrossEst)} / 20,000,000원)</span>
+            <span>종합과세 대상 금융소득 (세전 환산 / ${fmtCompact(finTax.limit)}원)</span>
+            <span style="color:${finTaxTone};">${finTax.grossPct.toFixed(1)}% (${fmtNum(finTax.taxableGrossEst)} / ${fmtNum(finTax.limit)}원)</span>
           </div>
           <div class="tax-bar-track">
             <div class="tax-bar-fill" style="width:${finTaxBarPct.toFixed(1)}%; background:${finTaxTone};"></div>
           </div>
           <div class="tax-gauge-sub">
-            <span>세후 실수령 과세소득: ${fmtNum(finTax.taxableTotal)}원 (${finTax.pct.toFixed(1)}%) · 15.4% 원천징수 역산 추정</span>
-            <span>${finTax.isGrossExceeded ? `2,000만원 초과분 +${fmtNum(finTax.taxableGrossEst - finTax.limit)}원 (종소세 합산 대상)` : `기준까지 약 ${fmtNum(finTax.grossRemaining)}원 여유`}</span>
+            <span>세후 실수령 과세소득: ${fmtNum(finTax.taxableTotal)}원 (${finTax.pct.toFixed(1)}%) · 국내 ${finTax.domTaxRatePct ?? 15.4}% / 해외 ${finTax.forTaxRatePct ?? 15}% 기준</span>
+            <span>${finTax.isGrossExceeded ? `${fmtCompact(finTax.limit)}원 초과분 +${fmtNum(finTax.taxableGrossEst - finTax.limit)}원 (종소세 합산 대상)` : `기준까지 약 ${fmtNum(finTax.grossRemaining)}원 여유`}</span>
           </div>
         </div>
 

@@ -55,6 +55,209 @@ function getActiveCutoffDateISO() {
   return `${y}-${pad2(m)}-${pad2(maxD)}`;
 }
 
+
+/* ================= CONFIGURABLE TAX RATES & DIVIDEND WITHHOLDING ENGINE (v37.37) ================= */
+function getEffectiveTaxRates() {
+  if (typeof ensureTaxRates === 'function' && typeof state !== 'undefined' && state) {
+    return ensureTaxRates(state);
+  }
+  const cur = (typeof state !== 'undefined' && state && state.taxRates && typeof state.taxRates === 'object') ? state.taxRates : {};
+  const toNonNeg = (v, fb) => {
+    const n = Number(v);
+    return (v !== undefined && v !== null && v !== '' && Number.isFinite(n) && n >= 0) ? n : fb;
+  };
+  return {
+    domDividendTaxPct: Math.min(100, toNonNeg(cur.domDividendTaxPct, 15.4)),
+    forDividendTaxPct: Math.min(100, toNonNeg(cur.forDividendTaxPct, 15.0)),
+    lowDepositTaxPct: Math.min(100, toNonNeg(cur.lowDepositTaxPct, 1.4)),
+    finTaxThreshold: Math.max(0, Math.round(toNonNeg(cur.finTaxThreshold, 20000000)))
+  };
+}
+
+function getDividendWithholdingTaxRatePct(accInfo, tx = null) {
+  const bucket = typeof classifySecAccountTaxBucket === 'function'
+    ? classifySecAccountTaxBucket(accInfo, tx)
+    : 'taxable';
+  if (bucket === 'isa' || bucket === 'pension') return 0;
+  const rates = getEffectiveTaxRates();
+  const isFx = !!((accInfo && accInfo.isForeign) || (tx && tx.isForeign));
+  return isFx ? rates.forDividendTaxPct : rates.domDividendTaxPct;
+}
+
+function calcDividendWithholding({ gross = 0, taxRatePct = 0, isForeign = false }) {
+  const g = Math.max(0, Number(gross) || 0);
+  const r = Math.max(0, Math.min(100, Number(taxRatePct) || 0));
+  if (!(g > 0) || !(r > 0)) {
+    return {
+      gross: isForeign ? Number(g.toFixed(4)) : Math.round(g),
+      tax: 0,
+      net: isForeign ? Number(g.toFixed(2)) : Math.round(g),
+      taxRatePct: r
+    };
+  }
+  if (isForeign) {
+    // 해외(USD): 증권사 관행 센트($0.01) 미만 절사 (예: $9.61 × 15% = $1.4415 → $1.44)
+    const taxUsd = Math.floor(g * (r / 100) * 100 + 1e-9) / 100;
+    const netUsd = Math.max(0, Number((g - taxUsd).toFixed(2)));
+    return {
+      gross: Number(g.toFixed(4)),
+      tax: Number(taxUsd.toFixed(2)),
+      net: netUsd,
+      taxRatePct: r
+    };
+  }
+  // 국내(KRW): 기본 15.4%는 소득세(14%)·지방소득세(1.4%) 각 10원 미만 절사, 사용자 변경 세율은 10원 미만 절사
+  let taxKrw = 0;
+  if (Math.abs(r - 15.4) < 1e-6) {
+    const natTax = Math.floor((g * 0.14) / 10) * 10;
+    const locTax = Math.floor((g * 0.014) / 10) * 10;
+    taxKrw = natTax + locTax;
+  } else {
+    taxKrw = Math.floor((g * (r / 100)) / 10) * 10;
+  }
+  const grossKrw = Math.round(g);
+  const netKrw = Math.max(0, grossKrw - taxKrw);
+  return { gross: grossKrw, tax: taxKrw, net: netKrw, taxRatePct: r };
+}
+
+function isSecDividendEligibleForRetroTax(tx) {
+  if (!tx || tx.txType !== 'dividend') return null;
+  if (typeof isPureStockDividendTx === 'function' && !isPureStockDividendTx(tx)) return null;
+  if (tx.divTaxApplied || Number(tx.tax) > 0 || Number(tx.rawTax) > 0) return null;
+  const curAmt = Number(tx.amount) || 0;
+  if (!(curAmt > 0)) return null;
+  if (Number(tx.grossAmount) > 0 && Number(tx.grossAmount) > curAmt) return null;
+  const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
+  const bucket = typeof classifySecAccountTaxBucket === 'function' ? classifySecAccountTaxBucket(accInfo, tx) : 'taxable';
+  if (bucket !== 'taxable') return null;
+  const isForeign = !!(tx.isForeign || (accInfo && accInfo.isForeign));
+  const ratePct = getDividendWithholdingTaxRatePct(accInfo, tx);
+  if (!(ratePct > 0)) return null;
+
+  // 이미 세후로 수동 입력된 건(divQty × divUnit 대비 92% 미만)은 이중 차감 방지
+  const dQty = Number(tx.divQty) || 0;
+  const dUnit = Number(tx.divUnit) || 0;
+  const curRaw = isForeign ? (Number(tx.rawAmount) || 0) : curAmt;
+  if (dQty > 0 && dUnit > 0 && curRaw > 0) {
+    const calcGross = dQty * dUnit;
+    if (calcGross > 0 && (curRaw / calcGross) < 0.92) return null;
+  }
+
+  return { accInfo, isForeign, ratePct };
+}
+
+function previewRetroactiveDividendTaxFix() {
+  const res = {
+    foreignCount: 0, foreignTaxUsd: 0, foreignTaxKrw: 0, foreignGrossKrw: 0,
+    domesticCount: 0, domesticTaxKrw: 0, domesticGrossKrw: 0,
+    undoCount: 0
+  };
+  (state.secTransactions || []).forEach(tx => {
+    if (tx && tx._preTaxBackup) res.undoCount++;
+    const info = isSecDividendEligibleForRetroTax(tx);
+    if (!info) return;
+    if (info.isForeign) {
+      const fx = Number(tx.fxRate) > 0 ? Number(tx.fxRate) : 1;
+      const gUsd = Number(tx.rawAmount) > 0 ? Number(tx.rawAmount) : ((Number(tx.amount) || 0) / fx);
+      const calc = calcDividendWithholding({ gross: gUsd, taxRatePct: info.ratePct, isForeign: true });
+      const curKrw = Math.round(Number(tx.amount) || 0);
+      const netKrw = Number(tx.fxRate) > 0 ? Math.round(calc.net * fx) : Math.round(curKrw * (1 - info.ratePct / 100));
+      const taxKrw = Math.max(0, curKrw - netKrw);
+      res.foreignCount++;
+      res.foreignTaxUsd += calc.tax;
+      res.foreignTaxKrw += taxKrw;
+      res.foreignGrossKrw += curKrw;
+    } else {
+      const curKrw = Math.round(Number(tx.amount) || 0);
+      const calc = calcDividendWithholding({ gross: curKrw, taxRatePct: info.ratePct, isForeign: false });
+      res.domesticCount++;
+      res.domesticTaxKrw += calc.tax;
+      res.domesticGrossKrw += curKrw;
+    }
+  });
+  res.foreignTaxUsd = Number(res.foreignTaxUsd.toFixed(2));
+  res.totalCount = res.foreignCount + res.domesticCount;
+  res.totalTaxKrw = res.foreignTaxKrw + res.domesticTaxKrw;
+  return res;
+}
+
+function applyRetroactiveDividendTaxFix(scope = 'foreign') {
+  let updatedCount = 0;
+  let totalTaxKrw = 0;
+  let totalTaxUsd = 0;
+  (state.secTransactions || []).forEach(tx => {
+    const info = isSecDividendEligibleForRetroTax(tx);
+    if (!info) return;
+    if (scope === 'foreign' && !info.isForeign) return;
+    if (scope === 'domestic' && info.isForeign) return;
+
+    tx._preTaxBackup = {
+      amount: Number(tx.amount) || 0,
+      rawAmount: tx.rawAmount !== undefined ? Number(tx.rawAmount) : (Number(tx.amount) || 0)
+    };
+
+    if (info.isForeign) {
+      const fx = Number(tx.fxRate) > 0 ? Number(tx.fxRate) : 1;
+      const curKrw = Math.round(Number(tx.amount) || 0);
+      const gUsd = Number(tx.rawAmount) > 0 ? Number(tx.rawAmount) : (curKrw / fx);
+      const calc = calcDividendWithholding({ gross: gUsd, taxRatePct: info.ratePct, isForeign: true });
+      const netKrw = Number(tx.fxRate) > 0 ? Math.round(calc.net * fx) : Math.round(curKrw * (1 - info.ratePct / 100));
+      const taxKrw = Math.max(0, curKrw - netKrw);
+      tx.rawGrossAmount = calc.gross;
+      tx.grossAmount = curKrw;
+      tx.rawTax = calc.tax;
+      tx.tax = taxKrw;
+      tx.rawAmount = calc.net;
+      tx.amount = netKrw;
+      tx.divTaxRatePct = info.ratePct;
+      tx.divTaxApplied = true;
+      totalTaxUsd += calc.tax;
+      totalTaxKrw += taxKrw;
+    } else {
+      const curKrw = Math.round(Number(tx.amount) || 0);
+      const calc = calcDividendWithholding({ gross: curKrw, taxRatePct: info.ratePct, isForeign: false });
+      tx.rawGrossAmount = calc.gross;
+      tx.grossAmount = calc.gross;
+      tx.rawTax = calc.tax;
+      tx.tax = calc.tax;
+      tx.rawAmount = calc.net;
+      tx.amount = calc.net;
+      tx.divTaxRatePct = info.ratePct;
+      tx.divTaxApplied = true;
+      totalTaxKrw += calc.tax;
+    }
+    updatedCount++;
+  });
+
+  if (updatedCount > 0) {
+    recomputeAllDerivedLedgers();
+    saveState();
+  }
+  return { ok: true, updatedCount, totalTaxKrw, totalTaxUsd: Number(totalTaxUsd.toFixed(2)) };
+}
+
+function undoRetroactiveDividendTaxFix() {
+  let restoredCount = 0;
+  (state.secTransactions || []).forEach(tx => {
+    if (!tx || !tx._preTaxBackup) return;
+    tx.amount = Number(tx._preTaxBackup.amount) || 0;
+    tx.rawAmount = Number(tx._preTaxBackup.rawAmount) || 0;
+    delete tx._preTaxBackup;
+    delete tx.rawGrossAmount;
+    delete tx.grossAmount;
+    delete tx.rawTax;
+    delete tx.tax;
+    delete tx.divTaxRatePct;
+    delete tx.divTaxApplied;
+    restoredCount++;
+  });
+  if (restoredCount > 0) {
+    recomputeAllDerivedLedgers();
+    saveState();
+  }
+  return { ok: true, restoredCount };
+}
+
 function calcDepositAfterTaxInterest({ amount = 0, rate = 0, startDate = '', endDate = '', depositType = 'deposit', taxType = 'normal' }) {
   const principal = Number(amount) || 0;
   const r = (Number(rate) || 0) / 100;
@@ -68,7 +271,8 @@ function calcDepositAfterTaxInterest({ amount = 0, rate = 0, startDate = '', end
   const gross = depositType === 'installment'
     ? Math.round(principal * r * ((months + 1) / 24))
     : Math.round(principal * r * (months / 12));
-  const taxRate = taxType === 'exempt' ? 0 : ((taxType === 'low' || taxType === 'preferential') ? 0.014 : 0.154);
+  const _tr = getEffectiveTaxRates();
+  const taxRate = taxType === 'exempt' ? 0 : ((taxType === 'low' || taxType === 'preferential') ? (_tr.lowDepositTaxPct / 100) : (_tr.domDividendTaxPct / 100));
   const tax = Math.round(gross * taxRate);
   const net = Math.max(0, gross - tax);
   return { gross, tax, net, months, taxRate };
@@ -859,7 +1063,8 @@ function recomputeDepositMaturityAndInterest() {
         (a.bank === tx.bank && a.account === tx.account && (a.itemName || a.category) === (tx.itemName || tx.category))
       );
       const tType = tx.taxType || (matchedAcq && matchedAcq.taxType) || 'normal';
-      const tRate = tType === 'exempt' ? 0 : (tType === 'low' ? 0.014 : 0.154);
+      const _trM = getEffectiveTaxRates();
+      const tRate = tType === 'exempt' ? 0 : (tType === 'low' ? (_trM.lowDepositTaxPct / 100) : (_trM.domDividendTaxPct / 100));
       autoInterests.push({
         id: `dint_man_${tx.id}`,
         date: tx.date,
@@ -1391,6 +1596,12 @@ function computeFinancialIncomeTaxSummary(targetYear, targetMonth, filterUserFn 
   let pensionAcctTotal = 0;
   let taxFreeDepTotal = 0;
 
+  const taxRatesCfg = getEffectiveTaxRates();
+  const domTaxFrac = Math.min(0.99, Math.max(0, taxRatesCfg.domDividendTaxPct / 100));
+  const forTaxFrac = Math.min(0.99, Math.max(0, taxRatesCfg.forDividendTaxPct / 100));
+  const domNetDenom = Math.max(0.01, 1 - domTaxFrac);
+  const forNetDenom = Math.max(0.01, 1 - forTaxFrac);
+
   // 1) Securities dividend / interest transactions
   (state.secTransactions || []).forEach(tx => {
     if (tx.txType !== 'dividend' || !inWindow(tx.date) || !passUser(tx.user)) return;
@@ -1406,8 +1617,15 @@ function computeFinancialIncomeTaxSummary(targetYear, targetMonth, filterUserFn 
       const isPureDiv = typeof isPureStockDividendTx === 'function' ? isPureStockDividendTx(tx) : true;
       if (isPureDiv) taxableSecDiv += amt;
       else taxableSecInt += amt;
-      // 세후 실수령 기준 -> 15.4% 원천징수 역산 세전 추정
-      taxableGrossEst += Math.round(amt / 0.846);
+      // 저장된 세전 금액·원천징수세액이 있으면 정확히 합산, 미기록 레거시 건은 국내/해외 세율로 역산 추정 (v37.37)
+      if (Number(tx.grossAmount) > 0) {
+        taxableGrossEst += Math.round(Number(tx.grossAmount));
+      } else if (Number(tx.tax) > 0) {
+        taxableGrossEst += Math.round(amt + Number(tx.tax));
+      } else {
+        const isFx = !!(tx.isForeign || (accInfo && accInfo.isForeign));
+        taxableGrossEst += Math.round(amt / (isFx ? forNetDenom : domNetDenom));
+      }
     }
   });
 
@@ -1421,7 +1639,7 @@ function computeFinancialIncomeTaxSummary(targetYear, targetMonth, filterUserFn 
       taxFreeDepTotal += amt;
     } else {
       taxableBankInt += amt;
-      taxableGrossEst += Number(tx.grossAmount) > 0 ? Number(tx.grossAmount) : Math.round(amt / 0.846);
+      taxableGrossEst += Number(tx.grossAmount) > 0 ? Number(tx.grossAmount) : Math.round(amt / domNetDenom);
     }
   });
 
@@ -1439,19 +1657,21 @@ function computeFinancialIncomeTaxSummary(targetYear, targetMonth, filterUserFn 
       taxFreeDepTotal += amt;
     } else {
       taxableBankInt += amt;
-      taxableGrossEst += Math.round(amt / 0.846);
+      taxableGrossEst += Math.round(amt / domNetDenom);
     }
   });
 
   const taxableTotal = Math.round(taxableSecDiv + taxableSecInt + taxableBankInt);
   const exemptTotal = Math.round(isaTotal + pensionAcctTotal + taxFreeDepTotal);
   const totalAll = taxableTotal + exemptTotal;
-  const limit = 20000000;
+  const limit = taxRatesCfg.finTaxThreshold > 0 ? taxRatesCfg.finTaxThreshold : 20000000;
   const pct = limit > 0 ? (taxableTotal / limit) * 100 : 0;
   const grossPct = limit > 0 ? (taxableGrossEst / limit) * 100 : 0;
 
   return {
     limit,
+    domTaxRatePct: taxRatesCfg.domDividendTaxPct,
+    forTaxRatePct: taxRatesCfg.forDividendTaxPct,
     taxableTotal,
     taxableGrossEst: Math.round(taxableGrossEst),
     taxableSecDiv: Math.round(taxableSecDiv),

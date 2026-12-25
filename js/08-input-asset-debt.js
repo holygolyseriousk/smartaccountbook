@@ -1702,7 +1702,8 @@ function updateAssetPreview() {
     const matPrincipal = isInst ? (amt * totalR) : amt;
     const calc = calcDepositAfterTaxInterest({ amount: matPrincipal, rate, startDate: startIso, endDate: endIso, depositType: depType, taxType });
     const typeLbl = isInst ? '적금' : '예금';
-    const taxLbl = taxType === 'exempt' ? '비과세' : (taxType === 'low' ? '저율1.4%' : '과세15.4%');
+    const _trDep = typeof getEffectiveTaxRates === 'function' ? getEffectiveTaxRates() : { domDividendTaxPct: 15.4, lowDepositTaxPct: 1.4 };
+    const taxLbl = taxType === 'exempt' ? '비과세' : (taxType === 'low' ? `저율${_trDep.lowDepositTaxPct}%` : `과세${_trDep.domDividendTaxPct}%`);
     const periodTxt = endIso ? ` · ${startIso} ~ ${endIso} (${totalR}회차)` : (isInst ? ` · ${totalR}회차` : '');
     const amtTxt = isInst
       ? `월 <strong style="color:var(--col-teal);">${fmtNum(amt)}원</strong> × ${totalR}회 = 총 ${fmtNum(matPrincipal)}원`
