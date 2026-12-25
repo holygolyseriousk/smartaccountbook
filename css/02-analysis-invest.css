@@ -829,3 +829,148 @@
     background: color-mix(in srgb, var(--col-purple) 10%, var(--surface));
     border: 1px solid color-mix(in srgb, var(--col-purple) 30%, var(--border));
   }
+
+  /* v37.41 ISA Tax Netting & Tax-Free Limit Estimate Card */
+  .acct-isa-card {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--col-teal);
+    border-radius: 12px;
+    padding: 11px 13px;
+    margin-bottom: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .acct-isa-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .acct-isa-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--text);
+  }
+  .acct-isa-est-pill {
+    font-size: 10px;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 999px;
+    color: var(--col-teal);
+    background: color-mix(in srgb, var(--col-teal) 12%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--col-teal) 35%, var(--border));
+  }
+  .acct-isa-type-seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .acct-isa-type-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-sub);
+    font-size: 10.5px;
+    font-weight: 800;
+    padding: 3px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    white-space: nowrap;
+  }
+  .acct-isa-type-btn.active {
+    background: var(--col-teal);
+    color: #fff;
+  }
+  .acct-isa-gauge-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    font-weight: 800;
+    margin-bottom: 5px;
+  }
+  .acct-isa-gauge-track {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .acct-isa-gauge-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .acct-isa-gauge-sub {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-top: 5px;
+  }
+  .acct-isa-kpis {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
+    margin: 9px 0;
+  }
+  @media (max-width: 560px) {
+    .acct-isa-kpis {
+      grid-template-columns: 1fr;
+    }
+  }
+  .acct-isa-kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 7px 9px;
+  }
+  .acct-isa-kpi-lbl {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+  .acct-isa-kpi-val {
+    font-size: 13.5px;
+    font-weight: 800;
+    margin-top: 2px;
+  }
+  .acct-isa-kpi-sub {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+  .acct-isa-note {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    line-height: 1.45;
+    margin-top: 7px;
+  }
+  .acct-isa-excl-pill {
+    display: inline-block;
+    font-size: 9.5px;
+    font-weight: 800;
+    padding: 0 5px;
+    border-radius: 4px;
+    margin-left: 4px;
+    color: var(--col-income);
+    background: color-mix(in srgb, var(--col-income) 10%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--col-income) 30%, var(--border));
+    vertical-align: middle;
+  }
