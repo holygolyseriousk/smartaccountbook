@@ -1838,7 +1838,7 @@ function renderExpenseSubAnalysis() {
     const loanMap = new Map();
     const ensureLoan = (r) => {
       if (!loanMap.has(r.id)) {
-        loanMap.set(r.id, { name: r.name, category: r.category, repayType: r.repayType || 'bullet', rate: r.rate, creditLimit: Number(r.creditLimit) || 0, balance: Number(r.balance) || 0, prev: 0, cur: 0, next: 0, ytd: 0 });
+        loanMap.set(r.id, { name: r.name, category: r.category, repayType: r.repayType || 'bullet', rate: r.rate, creditLimit: Number(r.creditLimit) || 0, balance: Number(r.balance) || 0, prev: 0, cur: 0, next: 0, ytd: 0, payDay: Number(r.payDay) || 0, infoRow: null });
       }
       return loanMap.get(r.id);
     };
@@ -1861,18 +1861,31 @@ function renderExpenseSubAnalysis() {
         e.cur = r.interest;
         e.rate = r.rate;
         e.balance = Number(r.balance) || 0;
+        e.infoRow = r;
         if (Number(r.creditLimit) > 0) e.creditLimit = Number(r.creditLimit);
       });
-      (fcNext.rows || []).forEach(r => { ensureLoan(r).next = r.interest; });
+      (fcNext.rows || []).forEach(r => {
+        const e = ensureLoan(r);
+        e.next = r.interest;
+        if (!e.infoRow) e.infoRow = r;
+      });
 
       const fcRowsHtml = [...loanMap.values()].map(lr => {
         const isCL = lr.repayType === 'credit_line';
+        const inf = lr.infoRow || {};
+        const bulletTipParts = [];
+        if (Number(inf.regularInterest) > 0) bulletTipParts.push(`${inf.regularDate.slice(5)} 정기 ${fmtNum(inf.regularInterest)}원(${inf.regularDays}일)`);
+        if (Number(inf.stubInterest) > 0) bulletTipParts.push(`${inf.stubDate.slice(5)} 만기 ${fmtNum(inf.stubInterest)}원(${inf.stubDays}일)`);
+        const bulletTip = bulletTipParts.length ? ` title="${bulletTipParts.join(' + ')}"` : '';
+        const bulletBadge = (!isCL && lr.repayType === 'bullet' && Number(inf.days) > 0)
+          ? `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);"${bulletTip}>${Number(inf.stubDays) > 0 && Number(inf.regularDays) > 0 ? `일할 ${inf.regularDays}+${inf.stubDays}일` : `일할 ${inf.days}일`}</span>`
+          : '';
         const clBadge = isCL
           ? `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">일할</span>${lr.creditLimit > 0 ? `<span class="cat-mgr-count">사용 ${((lr.balance / lr.creditLimit) * 100).toFixed(0)}% (${fmtCompact(lr.balance)}/${fmtCompact(lr.creditLimit)})</span>` : ''}`
-          : '';
+          : bulletBadge;
         return `
         <div class="product-block">
-          <div class="product-top-row exp-ytd-grid" style="margin-bottom:0;">
+          <div class="product-top-row exp-ytd-grid" style="margin-bottom:0;"${bulletTip}>
             <div class="product-name"><span class="product-dot" style="background:var(--col-debt);"></span><span>${lr.name}</span><span class="cat-mgr-count">연 ${lr.rate.toFixed(2)}%</span>${clBadge}</div>
             <div class="num-cell prev">${fmtNum(lr.prev)}원</div>
             <div class="num-cell cur">${fmtNum(lr.cur)}원</div>

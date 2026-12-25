@@ -630,7 +630,19 @@ function updateDebtPreview() {
   let payLabel = '';
   if (repayType === 'bullet') {
     monthlyPayment = Math.round(amt * monthlyRate);
-    payLabel = `월 이자 약 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (만기일시 · ${months}개월)`;
+    const totalCalc = (typeof calcDailyLoanInterestBetween === 'function' && endIso > startIso)
+      ? calcDailyLoanInterestBetween(startIso, endIso, amt, rate)
+      : { days: 0, interest: 0 };
+    if (totalCalc.days > 0) {
+      const nextMoDate = new Date(Number(startIso.slice(0, 4)), Number(startIso.slice(5, 7)), 1);
+      const maxNextD = new Date(nextMoDate.getFullYear(), nextMoDate.getMonth() + 1, 0).getDate();
+      const pdInp = Number(document.getElementById('debtPayDayInput') && document.getElementById('debtPayDayInput').value) || contractDay;
+      const firstPayD = Math.max(1, Math.min(maxNextD, pdInp));
+      const firstPayStr = `${nextMoDate.getMonth() + 1}/${firstPayD}`;
+      payLabel = `총 ${totalCalc.days}일 일할이자 <strong style="color:var(--col-debt);">약 ${fmtNum(totalCalc.interest)}원</strong> (월 약 ${fmtNum(monthlyPayment)}원 · 첫 납입 ${firstPayStr})`;
+    } else {
+      payLabel = `월 이자 약 <strong style="color:var(--col-debt);">${fmtNum(monthlyPayment)}원</strong> (만기일시 · ${months}개월)`;
+    }
   } else if (repayType === 'credit_line') {
     const cLim = parseNum(document.getElementById('debtCreditLimitInput') && document.getElementById('debtCreditLimitInput').value) || 0;
     const usePct = cLim > 0 ? ((amt / cLim) * 100).toFixed(1) : '';

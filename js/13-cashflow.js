@@ -767,7 +767,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         const typeLbl = rType === 'equal' ? '원리금균등 상환' : (rType === 'principal' ? '원금균등 상환' : '이자');
         const detailTxt = (sched.principal > 0 && sched.interest > 0)
           ? `원금 ${fmtNum(sched.principal)} + 이자 ${fmtNum(sched.interest)}원`
-          : `잔액 ${fmtNum(sched.remBalBefore)}원 · 연 ${sched.rate}%`;
+          : `잔액 ${fmtNum(sched.remBalBefore)}원 · 연 ${sched.rate}%${sched.days > 0 ? ` · 일할 ${sched.days}일` : ''}`;
         const subTxt = `${payAcctLbl ? `출금계좌: ${payAcctLbl}${sched.autoSyncCash ? '(자동차감)' : ''}` : `출금계좌 미지정`} · ${detailTxt}`;
         const slot = byDay(sched.payDay);
         const pmtItem = {
@@ -801,20 +801,25 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         const repaidSum = strictRepays.reduce((s, r) => s + (Number(r.amount) || 0), 0);
         const activeBal = Math.max(0, amt - repaidSum);
         if (activeBal > 0) {
+          const stubInt = (sched.hasStub && Number(sched.stubInterest) > 0) ? Math.round(Number(sched.stubInterest)) : 0;
+          const matTotal = activeBal + stubInt;
+          const matSub = stubInt > 0
+            ? `만기일시 원금 ${fmtNum(activeBal)} + 잔여이자 ${fmtNum(stubInt)}원 (${sched.stubDays}일 · 연 ${effRate}%)`
+            : `만기일시 원금 상환 (${effRate}%)`;
           const d = Math.max(1, Math.min(maxD, Number(effEndDt.slice(8, 10)) || 1));
           const slot = byDay(d);
           slot.projExpenses.push({
             id: `cf_loan_mat_${tx.id}`,
             date: effEndDt,
             title: `(예) ${tx.bank || ''} ${tx.account || '대출'} 만기상환`,
-            sub: `만기일시 원금 상환 (${effRate}%)`,
-            amount: activeBal,
+            sub: matSub,
+            amount: matTotal,
             isProjected: true,
             kind: 'loan_maturity',
             loanId: tx.id,
             schedYM: curYM
           });
-          slot.projExpenseSum += activeBal;
+          slot.projExpenseSum += matTotal;
         }
       }
     });

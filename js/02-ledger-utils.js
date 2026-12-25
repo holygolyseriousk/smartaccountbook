@@ -304,6 +304,134 @@ function getStrictLinkedRepaysForLoan(loanTx, allDebtTxs) {
   });
 }
 
+/* ================= BULLET LOAN DAILY ACTUAL-DAY INTEREST ENGINE (v37.33) ================= */
+function calcDailyLoanInterestBetween(startIso, endIso, balance, annualRatePct) {
+  const bal = Math.max(0, Number(balance) || 0);
+  const ratePct = Math.max(0, Number(annualRatePct) || 0);
+  if (!(bal > 0) || !(ratePct > 0) || !startIso || !endIso || endIso <= startIso) {
+    return { days: 0, interest: 0 };
+  }
+  const sDay = isoToUtcDayNum(startIso);
+  const eDay = isoToUtcDayNum(endIso);
+  if (!Number.isFinite(sDay) || !Number.isFinite(eDay) || eDay <= sDay) {
+    return { days: 0, interest: 0 };
+  }
+  let raw = 0;
+  for (let d = sDay; d < eDay; d++) {
+    const dp = utcDayNumToDateParts(d);
+    const yearDays = isLeapYearNum(dp.y) ? 366 : 365;
+    raw += bal * (ratePct / 100) / yearDays;
+  }
+  return { days: eDay - sDay, interest: Math.round(raw) };
+}
+
+function getBulletLoanMonthInterestInfo(loanTx, targetY, targetM, allDebtTxs = null, strictRepays = null) {
+  const empty = {
+    active: false, payDay: 14, payDate: '', remBalBefore: 0, rate: 0,
+    effEnd: '', effEndYM: '', isMaturityMonth: false,
+    hasRegular: false, regularDate: '', regularFrom: '', regularDays: 0, regularInterest: 0,
+    hasStub: false, stubDate: '', stubFrom: '', stubDays: 0, stubInterest: 0,
+    totalDays: 0, totalInterest: 0
+  };
+  if (!loanTx || (loanTx.action || 'start') !== 'start' || loanTx.category === '임대보증금' || !loanTx.startDate) {
+    return empty;
+  }
+  if ((loanTx.repayType || 'bullet') !== 'bullet') return empty;
+
+  const txs = allDebtTxs || state.debtTransactions || [];
+  const targetYM = ymKey(targetY, targetM);
+  const startIso = String(loanTx.startDate).trim();
+  const startYM = startIso.slice(0, 7);
+  if (targetYM < startYM) return empty;
+
+  const maxD = typeof daysInMonth === 'function' ? daysInMonth(targetY, targetM) : new Date(targetY, targetM, 0).getDate();
+  const moEndIso = `${targetYM}-${pad2(maxD)}`;
+  const effTerms = typeof resolveLoanEffectiveTermsAsOf === 'function'
+    ? resolveLoanEffectiveTermsAsOf(loanTx, txs, moEndIso)
+    : { rate: Number(loanTx.rate) || 0, endDate: loanTx.endDate || '', isClosed: false };
+  if (effTerms.isClosed) return empty;
+
+  const effEnd = String(effTerms.endDate || loanTx.endDate || '').trim();
+  const effEndYM = effEnd ? effEnd.slice(0, 7) : '';
+  if (effEndYM && targetYM > effEndYM) return empty;
+
+  const effRate = effTerms.rate > 0 ? effTerms.rate : (Number(loanTx.rate) || 0);
+  const origAmt = Math.max(0, Number(loanTx.amount) || 0);
+  if (!(origAmt > 0) || !(effRate > 0)) return empty;
+
+  const repays = strictRepays || (typeof getStrictLinkedRepaysForLoan === 'function'
+    ? getStrictLinkedRepaysForLoan(loanTx, txs)
+    : getLinkedRepaysForLoan(loanTx, txs));
+  const manualRepaidBefore = repays
+    .filter(r => r && (r.action || 'start') === 'repay' && String(r.startDate || '').slice(0, 7) < targetYM)
+    .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const remBalBefore = Math.max(0, origAmt - manualRepaidBefore);
+  if (!(remBalBefore > 0)) return empty;
+
+  const rawPayDay = Number(loanTx.payDay) || Number(startIso.slice(8, 10)) || 14;
+  const payDay = Math.max(1, Math.min(maxD, rawPayDay));
+  const payDate = `${targetYM}-${pad2(payDay)}`;
+
+  const prevMo = shiftYM(targetY, targetM, -1);
+  const prevMaxD = typeof daysInMonth === 'function' ? daysInMonth(prevMo.y, prevMo.m) : new Date(prevMo.y, prevMo.m, 0).getDate();
+  const prevPayDay = Math.max(1, Math.min(prevMaxD, rawPayDay));
+  const prevPayDate = `${ymKey(prevMo.y, prevMo.m)}-${pad2(prevPayDay)}`;
+  const prevAnchor = prevPayDate < startIso ? startIso : prevPayDate;
+
+  // Regular monthly interest payment (후취: 전월 납입일/실행일 ~ 당월 납입일, 실행월·만기일 초과 제외)
+  let hasRegular = false, regularDate = '', regularFrom = '', regularDays = 0, regularInterest = 0;
+  if (payDate > startIso && (!effEnd || payDate <= effEnd)) {
+    const calc = calcDailyLoanInterestBetween(prevAnchor, payDate, remBalBefore, effRate);
+    if (calc.interest > 0 || calc.days > 0) {
+      hasRegular = true;
+      regularDate = payDate;
+      regularFrom = prevAnchor;
+      regularDays = calc.days;
+      regularInterest = calc.interest;
+    }
+  }
+
+  // Final maturity stub interest (만기월: 직전 이자납입일/실행일 ~ 만기일)
+  const isMaturityMonth = !!(effEndYM && targetYM === effEndYM);
+  let hasStub = false, stubDate = '', stubFrom = '', stubDays = 0, stubInterest = 0;
+  if (isMaturityMonth && effEnd) {
+    const anchorForStub = hasRegular ? regularDate : prevAnchor;
+    if (effEnd > anchorForStub) {
+      const calcStub = calcDailyLoanInterestBetween(anchorForStub, effEnd, remBalBefore, effRate);
+      if (calcStub.interest > 0 || calcStub.days > 0) {
+        hasStub = true;
+        stubDate = effEnd;
+        stubFrom = anchorForStub;
+        stubDays = calcStub.days;
+        stubInterest = calcStub.interest;
+      }
+    }
+  }
+
+  return {
+    active: hasRegular || hasStub,
+    payDay,
+    payDate,
+    remBalBefore: Math.round(remBalBefore),
+    rate: effRate,
+    effEnd,
+    effEndYM,
+    isMaturityMonth,
+    hasRegular,
+    regularDate,
+    regularFrom,
+    regularDays,
+    regularInterest,
+    hasStub,
+    stubDate,
+    stubFrom,
+    stubDays,
+    stubInterest,
+    totalDays: regularDays + stubDays,
+    totalInterest: regularInterest + stubInterest
+  };
+}
+
 function getLoanScheduledPaymentForMonth(loanTx, targetY, targetM, allDebtTxs = null) {
   const empty = {
     hasPayment: false, repayType: (loanTx && loanTx.repayType) || 'bullet',
@@ -361,6 +489,59 @@ function getLoanScheduledPaymentForMonth(loanTx, targetY, targetM, allDebtTxs = 
       remBalBefore: sim.balance, remBalAfter: sim.balance, totalMonths: 0, elapsed: 0, rate: sim.rate,
       isPaid: !!paidTx, paidTx, isMaturityMonth: effEndYM === targetYM,
       isSeparateOnly: true, autoSyncCash: !!(loanTx.autoSyncCash && loanTx.payBank && loanTx.payAccount)
+    };
+  }
+
+  // Bullet (만기일시): 실제 일수(초일산입·말일불산입) 기준 정기 이자 + 만기 잔여 일할이자 분리 산출 (v37.33)
+  if (rType === 'bullet') {
+    const bInfo = getBulletLoanMonthInterestInfo(loanTx, targetY, targetM, txs, strictRepays);
+    if (!bInfo.hasRegular && !paidTx) {
+      return {
+        ...empty,
+        repayType: 'bullet',
+        payDay: bInfo.payDay || payDay,
+        payDate: bInfo.payDate || payDate,
+        remBalBefore: bInfo.remBalBefore,
+        remBalAfter: bInfo.remBalBefore,
+        rate: bInfo.rate || effRate,
+        isMaturityMonth: bInfo.isMaturityMonth,
+        hasStub: bInfo.hasStub,
+        stubDate: bInfo.stubDate,
+        stubFrom: bInfo.stubFrom,
+        stubDays: bInfo.stubDays,
+        stubInterest: bInfo.stubInterest,
+        autoSyncCash: !!(loanTx.autoSyncCash && loanTx.payBank && loanTx.payAccount)
+      };
+    }
+    const regInt = bInfo.hasRegular ? bInfo.regularInterest : Math.round((bInfo.remBalBefore || Number(loanTx.amount) || 0) * ((effRate / 100) / 12));
+    return {
+      hasPayment: true,
+      repayType: 'bullet',
+      payDay: bInfo.payDay || payDay,
+      payDate: bInfo.regularDate || payDate,
+      fromDate: bInfo.regularFrom || '',
+      days: bInfo.regularDays || 0,
+      targetYM,
+      principal: 0,
+      interest: regInt,
+      total: regInt,
+      remBalBefore: bInfo.remBalBefore,
+      remBalAfter: bInfo.remBalBefore,
+      totalMonths: effEndYM
+        ? Math.max(1, (Number(effEndYM.slice(0, 4)) - Number(loanTx.startDate.slice(0, 4))) * 12 + (Number(effEndYM.slice(5, 7)) - Number(loanTx.startDate.slice(5, 7))))
+        : 12,
+      elapsed: (targetY - Number(loanTx.startDate.slice(0, 4))) * 12 + (targetM - Number(loanTx.startDate.slice(5, 7))),
+      rate: bInfo.rate || effRate,
+      isPaid: !!paidTx,
+      paidTx,
+      isMaturityMonth: bInfo.isMaturityMonth,
+      hasStub: bInfo.hasStub,
+      stubDate: bInfo.stubDate,
+      stubFrom: bInfo.stubFrom,
+      stubDays: bInfo.stubDays,
+      stubInterest: bInfo.stubInterest,
+      isSeparateOnly: false,
+      autoSyncCash: !!(loanTx.autoSyncCash && loanTx.payBank && loanTx.payAccount)
     };
   }
 
@@ -4252,7 +4433,7 @@ function simulateCreditLine(loanTx, allDebtTxs, endDateIso) {
   };
 }
 
-function computeLoanInterestForMonth(loanTx, targetY, targetM, linkedRepays) {
+function computeLoanInterestForMonth(loanTx, targetY, targetM, linkedRepays, opts = null) {
   if (!loanTx || loanTx.category === '임대보증금' || !loanTx.startDate) return { balance: 0, interest: 0 };
 
   const targetYM = ymKey(targetY, targetM);
@@ -4305,10 +4486,40 @@ function computeLoanInterestForMonth(loanTx, targetY, targetM, linkedRepays) {
   if (repayType === 'bullet') {
     // 만기일 경과(연장 미등록) 시 자동 만기상환 처리 (v37.02)
     if (effEndYM && targetYM > effEndYM) return { balance: 0, interest: 0, rate: effRatePct, isOverdue: false };
-    return { balance: baseRem, interest: Math.round(baseRem * rMon), rate: effRatePct, isOverdue: false };
+    // v37.33: 실행월 납입일 도래 전 청구 제외 & 실제 일수(초일산입·말일불산입) 기준 정기이자 + 만기 잔여이자 합산
+    const bInfo = getBulletLoanMonthInterestInfo(loanTx, targetY, targetM, state.debtTransactions || [], linkedRepays);
+    const asOfIso = opts && opts.asOfIso ? String(opts.asOfIso).trim() : '';
+    const regAmt = (bInfo.hasRegular && (!asOfIso || bInfo.regularDate <= asOfIso)) ? bInfo.regularInterest : 0;
+    const regDays = (bInfo.hasRegular && (!asOfIso || bInfo.regularDate <= asOfIso)) ? bInfo.regularDays : 0;
+    const stubAmt = (bInfo.hasStub && (!asOfIso || bInfo.stubDate <= asOfIso)) ? bInfo.stubInterest : 0;
+    const stubDays = (bInfo.hasStub && (!asOfIso || bInfo.stubDate <= asOfIso)) ? bInfo.stubDays : 0;
+    return {
+      balance: baseRem,
+      interest: regAmt + stubAmt,
+      rate: bInfo.rate || effRatePct,
+      isOverdue: false,
+      payDay: bInfo.payDay,
+      days: regDays + stubDays,
+      regularDate: regAmt > 0 ? bInfo.regularDate : '',
+      regularDays: regDays,
+      regularInterest: regAmt,
+      stubDate: stubAmt > 0 ? bInfo.stubDate : '',
+      stubDays,
+      stubInterest: stubAmt,
+      hasRegular: regAmt > 0,
+      hasStub: stubAmt > 0
+    };
   }
 
   if (effEndYM && targetYM > effEndYM) return { balance: 0, interest: 0 };
+
+  // v37.33: 원리금/원금균등 대출도 실행월 납입일 <= 실행일이면 청구이자 0원 (잔액은 baseRem 유지)
+  const maxDAmort = getMonthLastDayNum(targetY, targetM);
+  const rawAmortPayDay = Number(loanTx.payDay) || Number((loanTx.startDate || '').slice(8, 10)) || 14;
+  const amortPayDate = `${targetYM}-${pad2(Math.max(1, Math.min(maxDAmort, rawAmortPayDay)))}`;
+  if (amortPayDate <= loanTx.startDate) {
+    return { balance: baseRem, interest: 0, rate: effRatePct };
+  }
 
   const [sy, sm] = loanTx.startDate.split('-').map(Number);
   const totalMonths = effEndYM ? Math.max(1, (Number(effEndYM.slice(0, 4)) - sy) * 12 + (Number(effEndYM.slice(5, 7)) - sm)) : 12;
@@ -4427,7 +4638,7 @@ function recomputeDebtLedgerAndFinanceCost() {
       const endLimitM = Number(stopIso.slice(5, 7)) || cutoffM;
       let cy = sy, cm = sm, guard = 0;
       while ((cy < endLimitY || (cy === endLimitY && cm <= endLimitM)) && guard < 360) {
-        const res = computeLoanInterestForMonth(tx, cy, cm, repays);
+        const res = computeLoanInterestForMonth(tx, cy, cm, repays, { asOfIso: stopIso });
         cumInt += res.interest;
         cm += 1;
         if (cm > 12) { cm = 1; cy += 1; }
@@ -4482,6 +4693,14 @@ function getMonthlyFinanceCostBreakdown(targetY, targetM, filterUserFn = null) {
         dailyInterest: Number(res.dailyInterest) || 0,
         interestMode: res.interestMode || tx.interestMode || '',
         interestDay: Number(res.interestDay || tx.interestDay) || 25,
+        payDay: Number(res.payDay || tx.payDay) || 0,
+        days: Number(res.days) || 0,
+        regularDate: res.regularDate || '',
+        regularDays: Number(res.regularDays) || 0,
+        regularInterest: Number(res.regularInterest) || 0,
+        stubDate: res.stubDate || '',
+        stubDays: Number(res.stubDays) || 0,
+        stubInterest: Number(res.stubInterest) || 0,
         balance: res.balance,
         interest: res.interest
       });
