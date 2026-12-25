@@ -1442,14 +1442,24 @@
     vertical-align: middle;
   }
 
-  /* ================= v36.55 DASHBOARD ANNUAL GRAPHICAL ANALYSIS ================= */
+  /* ================= v36.55 DASHBOARD ANNUAL GRAPHICAL ANALYSIS (v37.34: PC·태블릿 가로 전용) ================= */
   .dash-annual-section {
+    display: none;
     margin-top: 14px;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 16px;
     box-shadow: var(--shadow-soft);
     padding: 14px 16px;
+  }
+  @media (orientation: landscape) and (min-width: 768px) and (min-height: 500px),
+         (min-width: 1120px) and (hover: hover) and (pointer: fine) {
+    .dash-annual-section {
+      display: block;
+    }
+  }
+  html.annual-analysis-visible .dash-annual-section {
+    display: block;
   }
   .dash-annual-head {
     display: flex;

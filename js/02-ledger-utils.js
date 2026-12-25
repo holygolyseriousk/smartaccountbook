@@ -18,17 +18,30 @@ function isPcDesktopMode() {
   return finePointer || noTouch || w >= 1366;
 }
 
+// v37.34: PC 데스크톱 또는 태블릿 가로모드 전용 판별 (모바일·태블릿 세로·모바일 가로 제외)
+function isAnnualAnalysisViewport() {
+  if (typeof window === 'undefined') return false;
+  const w = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+  const h = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+  if (w >= 768 && w > h && h >= 500) return true;
+  const finePointer = typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  return w >= 1120 && finePointer;
+}
+
 function syncDeviceViewportClasses() {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const isPc = isPcDesktopMode();
   const isTab = isTabletDateMode();
+  const isAnn = isAnnualAnalysisViewport();
   document.documentElement.classList.toggle('pc-desktop-mode', isPc);
   document.documentElement.classList.toggle('tablet-mode', isTab && !isPc);
+  document.documentElement.classList.toggle('annual-analysis-visible', isAnn);
 }
 
 if (typeof window !== 'undefined') {
   syncDeviceViewportClasses();
   window.addEventListener('resize', syncDeviceViewportClasses);
+  window.addEventListener('orientationchange', syncDeviceViewportClasses);
 }
 
 function getActiveCutoffDateISO() {
