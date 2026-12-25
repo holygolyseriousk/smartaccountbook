@@ -1176,7 +1176,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.40',
+    appVersion: 'v37.41',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1285,7 +1285,8 @@ function buildSettingsBackupPayload(selectedSet = null) {
           feeRate: Number(a.feeRate) || 0,
           sellTaxRate: Number(a.sellTaxRate) || 0,
           taxLimit: Number(a.taxLimit) || 0,
-          taxType: a.taxType || ''
+          taxType: a.taxType || '',
+          ...(a.isaType ? { isaType: a.isaType } : {})
         }))
       }))
     };
@@ -1359,7 +1360,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.40',
+    appVersion: 'v37.41',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1500,6 +1501,7 @@ function applySettingsBackupPayload(parsed) {
               sellTaxRate: Number(a.sellTaxRate) || 0,
               taxLimit: Number(a.taxLimit) || 0,
               taxType: a.taxType || '',
+              isaType: a.isaType === 'seomin' ? 'seomin' : (a.isaType === 'general' ? 'general' : ''),
               baseCash: oldA ? (Number(oldA.baseCash) || 0) : 0,
               baseYtdDeposit: oldA ? (Number(oldA.baseYtdDeposit) || 0) : 0
             };
@@ -1811,7 +1813,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.40',
+    appVersion: 'v37.41',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },

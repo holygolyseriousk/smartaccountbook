@@ -1486,6 +1486,10 @@ function renderAssetDetailModal() {
         } else if (mInfo.taxType) {
           acctTaxBadge = `<span class="acct-tax-pill done">${mInfo.taxType}</span>`;
         }
+      } else if (mInfo && /ISA/i.test(`${acctName} ${mInfo.taxType || ''}`)) {
+        acctTaxBadge = mInfo.isaType === 'seomin'
+          ? `<span class="acct-tax-pill done">ISA 서민형 · 400만</span>`
+          : `<span class="acct-tax-pill">ISA 일반형 · 200만</span>`;
       }
       const isCmaAcct = /CMA|RP/i.test(`${acctName} ${(mInfo && mInfo.productName) || ''}`);
       const cmaSyncBtn = (activeHashtagFilter === 'ALL' && mInfo && isCmaAcct)
@@ -2615,6 +2619,11 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
   const isPensionAcct = !!((groupObj && groupObj.type === 'pension') || (mInfo && mInfo.isPension) || (invAcc && invAcc.isPension));
   const isGoldSpotAcct = typeof isGoldSpotInvestAccount === 'function' ? isGoldSpotInvestAccount(invAcc, null) : false;
   const isTaxExemptAcct = typeof isTaxExemptInvestAccount === 'function' ? isTaxExemptInvestAccount(invAcc, null) : isPensionAcct;
+  const isIsaAcct = (typeof classifySecAccountTaxBucket === 'function'
+    ? classifySecAccountTaxBucket(invAcc, { account: acctName, productName: (invAcc && invAcc.productName) || '' }) === 'isa'
+    : /ISA/i.test(`${acctName} ${(invAcc && invAcc.productName) || ''}`));
+  const isaTypeRaw = (invAcc && invAcc.isaType) || (mInfo && mInfo.isaType) || '';
+  const isaType = isaTypeRaw === 'seomin' ? 'seomin' : 'general';
 
   const allAcctTxs = (state.secTransactions || [])
     .filter(tx => tx && tx.institution === instName && tx.account === acctName
@@ -2931,10 +2940,146 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
 
   const recent10 = allAcctTxs.slice().reverse().slice(0, 10);
 
+  // v37.41: ISA 계좌 전용 손익통산 · 비과세 한도 추정 계산
+  let isaNetting = null;
+  if (isIsaAcct) {
+    const bondItemSet = new Set();
+    const etfFundItemSet = new Set();
+    const bondNameRe = /(캐피탈|국고채|국채|회사채|금융채|단기채|전단채|특수채|지방채|산금채|중금채|카드\d|증권\d|금융\d|할부\d|은행\d)/i;
+    const isEtfOrFundName = (nm, ticker, isFundFlag) => {
+      if (isFundFlag) return true;
+      if (ticker && typeof parseKrFundCode === 'function' && parseKrFundCode(ticker)) return true;
+      if (typeof isEtfStockName === 'function' && isEtfStockName(nm)) return true;
+      return /(ETF|ETN|펀드)/i.test(String(nm || ''));
+    };
+
+    grpItems.forEach(it => {
+      if (!it || it.institution !== instName || it.account !== acctName || !it.name) return;
+      const tagsStr = Array.isArray(it.tags) ? it.tags.join(' ') : '';
+      const isEF = isEtfOrFundName(it.name, it.ticker, it.isFund);
+      if (isEF) etfFundItemSet.add(it.name);
+      if (!isEF && (tagsStr.includes('채권') || bondNameRe.test(it.name))) {
+        bondItemSet.add(it.name);
+      }
+    });
+    allAcctTxs.forEach(tx => {
+      const nm = String(tx.itemName || '').trim();
+      if (!nm) return;
+      const isEF = isEtfOrFundName(nm, tx.ticker, tx.isFund);
+      if (isEF) etfFundItemSet.add(nm);
+      const incKind = tx.txType === 'dividend' && typeof getSecIncomeKind === 'function'
+        ? getSecIncomeKind(tx)
+        : (tx.incomeKind || 'dividend');
+      if (!isEF && (incKind === 'bond_interest' || bondNameRe.test(nm))) {
+        bondItemSet.add(nm);
+      }
+    });
+
+    let rpInt = 0;
+    let depInt = 0;
+    let bondCommonInt = 0;
+    let stockDiv = 0;
+    let etfDiv = 0;
+    let stockTradeNet = 0;
+    let stockSellCnt = 0;
+    let etfTradeNet = 0;
+    let etfSellCnt = 0;
+    const bondItemMap = new Map(); // name -> { rawInt, realized }
+    const ensureBondItem = (nm) => {
+      if (!bondItemMap.has(nm)) bondItemMap.set(nm, { rawInt: 0, realized: 0 });
+      return bondItemMap.get(nm);
+    };
+
+    allAcctTxs.forEach(tx => {
+      const nm = String(tx.itemName || '').trim();
+      if (tx.txType === 'dividend') {
+        const amt = Number(tx.amount) || 0;
+        if (!(amt > 0)) return;
+        const incKind = typeof getSecIncomeKind === 'function' ? getSecIncomeKind(tx) : (tx.incomeKind || 'dividend');
+        if (incKind === 'rp_interest') {
+          rpInt += amt;
+        } else if (incKind === 'deposit_interest') {
+          depInt += amt;
+        } else if (incKind === 'bond_interest' || (nm && bondItemSet.has(nm))) {
+          if (nm) ensureBondItem(nm).rawInt += amt;
+          else bondCommonInt += amt;
+        } else {
+          if (nm && etfFundItemSet.has(nm)) etfDiv += amt;
+          else stockDiv += amt;
+        }
+      } else if (tx.txType === 'sell') {
+        const rg = Number(tx._realizedGain) || 0;
+        if (nm && bondItemSet.has(nm)) {
+          ensureBondItem(nm).realized += rg;
+        } else if (nm && etfFundItemSet.has(nm)) {
+          etfTradeNet += rg;
+          etfSellCnt += 1;
+        } else {
+          stockTradeNet += rg;
+          stockSellCnt += 1;
+        }
+      }
+    });
+
+    let bondIntRaw = bondCommonInt;
+    let bondIntEst = bondCommonInt;
+    let bondRealizedSum = 0;
+    bondItemMap.forEach(b => {
+      bondIntRaw += b.rawInt;
+      bondRealizedSum += b.realized;
+      // 단기채 경과이자 상쇄 반영: 실현손실(음수)만 이자에서 차감, 할인채 상환차익(양수)은 비과세 제외
+      bondIntEst += Math.max(0, b.rawInt + Math.min(0, b.realized));
+    });
+    const bondAdjAmt = Math.max(0, Math.round(bondIntRaw - bondIntEst));
+
+    rpInt = Math.round(rpInt);
+    depInt = Math.round(depInt);
+    bondIntRaw = Math.round(bondIntRaw);
+    bondIntEst = Math.round(bondIntEst);
+    bondRealizedSum = Math.round(bondRealizedSum);
+    stockDiv = Math.round(stockDiv);
+    etfDiv = Math.round(etfDiv);
+    stockTradeNet = Math.round(stockTradeNet);
+    etfTradeNet = Math.round(etfTradeNet);
+
+    // 국내 상장주식 매매: 순이익(+)은 비과세 제외, 순손실(-)만 손익통산 차감
+    const stockTradeTaxable = Math.min(0, stockTradeNet);
+    const interestTotal = rpInt + bondIntEst + depInt;
+    const dividendTotal = stockDiv + etfDiv;
+    const tradeNetting = stockTradeTaxable + etfTradeNet;
+    const rawNetProfit = interestTotal + dividendTotal + tradeNetting;
+    const taxableNet = Math.max(0, rawNetProfit);
+
+    const taxFreeLimit = isaType === 'seomin' ? 4000000 : 2000000;
+    const usedPct = taxFreeLimit > 0 ? (taxableNet / taxFreeLimit) * 100 : 0;
+    const remaining = Math.max(0, taxFreeLimit - taxableNet);
+    const excess = Math.max(0, taxableNet - taxFreeLimit);
+    const estIsaTax = Math.round(excess * 0.099);
+    const domRatePct = typeof getEffectiveTaxRates === 'function' ? (getEffectiveTaxRates().domDividendTaxPct || 15.4) : 15.4;
+    const estNormalTax = Math.round(taxableNet * (domRatePct / 100));
+    const estTaxSaved = Math.max(0, estNormalTax - estIsaTax);
+
+    isaNetting = {
+      isaType,
+      isaTypeLabel: isaType === 'seomin' ? '서민형' : '일반형',
+      taxFreeLimit,
+      rpInt, depInt,
+      bondIntRaw, bondIntEst, bondAdjAmt, bondRealizedSum,
+      interestTotal,
+      stockDiv, etfDiv, dividendTotal,
+      stockTradeNet, stockTradeTaxable, stockSellCnt,
+      etfTradeNet, etfSellCnt, tradeNetting,
+      rawNetProfit, taxableNet,
+      usedPct, remaining, excess,
+      estIsaTax, domRatePct, estNormalTax, estTaxSaved
+    };
+  }
+
   return {
     instName, acctName,
     productName: (invAcc && invAcc.productName) || (mInfo && mInfo.productName) || '',
     isForeignAcct, isPensionAcct, isGoldSpotAcct, isTaxExemptAcct,
+    isIsaAcct, isaType, isaNetting,
     taxLimit: mInfo ? (Number(mInfo.taxLimit) || 0) : 0,
     ytdDeposit: mInfo ? (Number(mInfo.ytdDeposit) || 0) : 0,
     includeTaxCredit: mInfo ? (mInfo.includeTaxCredit !== false) : false,
@@ -3048,6 +3193,32 @@ function buildAccountYearlyChartSVG(yearlyRows) {
   `;
 }
 
+function updateAccountIsaTypeInRegistry(instName, acctName, nextIsaType) {
+  const safeType = nextIsaType === 'seomin' ? 'seomin' : 'general';
+  let found = false;
+  (state.accountHierarchy || []).forEach(inst => {
+    if (inst.isCardCompany || inst.name !== instName) return;
+    (inst.products || []).forEach(prod => {
+      (prod.accounts || []).forEach(acc => {
+        if (acc.name === acctName) {
+          acc.isaType = safeType;
+          found = true;
+        }
+      });
+    });
+  });
+  (state.investAccounts || []).forEach(inv => {
+    if (inv.institution === instName && inv.account === acctName) {
+      inv.isaType = safeType;
+      found = true;
+    }
+  });
+  if (typeof syncAccountRegistryToApp === 'function') syncAccountRegistryToApp(state);
+  if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+  if (typeof saveState === 'function') saveState();
+  return found;
+}
+
 function openAccountAnalysisModal(catId, instName, acctName) {
   if (!instName || !acctName) return;
   activeAcctModalTarget = { catId, instName, acctName };
@@ -3083,7 +3254,8 @@ function renderAccountAnalysisModal() {
   if (data.isForeignAcct) badgeChips.push(`<span class="inline-htag">해외/USD</span>`);
   if (data.isGoldSpotAcct) badgeChips.push(`<span class="inline-htag">금현물 · 비과세</span>`);
   else if (data.isPensionAcct) badgeChips.push(`<span class="inline-htag">${data.includeTaxCredit ? '세액공제 포함' : '세액공제 제외'}</span>`);
-  else if (data.isTaxExemptAcct) badgeChips.push(`<span class="inline-htag">비과세/ISA</span>`);
+  else if (data.isIsaAcct) badgeChips.push(`<span class="inline-htag">ISA ${data.isaType === 'seomin' ? '서민형 (400만)' : '일반형 (200만)'}</span>`);
+  else if (data.isTaxExemptAcct) badgeChips.push(`<span class="inline-htag">비과세</span>`);
   if (data.productName && data.productName !== data.acctName) {
     badgeChips.push(`<span class="acct-badge">${escAcctHtml(data.productName)}</span>`);
   }
@@ -3267,6 +3439,138 @@ function renderAccountAnalysisModal() {
     ? ` · 연말정산 납입 ${fmtManwon(data.ytdDeposit, false)} / 한도 ${fmtManwon(data.taxLimit)}`
     : '';
 
+  // v37.41: ISA 손익통산 · 비과세 한도 추정 카드 HTML
+  let isaNettingCardHtml = '';
+  if (data.isIsaAcct && data.isaNetting) {
+    const n = data.isaNetting;
+    const barPct = Math.min(100, Math.max(0, n.usedPct));
+    const gaugeCol = n.excess > 0 ? 'var(--col-expense)' : (n.usedPct >= 85 ? 'var(--col-debt)' : 'var(--col-teal)');
+    const statusTxt = n.excess > 0
+      ? `비과세 한도 초과 (+${fmtNum(n.excess)}원 → 9.9% 분리과세)`
+      : `비과세 한도 내 (${fmtNum(n.remaining)}원 여유)`;
+    const bondTip = n.bondAdjAmt > 0
+      ? ` title="원장 채권이자 ${fmtNum(n.bondIntRaw)}원 − 경과이자·차손 보정 ${fmtNum(n.bondAdjAmt)}원"`
+      : '';
+    const bondSub = n.bondAdjAmt > 0
+      ? ` <span style="font-size:10px; color:var(--text-muted); font-weight:600;">(원장 ${fmtCompact(n.bondIntRaw)} − 보정 ${fmtCompact(n.bondAdjAmt)})</span>`
+      : '';
+    const stockTradeNote = n.stockTradeNet > 0
+      ? `<span class="acct-isa-excl-pill">비과세 제외</span>`
+      : (n.stockTradeNet < 0 ? `<span class="acct-isa-excl-pill" style="color:var(--down); border-color:color-mix(in srgb, var(--down) 30%, var(--border));">손실 통산</span>` : '');
+    const stockTradeValHtml = n.stockSellCnt > 0
+      ? `<span style="color:${n.stockTradeNet > 0 ? 'var(--text-muted)' : pnlToneClass(n.stockTradeNet) === 'pnl-neg' ? 'var(--down)' : 'var(--text-muted)'}; font-weight:700;">${profitSign(n.stockTradeNet)}${fmtNum(Math.abs(n.stockTradeNet))}원</span>${stockTradeNote}`
+      : '<span class="pnl-zero">-</span>';
+    const etfTradeValHtml = n.etfSellCnt > 0
+      ? `<span class="${pnlToneClass(n.etfTradeNet)}">${profitSign(n.etfTradeNet)}${fmtNum(Math.abs(n.etfTradeNet))}원</span>`
+      : '<span class="pnl-zero">-</span>';
+
+    isaNettingCardHtml = `
+      <div class="acct-isa-card">
+        <div class="acct-isa-head">
+          <span class="acct-isa-title">
+            <span>🛡️ ISA 손익통산 · 비과세 한도</span>
+            <span class="acct-isa-est-pill">가계부 추정치</span>
+          </span>
+          <div class="acct-isa-type-seg" role="group" aria-label="ISA 유형 선택">
+            <button type="button" class="acct-isa-type-btn ${n.isaType === 'general' ? 'active' : ''}" data-set-isa-type="general">일반형 200만</button>
+            <button type="button" class="acct-isa-type-btn ${n.isaType === 'seomin' ? 'active' : ''}" data-set-isa-type="seomin">서민형 400만</button>
+          </div>
+        </div>
+
+        <div class="acct-isa-gauge-top">
+          <span>과세대상 순이익 (추정) / ${n.isaTypeLabel} ${fmtCompact(n.taxFreeLimit)}원</span>
+          <span style="color:${gaugeCol};">${n.usedPct.toFixed(1)}% (${fmtNum(n.taxableNet)}원)</span>
+        </div>
+        <div class="acct-isa-gauge-track">
+          <div class="acct-isa-gauge-fill" style="width:${barPct.toFixed(1)}%; background:${gaugeCol};"></div>
+        </div>
+        <div class="acct-isa-gauge-sub">
+          <span style="color:${gaugeCol};">${statusTxt}</span>
+          <span>초과분 9.9% 분리과세 (종소세·건보료 제외)</span>
+        </div>
+
+        <div class="acct-isa-kpis">
+          <div class="acct-isa-kpi">
+            <div class="acct-isa-kpi-lbl">손익통산 과표 (추정)</div>
+            <div class="acct-isa-kpi-val" style="color:var(--col-teal);">${fmtNum(n.taxableNet)}원</div>
+            <div class="acct-isa-kpi-sub">${n.rawNetProfit < 0 ? `누적 순손실 ${fmtNum(n.rawNetProfit)}원` : `이자 ${fmtCompact(n.interestTotal)} + 배당 ${fmtCompact(n.dividendTotal)}${n.tradeNetting !== 0 ? ` + 통산 ${profitSign(n.tradeNetting)}${fmtCompact(Math.abs(n.tradeNetting))}` : ''}`}</div>
+          </div>
+          <div class="acct-isa-kpi">
+            <div class="acct-isa-kpi-lbl">ISA 예상세액 (9.9%)</div>
+            <div class="acct-isa-kpi-val" style="color:${n.estIsaTax > 0 ? 'var(--col-expense)' : 'var(--col-income)'};">${fmtNum(n.estIsaTax)}원</div>
+            <div class="acct-isa-kpi-sub">${n.excess > 0 ? `초과 ${fmtNum(n.excess)}원 × 9.9%` : '비과세 한도 내 0원'}</div>
+          </div>
+          <div class="acct-isa-kpi">
+            <div class="acct-isa-kpi-lbl">일반계좌(${n.domRatePct}%) 대비 절세</div>
+            <div class="acct-isa-kpi-val" style="color:var(--col-income);">+${fmtNum(n.estTaxSaved)}원</div>
+            <div class="acct-isa-kpi-sub">일반 과세 시 약 ${fmtNum(n.estNormalTax)}원</div>
+          </div>
+        </div>
+
+        <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:9px;">
+          <table class="detail-table" style="min-width:420px;">
+            <thead>
+              <tr>
+                <th>구분</th>
+                <th style="text-align:left;">세부 항목</th>
+                <th>금액 (추정)</th>
+                <th>ISA 과표 반영</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="td-main" rowspan="3" style="vertical-align:middle;">이자소득</td>
+                <td style="text-align:left;">RP · CMA 이자</td>
+                <td>${n.rpInt > 0 ? `+${fmtNum(n.rpInt)}원` : '0원'}</td>
+                <td>${fmtNum(n.rpInt)}원</td>
+              </tr>
+              <tr>
+                <td style="text-align:left;"${bondTip}>채권 이자 (경과이자 보정)${bondSub}</td>
+                <td${bondTip}>${n.bondIntEst > 0 ? `+${fmtNum(n.bondIntEst)}원` : '0원'}</td>
+                <td${bondTip}>${fmtNum(n.bondIntEst)}원</td>
+              </tr>
+              <tr>
+                <td style="text-align:left;">예탁금이용료</td>
+                <td>${n.depInt > 0 ? `+${fmtNum(n.depInt)}원` : '0원'}</td>
+                <td>${fmtNum(n.depInt)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main" rowspan="2" style="vertical-align:middle;">배당소득</td>
+                <td style="text-align:left;">상장주식 배당</td>
+                <td style="color:var(--col-purple); font-weight:700;">${n.stockDiv > 0 ? `+${fmtNum(n.stockDiv)}원` : '0원'}</td>
+                <td>${fmtNum(n.stockDiv)}원</td>
+              </tr>
+              <tr>
+                <td style="text-align:left;">ETF · ETN · 펀드 분배금</td>
+                <td style="color:var(--col-purple); font-weight:700;">${n.etfDiv > 0 ? `+${fmtNum(n.etfDiv)}원` : '0원'}</td>
+                <td>${fmtNum(n.etfDiv)}원</td>
+              </tr>
+              <tr>
+                <td class="td-main" rowspan="2" style="vertical-align:middle;">매매통산</td>
+                <td style="text-align:left;">국내 상장주식 매매</td>
+                <td>${stockTradeValHtml}</td>
+                <td class="${n.stockTradeTaxable < 0 ? 'pnl-neg' : 'pnl-zero'}">${n.stockTradeTaxable < 0 ? `${fmtNum(n.stockTradeTaxable)}원` : '0원 (제외)'}</td>
+              </tr>
+              <tr>
+                <td style="text-align:left;">ETF · ETN · 펀드 매매</td>
+                <td>${etfTradeValHtml}</td>
+                <td class="${n.etfTradeNet !== 0 ? pnlToneClass(n.etfTradeNet) : 'pnl-zero'}">${n.etfTradeNet !== 0 ? `${profitSign(n.etfTradeNet)}${fmtNum(Math.abs(n.etfTradeNet))}원` : '0원'}</td>
+              </tr>
+              <tr class="acct-total-row">
+                <td colspan="2" style="text-align:left;">ISA 손익통산 합계 (추정)</td>
+                <td style="color:var(--text-muted); font-size:11px;">한도 ${fmtCompact(n.taxFreeLimit)}원</td>
+                <td style="color:${gaugeCol};">${fmtNum(n.taxableNet)}원</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="acct-isa-note">
+          ※ 채권은 <strong>이자 + 실현손실(−)</strong>로 경과이자를 보정해 추정하며, 국내 주식형 ETF 비과세 매매차익·할증채 순차손·결제일(T+1) 차이로 증권사 최종 과표와 소폭 차이가 날 수 있습니다.
+        </div>
+      </div>
+    `;
+  }
+
   body.innerHTML = `
     <div class="stock-hero-meta">
       <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
@@ -3307,6 +3611,8 @@ function renderAccountAnalysisModal() {
       <div class="detail-stat"><div class="detail-stat-label">누적 비용 (수수료·세금)</div><div class="detail-stat-val" style="color:var(--text-sub);">${fmtNum(data.totalFeesAndTaxes)}원</div></div>
     </div>
     ${(data.totalDeposit > 0 || data.totalWithdraw > 0 || feeTaxParts.length) ? `<div style="font-size:10.5px; color:var(--text-muted); margin:-4px 2px 10px; font-weight:600; font-variant-numeric:tabular-nums;">입금 ${fmtNum(data.totalDeposit)}원 · 출금 ${fmtNum(data.totalWithdraw)}원 · 예수금 ${fmtNum(data.cash)}원${feeTaxParts.length ? ` · ${feeTaxParts.join(' / ')}` : ''}${data.totalDivTax > 0 ? ' (배당금은 세후 기준)' : ''}</div>` : ''}
+
+    ${isaNettingCardHtml}
 
     <div class="stock-sec-block">
       <div class="stock-sec-title">
@@ -3390,6 +3696,20 @@ function renderAccountAnalysisModal() {
     </div>
   `;
 
+  body.querySelectorAll('[data-set-isa-type]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextT = btn.dataset.setIsaType === 'seomin' ? 'seomin' : 'general';
+      if (data.isaType === nextT) return;
+      updateAccountIsaTypeInRegistry(instName, acctName, nextT);
+      if (typeof renderAssetDetailModal === 'function' && document.getElementById('assetDetailModal') && document.getElementById('assetDetailModal').classList.contains('open')) {
+        renderAssetDetailModal();
+      } else {
+        renderAccountAnalysisModal();
+      }
+      if (typeof renderSettings === 'function') renderSettings();
+      showToast(`'${acctName}' 계좌가 ISA ${nextT === 'seomin' ? '서민형 (비과세 400만)' : '일반형 (비과세 200만)'}으로 저장되었습니다.`);
+    });
+  });
   body.querySelectorAll('[data-acct-sort-key]').forEach(th => {
     th.addEventListener('click', () => {
       const k = th.dataset.acctSortKey;

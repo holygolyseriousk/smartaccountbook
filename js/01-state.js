@@ -558,8 +558,12 @@ function syncAccountRegistryToApp(targetState = state) {
         const isSec = !!acc.isSecurities || !!(cls && cls.isSecurities) || isFundAcc || isGoldSpotAcc;
         if (!isSec) return;
         const isPen = !!(cls && cls.isPension) || Number(acc.taxLimit) > 0 || (acc.name || '').includes('연금') || (acc.name || '').includes('IRP');
+        const isIsaAcc = /ISA/i.test(`${prod.name || ''} ${acc.name || ''} ${prodTags.join(' ')}`);
         const key = `${inst.name}|${acc.name}`;
         const prev = prevInvMap.get(key);
+        const resolvedIsaType = acc.isaType === 'seomin'
+          ? 'seomin'
+          : (acc.isaType === 'general' ? 'general' : (prev && prev.isaType ? prev.isaType : (isIsaAcc ? 'general' : '')));
         nextInvestAccounts.push({
           institution: inst.name,
           account: acc.name,
@@ -575,7 +579,8 @@ function syncAccountRegistryToApp(targetState = state) {
           baseCash: acc.baseCash !== undefined ? Number(acc.baseCash) : (prev ? Number(prev.baseCash || 0) : 0),
           taxLimit: Number(acc.taxLimit) || 0,
           baseYtdDeposit: acc.baseYtdDeposit !== undefined ? Number(acc.baseYtdDeposit) : (prev ? Number(prev.baseYtdDeposit || 0) : 0),
-          taxType: acc.taxType || (Number(acc.taxLimit) > 0 ? `세액공제 한도 ${typeof fmtCompact === 'function' ? fmtCompact(Number(acc.taxLimit)) : `${Math.round(Number(acc.taxLimit) / 10000)}만`}` : '')
+          taxType: acc.taxType || (Number(acc.taxLimit) > 0 ? `세액공제 한도 ${typeof fmtCompact === 'function' ? fmtCompact(Number(acc.taxLimit)) : `${Math.round(Number(acc.taxLimit) / 10000)}만`}` : ''),
+          isaType: isIsaAcc ? resolvedIsaType : ''
         });
       });
     });
@@ -1113,7 +1118,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.40'
+        appVersion: 'v37.41'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

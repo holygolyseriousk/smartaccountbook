@@ -936,6 +936,27 @@ function setAcctTaxCreditToggleUI(isOn, show = true) {
   if (note) note.style.display = show ? '' : 'none';
 }
 
+function isIsaLikeContext(prod, acctNameStr = '', targetAcc = null) {
+  if (targetAcc && (targetAcc.isaType === 'seomin' || targetAcc.isaType === 'general')) return true;
+  const pool = [
+    prod && prod.name,
+    prod ? normalizeHashtags(prod.hashtags).join(' ') : '',
+    acctNameStr
+  ].filter(Boolean).join(' ');
+  return /ISA/i.test(pool);
+}
+
+function setAcctIsaTypeUI(val, show = true) {
+  const safeVal = val === 'seomin' ? 'seomin' : 'general';
+  const wrap = document.getElementById('acctIsaTypeWrap');
+  const hidden = document.getElementById('acctIsaTypeVal');
+  if (hidden) hidden.value = safeVal;
+  if (wrap) wrap.style.display = show ? '' : 'none';
+  document.querySelectorAll('#acctIsaTypeSeg .svc-seg-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.isaType === safeVal);
+  });
+}
+
 function renderAcctSvcTargetLimitsEditor() {
   const box = document.getElementById('acctSvcTargetLimitsBox');
   if (!box) return;
@@ -1211,6 +1232,7 @@ function resetAcctModalEditState() {
     const autoSec = !!(pCls && pCls.isSecurities);
     const autoForeign = !!(prod && normalizeHashtags(prod.hashtags).some(t => t.includes('해외')));
     setAcctTaxCreditToggleUI(true, isPenCtx);
+    setAcctIsaTypeUI('general', isIsaLikeContext(prod, '', null));
     setAcctSecToggleUI(autoSec);
     setAcctForeignToggleUI(autoSec && autoForeign);
     if (autoSec) {
@@ -1364,6 +1386,11 @@ function renderAccountSettingsModal() {
     noWrap.style.display = '';
     lv3OptsArea.style.display = '';
     setAcctTaxCreditToggleUI(acctIncludeTaxCreditToggle, isPensionLikeContext(prod, prodCls));
+    const curEditAcc = acctModalEditingId && prod && Array.isArray(prod.accounts)
+      ? prod.accounts.find(a => a.id === acctModalEditingId)
+      : null;
+    const curIsaVal = (document.getElementById('acctIsaTypeVal') && document.getElementById('acctIsaTypeVal').value) || 'general';
+    setAcctIsaTypeUI(curIsaVal, isIsaLikeContext(prod, nameInput.value, curEditAcc));
     document.getElementById('acctTaxLimitWrap').style.display = (prodCls && prodCls.isPension) ? '' : 'none';
     captionEl.textContent = prodCls
       ? `상위 상품 자동분류: [${prodCls.sectionLabel}] ${prodCls.catName}${prodCls.subName ? ` › ${prodCls.subName}` : ''}`
@@ -1531,6 +1558,11 @@ function renderAccountSettingsModal() {
           ? `<span class="auto-class-pill missed">세액공제 한도 제외</span>`
           : `<span class="auto-class-pill asset">세액공제 한도 포함</span>`)
         : '';
+      const isaBadge = isIsaLikeContext(prod, item.name, item)
+        ? (item.isaType === 'seomin'
+          ? `<span class="auto-class-pill asset">ISA 서민형 · 400만</span>`
+          : `<span class="auto-class-pill sec">ISA 일반형 · 200만</span>`)
+        : '';
       const limitInfo = Number(item.taxLimit) > 0 ? ` · 세액공제 한도 ${fmtCompact(Number(item.taxLimit))}` : '';
       const noInfo = item.accountNo ? `계좌번호 ${item.accountNo}` : '계좌번호 미입력';
       return `
@@ -1538,6 +1570,7 @@ function renderAccountSettingsModal() {
           <div class="cat-mgr-main">
             <div class="cat-mgr-name-row">
               <span class="cat-mgr-name">${item.name}</span>
+              ${isaBadge}
               ${taxCreditBadge}
               ${secBadges}
             </div>
@@ -1696,6 +1729,7 @@ function renderAccountSettingsModal() {
       } else if (level === 3 && !isCardMode) {
         document.getElementById('acctModalNoInput').value = target.accountNo || '';
         setAcctTaxCreditToggleUI(target.includeTaxCredit !== false, isPensionLikeContext(prod, prodCls) || target.includeTaxCredit === false);
+        setAcctIsaTypeUI(target.isaType === 'seomin' ? 'seomin' : 'general', isIsaLikeContext(prod, target.name, target));
         const isSec = !!target.isSecurities || !!(prodCls && prodCls.isSecurities);
         setAcctSecToggleUI(isSec);
         setAcctForeignToggleUI(!!target.isForeign);
@@ -1783,12 +1817,27 @@ document.getElementById('acctModalNameInput').addEventListener('input', e => {
       setAcctCardCoToggleUI(true);
     }
   }
+  // v37.41: 계좌명에 'ISA' 입력 시 일반형/서민형 토글 즉시 표시
+  if (getAcctModalLevel() === 3) {
+    const instCur = getActiveAcctInst();
+    const prodCur = getActiveAcctProd();
+    if (!(instCur && instCur.isCardCompany)) {
+      const editAcc = acctModalEditingId && prodCur && Array.isArray(prodCur.accounts)
+        ? prodCur.accounts.find(a => a.id === acctModalEditingId)
+        : null;
+      const curVal = (document.getElementById('acctIsaTypeVal') && document.getElementById('acctIsaTypeVal').value) || 'general';
+      setAcctIsaTypeUI(curVal, isIsaLikeContext(prodCur, e.target.value, editAcc));
+    }
+  }
 });
 document.getElementById('acctIsCardCoToggleBtn').addEventListener('click', () => setAcctCardCoToggleUI(!acctIsCardCoToggle));
 document.getElementById('acctProdTagsInput').addEventListener('input', updateAcctProdTagPreviewAndChips);
 document.getElementById('acctTaxCreditToggleBtn').addEventListener('click', () => setAcctTaxCreditToggleUI(!acctIncludeTaxCreditToggle, true));
 document.getElementById('acctIsSecToggleBtn').addEventListener('click', () => setAcctSecToggleUI(!acctIsSecToggle));
 document.getElementById('acctIsForeignToggleBtn').addEventListener('click', () => setAcctForeignToggleUI(!acctIsForeignToggle));
+document.querySelectorAll('#acctIsaTypeSeg .svc-seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => setAcctIsaTypeUI(btn.dataset.isaType, true));
+});
 document.querySelectorAll('#acctCardBenefitTypeSeg .svc-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setAcctCardBenefitTypeUI(btn.dataset.cardBtype));
 });
@@ -1957,11 +2006,13 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
 
     const isPenAccount = isPensionLikeContext(prod, resolveProductClassification(prod.hashtags)) || acctIsSecToggle;
     const incTaxCredit = isPenAccount ? acctIncludeTaxCreditToggle : true;
+    const rawIsaType = (document.getElementById('acctIsaTypeVal') && document.getElementById('acctIsaTypeVal').value) === 'seomin' ? 'seomin' : 'general';
 
     if (acctModalEditingId) {
       const target = prod.accounts.find(a => a.id === acctModalEditingId);
       if (target) {
         const oldName = target.name;
+        const isIsaCtx = isIsaLikeContext(prod, name, target);
         target.name = name;
         target.accountNo = accountNo;
         target.includeTaxCredit = incTaxCredit;
@@ -1970,6 +2021,7 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         target.feeRate = feeRate;
         target.sellTaxRate = sellTaxRate;
         target.taxLimit = taxLimit;
+        target.isaType = isIsaCtx ? rawIsaType : '';
         if (oldName !== name) {
           (state.secTransactions || []).forEach(t => { if (t.institution === inst.name && t.account === oldName) t.account = name; });
           (state.incomeTransactions || []).forEach(t => { if (t.bank === inst.name && t.account === oldName) t.account = name; });
@@ -1990,6 +2042,7 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         sellTaxRate,
         taxLimit,
         taxType: taxLimit > 0 ? `세액공제 한도 ${fmtCompact(taxLimit)}` : '',
+        isaType: isIsaLikeContext(prod, name, null) ? rawIsaType : '',
         baseCash: 0,
         baseYtdDeposit: 0
       });
