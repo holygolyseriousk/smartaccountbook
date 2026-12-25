@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.40" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.40" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.40" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.40" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.40" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.40" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.41" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.41" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.41" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.41" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.41" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.41" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.40</span>
+      <span class="version-text">v37.41</span>
     </div>
   </header>
 
@@ -1924,6 +1924,19 @@
               연금저축·IRP 세액공제 한도(연 600만 / 합산 900만) 집계에 이 계좌 납입액을 포함할지 선택합니다. (과세제외·퇴직금 계좌는 제외)
             </div>
 
+            <!-- v37.41: ISA 계좌 전용 유형 선택 (일반형 200만 / 서민형 400만 양자택일) -->
+            <div id="acctIsaTypeWrap" style="display:none; margin-top:7px;">
+              <label style="display:block; font-size:11px; font-weight:800; color:var(--text-sub); margin-bottom:4px;">ISA 계좌 유형 (비과세 한도 선택)</label>
+              <div class="svc-seg" id="acctIsaTypeSeg">
+                <button type="button" class="svc-seg-btn active" data-isa-type="general">일반형 (비과세 200만)</button>
+                <button type="button" class="svc-seg-btn" data-isa-type="seomin">서민형 (비과세 400만)</button>
+              </div>
+              <input type="hidden" id="acctIsaTypeVal" value="general" />
+              <div style="font-size:10.5px; color:var(--text-muted); font-weight:600; margin-top:4px;">
+                계좌분석의 ISA 손익통산·비과세 한도 및 초과분(9.9% 분리과세) 추정에 자동 반영됩니다.
+              </div>
+            </div>
+
             <div id="acctSecOptsBox" class="acct-sec-opts-box" style="display:none;">
               <div style="font-size:11px; color:var(--text-muted); font-weight:700;">
                 ETF 매도 시 거래세는 0% 자동 적용되며, 일반 주식 매도 시 아래 제세금율이 적용됩니다. (금현물 계좌는 매매차익 비과세 · 거래세 0% 자동 적용)
@@ -2520,20 +2533,20 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.40"></script>
-  <script src="js/02-ledger-utils.js?v=37.40"></script>
-  <script src="js/03-dashboard.js?v=37.40"></script>
-  <script src="js/04-analysis.js?v=37.40"></script>
-  <script src="js/05-invest.js?v=37.40"></script>
-  <script src="js/06-input-expense.js?v=37.40"></script>
-  <script src="js/07-input-income-payroll.js?v=37.40"></script>
-  <script src="js/08-input-asset-debt.js?v=37.40"></script>
-  <script src="js/09-input-securities.js?v=37.40"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.40"></script>
-  <script src="js/11-settings-user-data.js?v=37.40"></script>
-  <script src="js/13-cashflow.js?v=37.40"></script>
-  <script src="js/14-debt-analysis.js?v=37.40"></script>
-  <script src="js/15-fire-insights.js?v=37.40"></script>
-  <script src="js/12-app-init.js?v=37.40"></script>
+  <script src="js/01-state.js?v=37.41"></script>
+  <script src="js/02-ledger-utils.js?v=37.41"></script>
+  <script src="js/03-dashboard.js?v=37.41"></script>
+  <script src="js/04-analysis.js?v=37.41"></script>
+  <script src="js/05-invest.js?v=37.41"></script>
+  <script src="js/06-input-expense.js?v=37.41"></script>
+  <script src="js/07-input-income-payroll.js?v=37.41"></script>
+  <script src="js/08-input-asset-debt.js?v=37.41"></script>
+  <script src="js/09-input-securities.js?v=37.41"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.41"></script>
+  <script src="js/11-settings-user-data.js?v=37.41"></script>
+  <script src="js/13-cashflow.js?v=37.41"></script>
+  <script src="js/14-debt-analysis.js?v=37.41"></script>
+  <script src="js/15-fire-insights.js?v=37.41"></script>
+  <script src="js/12-app-init.js?v=37.41"></script>
 </body>
 </html>
