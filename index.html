@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.36" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.36" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.36" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.36" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.36" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.36" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.37" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.37" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.37" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.37" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.37" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.37" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.36</span>
+      <span class="version-text">v37.37</span>
     </div>
   </header>
 
@@ -763,6 +763,11 @@
                 <input type="text" inputmode="decimal" data-comma-input="dec" id="secDivUnitInput" placeholder="예: 500" style="text-align:right; font-variant-numeric:tabular-nums;" />
                 <button type="button" id="secDivLookupBtn" class="ticker-lookup-btn" title="티커로 최근 주당 배당금 조회">배당조회</button>
               </div>
+            </div>
+
+            <div class="field sec-div-only sec-div-stock-only" style="display:none;">
+              <label id="secDivTaxLabel">배당 원천징수세액 (자동 · 원)</label>
+              <input type="text" inputmode="decimal" data-comma-input="dec" id="secDivTaxInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums;" />
             </div>
 
             <!-- 연금계좌 출금 전용: 연금수령 연동 및 과세 재원 구분 (v36.64) -->
@@ -1507,9 +1512,9 @@
             <svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
           </div>
           <div class="settings-tile-body">
-            <div class="settings-tile-title">임대 전환율</div>
-            <div class="settings-tile-desc">보증금 전월세전환율</div>
-            <span class="settings-tile-badge" id="tileRentSummary">연 4.5%</span>
+            <div class="settings-tile-title">세율 · 기준비율</div>
+            <div class="settings-tile-desc">배당·이자세율 · 종소세 · 전환율</div>
+            <span class="settings-tile-badge" id="tileRentSummary">15.4% · 15% · 4.5%</span>
           </div>
         </button>
 
@@ -1985,30 +1990,91 @@
     </div>
   </div>
 
-  <!-- SETTINGS MODAL 3: RENT CONVERSION RATE -->
+  <!-- SETTINGS MODAL 3: TAX RATES & REFERENCE RATIOS (v37.37) -->
   <div id="rentRateSettingsModal" class="modal-backdrop" role="dialog" aria-modal="true">
-    <div class="modal-window" style="max-width:460px;">
+    <div class="modal-window" style="max-width:540px;">
       <div class="modal-header" style="--modal-accent: var(--col-purple);">
         <div class="modal-title-wrap">
-          <span class="modal-tag">임대 설정</span>
-          <span class="modal-title">임대보증금 전월세전환율</span>
+          <span class="modal-tag">세율 · 기준비율</span>
+          <span class="modal-title">세율 · 기준비율 설정</span>
         </div>
         <button type="button" class="modal-close" id="closeRentSettingsModal">&times;</button>
       </div>
       <div class="modal-body">
-        <div style="font-size:12px; color:var(--text-sub); margin-bottom:12px; line-height:1.45;">
-          부채 탭에서 <strong>임대보증금</strong>을 입력할 때 자동 적용되는 기본 전월세전환율입니다.<br/>
-          계산된 전환금은 매달 계약일에 <strong>장부상 가상 임대수익</strong>으로 자동 반영됩니다.
+        <div style="font-size:12px; color:var(--text-sub); margin-bottom:12px; line-height:1.48;">
+          배당·이자 원천징수세율, 금융소득종합과세 기준금액, 전월세전환율을 한곳에서 관리합니다.<br/>
+          세법 개정 시 여기에서 비율만 수정하면 증권 배당·예적금 이자·연말정산 분석에 자동 반영됩니다.
         </div>
-        <div class="fee-setting-row" style="grid-template-columns: 1.4fr 1fr auto;">
-          <div class="fee-acct-name">
-            <strong>기본 전월세전환율 (연 %)</strong>
+
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <div class="fee-setting-row" style="grid-template-columns: 1.55fr 1fr;">
+            <div class="fee-acct-name">
+              <strong>국내 배당·이자 원천징수세율 (%)</strong>
+              <span style="display:block; font-size:10.5px; color:var(--text-muted); font-weight:600;">국내 일반계좌 배당 · 일반 예적금 이자 (ISA·연금 0%)</span>
+            </div>
+            <div>
+              <input type="number" step="0.1" min="0" max="100" id="setDomDivTaxRateInput" value="15.4" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
           </div>
-          <div>
-            <input type="number" step="0.1" min="0" id="setRentConvRateInput" value="4.5" />
+
+          <div class="fee-setting-row" style="grid-template-columns: 1.55fr 1fr;">
+            <div class="fee-acct-name">
+              <strong>해외 배당 원천징수세율 (%)</strong>
+              <span style="display:block; font-size:10.5px; color:var(--text-muted); font-weight:600;">해외계좌(USD) 배당 자동 차감 · 센트($0.01) 미만 절사</span>
+            </div>
+            <div>
+              <input type="number" step="0.1" min="0" max="100" id="setForDivTaxRateInput" value="15" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
           </div>
-          <div class="fee-save-wrap">
-            <button type="button" class="btn-mini accent" id="saveRentConvRateBtn">저장</button>
+
+          <div class="fee-setting-row" style="grid-template-columns: 1.55fr 1fr;">
+            <div class="fee-acct-name">
+              <strong>예적금 저율과세(세금우대) 세율 (%)</strong>
+              <span style="display:block; font-size:10.5px; color:var(--text-muted); font-weight:600;">농특세 등 세금우대 예적금 만기 세후이자 계산</span>
+            </div>
+            <div>
+              <input type="number" step="0.1" min="0" max="100" id="setLowDepTaxRateInput" value="1.4" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
+          </div>
+
+          <div class="fee-setting-row" style="grid-template-columns: 1.55fr 1fr;">
+            <div class="fee-acct-name">
+              <strong>금융소득종합과세 기준금액 (원)</strong>
+              <span style="display:block; font-size:10.5px; color:var(--text-muted); font-weight:600;">연간 이자·배당 세전 합계 종합과세 판정 기준선</span>
+            </div>
+            <div>
+              <input type="text" inputmode="numeric" data-comma-input="int" id="setFinTaxThresholdInput" value="20,000,000" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
+          </div>
+
+          <div class="fee-setting-row" style="grid-template-columns: 1.55fr 1fr;">
+            <div class="fee-acct-name">
+              <strong>기본 전월세전환율 (연 %)</strong>
+              <span style="display:block; font-size:10.5px; color:var(--text-muted); font-weight:600;">임대보증금 등록 시 적용되는 장부상 가상 임대수익률</span>
+            </div>
+            <div>
+              <input type="number" step="0.1" min="0" max="100" id="setRentConvRateInput" value="4.5" style="text-align:right; font-variant-numeric:tabular-nums;" />
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:12px; padding-top:10px; border-top:1px solid var(--border);">
+          <button type="button" class="btn-mini" id="resetTaxRatesDefaultBtn">법정 기본값 복원</button>
+          <button type="button" class="btn-mini accent" id="saveRentConvRateBtn" style="padding:6px 14px; font-size:12px;">세율 · 기준비율 저장</button>
+        </div>
+
+        <!-- v37.37: 기존 미차감 배당 내역 원천징수 일괄 보정 -->
+        <div style="margin-top:14px; padding:11px 12px; background:var(--surface-2); border:1px solid var(--border); border-left:3.5px solid var(--col-asset); border-radius:11px;">
+          <div style="font-size:12px; font-weight:800; color:var(--text); margin-bottom:4px;">🔧 기존 배당 내역 원천징수 일괄 보정</div>
+          <div style="font-size:11px; color:var(--text-sub); line-height:1.45; margin-bottom:8px;">
+            과거에 세전 금액으로 입력된 과세 계좌 주식배당에 위 세율(해외 센트절사 · 국내 10원절사)을 일괄 적용합니다.<br/>
+            <span style="color:var(--text-muted);">ISA·연금·IRP 계좌와 이미 세금이 반영된 내역은 자동으로 건너뛰며, 필요 시 되돌릴 수 있습니다.</span>
+          </div>
+          <div id="retroDivTaxPreviewBox" style="font-size:11.5px; font-weight:700; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:7px 9px; margin-bottom:9px; font-variant-numeric:tabular-nums;"></div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end;">
+            <button type="button" class="btn-mini" id="undoRetroDivTaxBtn" style="display:none;">직전 일괄 보정 되돌리기</button>
+            <button type="button" class="btn-mini accent" id="applyRetroForDivTaxBtn">해외배당 세후 일괄 보정</button>
+            <button type="button" class="btn-mini" id="applyRetroAllDivTaxBtn">국내+해외 일반계좌 일괄 보정</button>
           </div>
         </div>
       </div>
@@ -2195,7 +2261,7 @@
           <div class="cat-editor-box" style="margin-bottom:0;">
             <div style="font-size:13px; font-weight:800; margin-bottom:4px;">설정 초기화</div>
             <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px;">
-              저장된 계좌·카드·분류·사용자·연말정산·임대전환율 설정 데이터를 모두 삭제(초기화)합니다. 백업본으로 다시 복원할 때 사용하세요.
+              저장된 계좌·카드·분류·사용자·연말정산·세율·기준비율 설정 데이터를 모두 삭제(초기화)합니다. 백업본으로 다시 복원할 때 사용하세요.
             </div>
             <button type="button" id="resetDataBtn" class="btn-primary" style="width:100%; background:var(--col-slate); border-color:var(--col-slate);">설정 초기화 (저장된 설정 모두 삭제)</button>
           </div>
@@ -2440,20 +2506,20 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.36"></script>
-  <script src="js/02-ledger-utils.js?v=37.36"></script>
-  <script src="js/03-dashboard.js?v=37.36"></script>
-  <script src="js/04-analysis.js?v=37.36"></script>
-  <script src="js/05-invest.js?v=37.36"></script>
-  <script src="js/06-input-expense.js?v=37.36"></script>
-  <script src="js/07-input-income-payroll.js?v=37.36"></script>
-  <script src="js/08-input-asset-debt.js?v=37.36"></script>
-  <script src="js/09-input-securities.js?v=37.36"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.36"></script>
-  <script src="js/11-settings-user-data.js?v=37.36"></script>
-  <script src="js/13-cashflow.js?v=37.36"></script>
-  <script src="js/14-debt-analysis.js?v=37.36"></script>
-  <script src="js/15-fire-insights.js?v=37.36"></script>
-  <script src="js/12-app-init.js?v=37.36"></script>
+  <script src="js/01-state.js?v=37.37"></script>
+  <script src="js/02-ledger-utils.js?v=37.37"></script>
+  <script src="js/03-dashboard.js?v=37.37"></script>
+  <script src="js/04-analysis.js?v=37.37"></script>
+  <script src="js/05-invest.js?v=37.37"></script>
+  <script src="js/06-input-expense.js?v=37.37"></script>
+  <script src="js/07-input-income-payroll.js?v=37.37"></script>
+  <script src="js/08-input-asset-debt.js?v=37.37"></script>
+  <script src="js/09-input-securities.js?v=37.37"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.37"></script>
+  <script src="js/11-settings-user-data.js?v=37.37"></script>
+  <script src="js/13-cashflow.js?v=37.37"></script>
+  <script src="js/14-debt-analysis.js?v=37.37"></script>
+  <script src="js/15-fire-insights.js?v=37.37"></script>
+  <script src="js/12-app-init.js?v=37.37"></script>
 </body>
 </html>
