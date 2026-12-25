@@ -1,4 +1,4 @@
-/* js/11-settings-user-data.js — 설정: 사용자 관리, 임대 전환율, Gemini API 키 설정, 데이터 백업·복원·초기화 */
+/* js/11-settings-user-data.js — 설정: 사용자 관리, 세율·기준비율, Gemini API 키 설정, 데이터 백업·복원·초기화 */
 
 /* ================= 5-C. USER MANAGEMENT MODAL (사용자 등록 · 수정 · 삭제 · 순서변경) ================= */
 let userModalEditingId = null;
@@ -979,7 +979,7 @@ document.getElementById('clearAllDataBtn').addEventListener('click', async () =>
 });
 
 document.getElementById('resetDataBtn').addEventListener('click', async () => {
-  if (!confirm('저장된 모든 설정 데이터(계좌·카드·분류·사용자·연말정산·임대전환율)를 삭제하시겠습니까?')) return;
+  if (!confirm('저장된 모든 설정 데이터(계좌·카드·분류·사용자·연말정산·세율·기준비율)를 삭제하시겠습니까?')) return;
   clearSavedSettingsOnly(state);
   const saveRes = typeof flushSaveState === 'function' ? await flushSaveState({ forceToast: true }) : (saveState(), { ok: true });
   renderAll();
@@ -1126,7 +1126,7 @@ function updateSettingsExportSummary() {
     parts.push(`분류 ${cnt}개`);
   }
   if (selectedSettingsCats.has('accounts')) {
-    parts.push(`계좌/금융사 ${(state.accountHierarchy || []).length}개`);
+    parts.push(`계좌/금융사 ${(state.accountHierarchy || []).length}개(전환율)`);
   }
   if (selectedSettingsCats.has('users')) {
     parts.push(`사용자 ${(state.users || []).length}명`);
@@ -1137,7 +1137,7 @@ function updateSettingsExportSummary() {
       .reduce((s, k) => s + ((state.taxCategoryRules[k] || []).length), 0);
     const kwCnt = (state.taxCategoryRules.marketKeywords || []).length;
     const extraYrs = Object.keys(state.taxExtraInputs || {}).length;
-    parts.push(`연말정산 ${taxCnt}개(키워드 ${kwCnt}${extraYrs > 0 ? ` · 추가입력 ${extraYrs}년` : ''})`);
+    parts.push(`연말정산 ${taxCnt}개(키워드 ${kwCnt}${extraYrs > 0 ? ` · 추가입력 ${extraYrs}년` : ''} · 세율 포함)`);
   }
   el.innerHTML = `<span>대상: <strong style="color:var(--col-teal);">${parts.join(' · ')}</strong></span><span style="font-size:11px; color:var(--text-muted);">.txt 파일</span>`;
 }
@@ -1176,7 +1176,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.38',
+    appVersion: 'v37.39',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1359,7 +1359,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.38',
+    appVersion: 'v37.39',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1779,6 +1779,15 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
   if (selectedExportCats.has('payroll') && Number(state.annualSalaryOverride) > 0) {
     extraMeta.annualSalaryOverride = Number(state.annualSalaryOverride) || 0;
   }
+  // v37.39: 입력데이터 단독 백업 시에도 세율·기준비율 및 전월세전환율 메타 포함
+  if (typeof ensureTaxRates === 'function') {
+    extraMeta.taxRates = JSON.parse(JSON.stringify(ensureTaxRates(state)));
+  } else if (state.taxRates && typeof state.taxRates === 'object') {
+    extraMeta.taxRates = JSON.parse(JSON.stringify(state.taxRates));
+  }
+  if (typeof state.rentConversionRate === 'number' && state.rentConversionRate >= 0) {
+    extraMeta.rentConversionRate = state.rentConversionRate;
+  }
   if ((selectedExportCats.has('payroll') || selectedExportCats.has('expense') || selectedExportCats.has('asset') || selectedExportCats.has('debt'))
       && state.taxExtraInputs && typeof state.taxExtraInputs === 'object' && Object.keys(state.taxExtraInputs).length) {
     extraMeta.taxExtraInputs = JSON.parse(JSON.stringify(state.taxExtraInputs));
@@ -1802,7 +1811,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.38',
+    appVersion: 'v37.39',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1862,8 +1871,11 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
         const secLabels = [];
         if (cfg.categories) secLabels.push('분류');
         if (Array.isArray(cfg.accountHierarchy) || Array.isArray(cfg.paymentHierarchy)) secLabels.push('계좌');
+        if (typeof cfg.rentConversionRate === 'number' && cfg.rentConversionRate >= 0) secLabels.push(`전환율 ${cfg.rentConversionRate}%`);
         if (Array.isArray(cfg.users)) secLabels.push(`사용자 ${cfg.users.length}명`);
-        if (cfg.taxCategoryRules || typeof cfg.annualSalaryOverride === 'number' || cfg.taxExtraInputs) secLabels.push('연말정산');
+        if (cfg.taxCategoryRules || typeof cfg.annualSalaryOverride === 'number' || cfg.taxExtraInputs || (cfg.taxRates && typeof cfg.taxRates === 'object')) {
+          secLabels.push(cfg.taxRates && typeof cfg.taxRates === 'object' ? '연말정산·세율' : '연말정산');
+        }
         if (!secLabels.length) {
           pendingImportTxPayload = null;
           if (modeWrap) modeWrap.style.display = 'none';
@@ -1891,7 +1903,9 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
         if (modeWrap) modeWrap.style.display = '';
         const summaryStr = includedTypes.map(k => `${DATA_TX_META[k].label} ${parsed.data[k].length}건`).join(' · ');
         const periodStr = (parsed.period && parsed.period.label) ? ` [${parsed.period.label}]` : '';
-        document.getElementById('importTxFileInfo').innerHTML = `<strong>${file.name}</strong> [데이터 백업]${periodStr}<br/><span style="color:var(--col-income);">${summaryStr}</span>`;
+        const hasMetaRates = parsed.meta && ((parsed.meta.taxRates && typeof parsed.meta.taxRates === 'object') || typeof parsed.meta.rentConversionRate === 'number');
+        const rateHint = hasMetaRates ? ' · 세율·기준비율 포함' : '';
+        document.getElementById('importTxFileInfo').innerHTML = `<strong>${file.name}</strong> [데이터 백업]${periodStr}<br/><span style="color:var(--col-income);">${summaryStr}${rateHint}</span>`;
         document.getElementById('confirmImportTxBtn').disabled = false;
         return;
       }
@@ -2151,6 +2165,14 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     }
     if (typeof meta.annualSalaryOverride === 'number' && meta.annualSalaryOverride > 0) {
       state.annualSalaryOverride = meta.annualSalaryOverride;
+    }
+    // v37.39: 입력데이터 단독 복원 시 세율·기준비율 및 전월세전환율 복구
+    if (meta.taxRates && typeof meta.taxRates === 'object') {
+      state.taxRates = JSON.parse(JSON.stringify(meta.taxRates));
+      if (typeof ensureTaxRates === 'function') ensureTaxRates(state);
+    }
+    if (typeof meta.rentConversionRate === 'number' && meta.rentConversionRate >= 0) {
+      state.rentConversionRate = meta.rentConversionRate;
     }
     if (meta.fxRatesCache && typeof meta.fxRatesCache === 'object') {
       state.fxRatesCache = Object.assign({}, state.fxRatesCache || {}, JSON.parse(JSON.stringify(meta.fxRatesCache)));
