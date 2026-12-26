@@ -359,6 +359,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
   //    - Cashflow layer: non-credit-card cash outflows (계좌이체, 체크카드, 현금)
   //    - Actual spend layer (실사용액): ALL real consumption (excluding isVoucherCharge), filtered by user!
   const matchedExpMemos = [];
+  const matchedSubIds = new Set();
   (state.expenseTransactions || []).forEach(tx => {
     if (!tx || tx.isVoucherCharge || !(tx.date || '').startsWith(curYM)) return;
     const d = Number(tx.date.slice(8, 10));
@@ -367,6 +368,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     const slot = byDay(d);
     const memoStr = String(tx.memo || '').trim();
     if (memoStr) matchedExpMemos.push(memoStr.toLowerCase());
+    if (tx.sourceSubId && (!tx.subYM || tx.subYM === curYM)) matchedSubIds.add(tx.sourceSubId);
 
     // Actual spend (실사용액 — 사용자 필터 연동)
     if (cfLayerState.actualSpend && passUser(tx.user)) {
@@ -407,9 +409,46 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     .map(tx => String(tx.memo || tx.cat2 || '').trim().toLowerCase())
     .filter(Boolean);
 
-  // 4) Keyword recurring rules layer (비고 키워드 반복 규칙 — 중복 자동 방지)
+  // 4) Keyword recurring rules + Subscriptions layer (중복 자동 방지 · v37.43)
   if (cfLayerState.recurring) {
+    const activeSubKeywords = new Set();
+    (state.subscriptions || []).forEach(sub => {
+      if (!sub || sub.active === false) return;
+      const kw = String(sub.memoKeyword || sub.name || '').trim().toLowerCase();
+      if (kw) activeSubKeywords.add(kw);
+      if (sub.name) activeSubKeywords.add(String(sub.name).trim().toLowerCase());
+      const skipKey = `${curYM}|sub_${sub.id}`;
+      const isSkipped = !!state.cashflowSkips[skipKey];
+      const alreadyMatched = matchedSubIds.has(sub.id) || (kw && matchedExpMemos.some(mStr => mStr.includes(kw)));
+      if (alreadyMatched) return;
+      const d = Math.max(1, Math.min(maxD, Number(sub.dayOfMonth) || 1));
+      const amt = Math.round(Number(sub.amount) || 0);
+      if (!(amt > 0)) return;
+      const iso = `${curYM}-${pad2(d)}`;
+      const slot = byDay(d);
+      const isCardSub = sub.payType === '신용카드';
+      const affectsCash = !isCardSub && sub.payType !== '상품권/선불' && sub.payType !== '포인트' && sub.payType !== '외화계좌';
+      slot.projExpenses.push({
+        id: `sub_${sub.id}`,
+        ruleId: sub.id,
+        skipKey,
+        isSkipped,
+        date: iso,
+        title: `(예) ${sub.name || sub.memoKeyword}`,
+        sub: `월 구독 · 매월 ${d}일 · ${sub.payInst || ''} ${sub.payProd || ''}${isCardSub ? ' (신용카드·당일 잔고 미차감)' : ''}`.trim(),
+        amount: amt,
+        isProjected: true,
+        isRule: true,
+        affectsCash
+      });
+      if (!isSkipped) slot.projExpenseSum += amt;
+    });
+
     (state.cashflowRules || []).forEach(rule => {
+      if (rule && rule.type !== 'income') {
+        const rKw = String(rule.keyword || '').trim().toLowerCase();
+        if (rKw && activeSubKeywords.has(rKw)) return;
+      }
       if (!rule || rule.active === false) return;
       const skipKey = `${curYM}|${rule.id}`;
       const isSkipped = !!state.cashflowSkips[skipKey];

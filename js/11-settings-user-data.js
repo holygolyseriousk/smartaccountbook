@@ -899,6 +899,8 @@ function clearSavedSettingsOnly(targetState) {
   targetState.annualSalaryOverride = 0;
   targetState.taxCategoryRules = getDefaultTaxCategoryRules();
   targetState.taxExtraInputs = {};
+  targetState.subscriptions = [];
+  targetState.subscriptionDismissed = [];
 }
 
 function snapshotPresetSetup(curState) {
@@ -915,7 +917,9 @@ function snapshotPresetSetup(curState) {
     rentConvRate: curState.rentConversionRate,
     taxRates: clone(typeof ensureTaxRates === 'function' ? ensureTaxRates(curState) : curState.taxRates),
     taxCategoryRules: clone(curState.taxCategoryRules),
-    annualSalaryOverride: Number(curState.annualSalaryOverride) || 0
+    annualSalaryOverride: Number(curState.annualSalaryOverride) || 0,
+    subscriptions: clone(Array.isArray(curState.subscriptions) ? curState.subscriptions : []),
+    subscriptionDismissed: clone(Array.isArray(curState.subscriptionDismissed) ? curState.subscriptionDismissed : [])
   };
 }
 
@@ -939,6 +943,8 @@ function applyPresetSetup(targetState, snap) {
   if (typeof snap.annualSalaryOverride === 'number' && snap.annualSalaryOverride > 0) {
     targetState.annualSalaryOverride = snap.annualSalaryOverride;
   }
+  if (Array.isArray(snap.subscriptions)) targetState.subscriptions = snap.subscriptions;
+  if (Array.isArray(snap.subscriptionDismissed)) targetState.subscriptionDismissed = snap.subscriptionDismissed;
 }
 
 document.getElementById('clearAllDataBtn').addEventListener('click', async () => {
@@ -1177,7 +1183,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.42',
+    appVersion: 'v37.43',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1359,10 +1365,12 @@ function buildSettingsBackupPayload(selectedSet = null) {
   if (Number(state.dsrCredRate) > 0) settingsObj.dsrCredRate = Number(state.dsrCredRate);
   if (Number(state.debtSimExtraAmt) > 0) settingsObj.debtSimExtraAmt = Number(state.debtSimExtraAmt);
   if (Number(state.cfBufferAmount) > 0) settingsObj.cfBufferAmount = Number(state.cfBufferAmount);
+  if (Array.isArray(state.subscriptions) && state.subscriptions.length) settingsObj.subscriptions = JSON.parse(JSON.stringify(state.subscriptions));
+  if (Array.isArray(state.subscriptionDismissed) && state.subscriptionDismissed.length) settingsObj.subscriptionDismissed = state.subscriptionDismissed.slice();
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.42',
+    appVersion: 'v37.43',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1417,6 +1425,8 @@ function applySettingsBackupPayload(parsed) {
   if (typeof cfg.dsrCredRate === 'number' && cfg.dsrCredRate > 0) state.dsrCredRate = cfg.dsrCredRate;
   if (typeof cfg.debtSimExtraAmt === 'number' && cfg.debtSimExtraAmt >= 0) state.debtSimExtraAmt = cfg.debtSimExtraAmt;
   if (typeof cfg.cfBufferAmount === 'number' && cfg.cfBufferAmount >= 0) state.cfBufferAmount = cfg.cfBufferAmount;
+  if (Array.isArray(cfg.subscriptions)) state.subscriptions = JSON.parse(JSON.stringify(cfg.subscriptions));
+  if (Array.isArray(cfg.subscriptionDismissed)) state.subscriptionDismissed = cfg.subscriptionDismissed.slice();
   // 1. Categories: restore structure while preserving existing history for matched id/name
   if (cfg.categories && typeof cfg.categories === 'object') {
     ['income', 'expense', 'asset', 'debt'].forEach(sec => {
@@ -1827,10 +1837,12 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
   if (Number(state.dsrCredRate) > 0) extraMeta.dsrCredRate = Number(state.dsrCredRate);
   if (Number(state.debtSimExtraAmt) > 0) extraMeta.debtSimExtraAmt = Number(state.debtSimExtraAmt);
   if (Number(state.cfBufferAmount) > 0) extraMeta.cfBufferAmount = Number(state.cfBufferAmount);
+  if (Array.isArray(state.subscriptions) && state.subscriptions.length) extraMeta.subscriptions = JSON.parse(JSON.stringify(state.subscriptions));
+  if (Array.isArray(state.subscriptionDismissed) && state.subscriptionDismissed.length) extraMeta.subscriptionDismissed = state.subscriptionDismissed.slice();
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.42',
+    appVersion: 'v37.43',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1892,6 +1904,7 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
         if (Array.isArray(cfg.accountHierarchy) || Array.isArray(cfg.paymentHierarchy)) secLabels.push('계좌');
         if (typeof cfg.rentConversionRate === 'number' && cfg.rentConversionRate >= 0) secLabels.push(`전환율 ${cfg.rentConversionRate}%`);
         if (Array.isArray(cfg.users)) secLabels.push(`사용자 ${cfg.users.length}명`);
+        if (Array.isArray(cfg.subscriptions) && cfg.subscriptions.length) secLabels.push(`구독 ${cfg.subscriptions.length}건`);
         if (cfg.taxCategoryRules || typeof cfg.annualSalaryOverride === 'number' || cfg.taxExtraInputs || (cfg.taxRates && typeof cfg.taxRates === 'object')) {
           secLabels.push(cfg.taxRates && typeof cfg.taxRates === 'object' ? '연말정산·세율' : '연말정산');
         }
@@ -2236,6 +2249,8 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     if (typeof meta.dsrCredRate === 'number' && meta.dsrCredRate > 0) state.dsrCredRate = meta.dsrCredRate;
     if (typeof meta.debtSimExtraAmt === 'number' && meta.debtSimExtraAmt >= 0) state.debtSimExtraAmt = meta.debtSimExtraAmt;
     if (typeof meta.cfBufferAmount === 'number' && meta.cfBufferAmount >= 0) state.cfBufferAmount = meta.cfBufferAmount;
+    if (Array.isArray(meta.subscriptions)) state.subscriptions = JSON.parse(JSON.stringify(meta.subscriptions));
+    if (Array.isArray(meta.subscriptionDismissed)) state.subscriptionDismissed = meta.subscriptionDismissed.slice();
   }
 
   ensureCategoryHierarchy(state);

@@ -4782,15 +4782,1234 @@ function renderGoalRetirementTab() {
   }
 }
 
-/* ================= #3. 대시보드 고정비·구독 요약 & 이상지출 알림 ================= */
+/* ================= #3. 대시보드 고정비·구독 요약 & 월 구독 관리·체크리스트 일괄추가 (v37.43) ================= */
+let subModalActiveTab = 'batch'; // 'batch' | 'candidates' | 'manage'
+let subModalTargetYM = '';
+let subModalBatchDrafts = {}; // `${targetYM}|${subId}` -> { checked, date, amount, foreignAmt, fxRate, memo }
+let subModalEditingId = null;
+let subModalShowDismissed = false;
+let subModalKeyBound = false;
+
+function subEsc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function ensureSubStore() {
+  if (typeof ensureSubscriptionsState === 'function') ensureSubscriptionsState(state);
+  else {
+    if (!Array.isArray(state.subscriptions)) state.subscriptions = [];
+    if (!Array.isArray(state.subscriptionDismissed)) state.subscriptionDismissed = [];
+  }
+}
+
+function normalizeSubMemoKey(rawMemo) {
+  let s = String(rawMemo || '').trim();
+  if (!s) return '';
+  s = s.replace(/\s*\(\d+분할\)\s*$/g, '');
+  s = s.replace(/[\(\[]\s*(?:\d{2,4}[./-])?\d{1,2}월(?:분)?\s*[\)\]]/g, ' ');
+  s = s.replace(/\b\d{4}[./-]\d{1,2}(?:[./-]\d{1,2})?\b/g, ' ');
+  s = s.replace(/^\s*\d{1,2}월(?:분)?\s+/g, '');
+  s = s.replace(/\s+\d{1,2}월(?:분)?\s*$/g, '');
+  s = s.replace(/\s+/g, ' ').trim().toLowerCase();
+  return s;
+}
+
+function circularDayDiff(d1, d2) {
+  const diff = Math.abs(Number(d1) - Number(d2));
+  return Math.min(diff, 31 - diff);
+}
+
+function pickCircularCenterDay(days) {
+  if (!days || !days.length) return 1;
+  let bestDay = days[0];
+  let bestSum = Infinity;
+  let bestMax = Infinity;
+  days.forEach(anchor => {
+    const diffs = days.map(d => circularDayDiff(d, anchor));
+    const s = diffs.reduce((acc, v) => acc + v, 0);
+    const mx = Math.max(...diffs);
+    if (s < bestSum || (s === bestSum && mx < bestMax)) {
+      bestSum = s;
+      bestMax = mx;
+      bestDay = anchor;
+    }
+  });
+  return { centerDay: bestDay, maxSpread: bestMax };
+}
+
+function getSubClampedDateISO(ymStr, dayOfMonth) {
+  const [y, m] = String(ymStr || '').split('-').map(Number);
+  const safeY = y || Number(state.currentYear) || new Date().getFullYear();
+  const safeM = m || Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const maxD = typeof daysInMonth === 'function' ? daysInMonth(safeY, safeM) : new Date(safeY, safeM, 0).getDate();
+  const d = Math.max(1, Math.min(maxD, Math.round(Number(dayOfMonth) || 1)));
+  return `${safeY}-${pad2(safeM)}-${pad2(d)}`;
+}
+
+function getRegisteredSubKeywordsSet() {
+  ensureSubStore();
+  const set = new Set();
+  (state.subscriptions || []).forEach(sub => {
+    if (!sub) return;
+    const kw = normalizeSubMemoKey(sub.memoKeyword || '');
+    const nm = normalizeSubMemoKey(sub.name || '');
+    if (kw) set.add(kw);
+    if (nm) set.add(nm);
+  });
+  return set;
+}
+
+function isTxFullCancelledSafe(tx) {
+  if (!tx || !tx.isCancelled) return false;
+  if (typeof getExpenseCancellationInfo === 'function') return !!getExpenseCancellationInfo(tx).isFullCancel;
+  return Number(tx.cancelAmount) >= Number(tx.netAmount);
+}
+
+/* ---- 최근 3개월 연속 · ±5일 · 유사금액 구독 후보 자동 탐지 ---- */
+function detectSubscriptionCandidates(targetY = null, targetM = null) {
+  ensureSubStore();
+  const y = Number(targetY) || Number(state.currentYear) || new Date().getFullYear();
+  const m = Number(targetM) || Number(state.currentMonth) || (new Date().getMonth() + 1);
+
+  const wA = [shiftYM(y, m, -2), shiftYM(y, m, -1), { y, m }].map(o => ymKey(o.y, o.m));
+  const wB = [shiftYM(y, m, -3), shiftYM(y, m, -2), shiftYM(y, m, -1)].map(o => ymKey(o.y, o.m));
+  const scanYMs = new Set([...wA, ...wB]);
+
+  const dismissedSet = new Set(state.subscriptionDismissed || []);
+  const regKwSet = getRegisteredSubKeywordsSet();
+  const activeCfRuleKws = new Set(
+    (state.cashflowRules || [])
+      .filter(r => r && r.active !== false && r.type !== 'income')
+      .map(r => normalizeSubMemoKey(r.keyword))
+      .filter(Boolean)
+  );
+  const subFallbackCatRe = /(구독|요금|보험|임대|관리비|통신|OTT|멤버십|렌탈|창고|헬스|회비|넷플|유튜브|월세)/i;
+
+  // groupKey -> { key, displayName, memoKeyword, byYM: Map<ym, tx[]> }
+  const groups = new Map();
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || tx.isVoucherCharge || tx.sourceSubId) return;
+    if (isTxFullCancelledSafe(tx)) return;
+    if ((Number(tx.installment) || 1) > 1) return;
+    const dt = String(tx.date || '');
+    const ym = dt.slice(0, 7);
+    if (!scanYMs.has(ym)) return;
+    const netAmt = Math.round(Number(tx.netAmount ?? tx.amount) || 0);
+    if (!(netAmt > 0)) return;
+
+    const rawMemo = String(tx.memo || '').trim();
+    const normMemo = normalizeSubMemoKey(rawMemo);
+    let gKey = '';
+    let dispName = '';
+    let memoKw = '';
+    if (normMemo && normMemo.length >= 2) {
+      gKey = `m::${normMemo}`;
+      memoKw = rawMemo.replace(/\s*\(\d+분할\)\s*$/g, '').trim();
+      dispName = memoKw;
+    } else if (tx.cat3 && tx.cat3 !== '기타' && subFallbackCatRe.test(`${tx.cat2 || ''} ${tx.cat3 || ''}`)) {
+      gKey = `c::${tx.cat1 || ''}|${tx.cat2 || ''}|${tx.cat3 || ''}|${tx.payProd || ''}|${tx.user || ''}`;
+      memoKw = '';
+      dispName = tx.cat3;
+    } else {
+      return;
+    }
+
+    if (!groups.has(gKey)) {
+      groups.set(gKey, { key: gKey, displayName: dispName, memoKeyword: memoKw, byYM: new Map() });
+    }
+    const g = groups.get(gKey);
+    if (normMemo && memoKw) {
+      // prefer cleaner shorter display memo without month tag
+      const cleanRaw = rawMemo.replace(/\s*\(\d+분할\)\s*$/g, '').trim();
+      if (!g.memoKeyword || cleanRaw.length < g.memoKeyword.length) g.memoKeyword = cleanRaw;
+      g.displayName = g.memoKeyword;
+    }
+    if (!g.byYM.has(ym)) g.byYM.set(ym, []);
+    g.byYM.get(ym).push(tx);
+  });
+
+  const cands = [];
+  const dismissedList = [];
+  groups.forEach(g => {
+    // Check if already covered by registered subscriptions
+    if (g.key.startsWith('m::')) {
+      const mNorm = g.key.slice(3);
+      if (regKwSet.has(mNorm)) return;
+      for (const rkw of regKwSet) {
+        if (rkw.length >= 2 && (mNorm === rkw || (mNorm.length >= 3 && rkw.length >= 3 && (mNorm.includes(rkw) || rkw.includes(mNorm))))) {
+          return;
+        }
+      }
+    }
+
+    // Try Window A (m-2, m-1, m) first, then Window B (m-3, m-2, m-1)
+    let matchedTxs = null;
+    let matchedWin = '';
+    for (const [label, win] of [['A', wA], ['B', wB]]) {
+      const countsOk = win.every(ym => {
+        const arr = g.byYM.get(ym);
+        return arr && arr.length === 1;
+      });
+      if (!countsOk) continue;
+      const txs3 = win.map(ym => g.byYM.get(ym)[0]);
+      const days = txs3.map(t => Number((t.date || '').slice(8, 10)) || 1);
+      const { centerDay, maxSpread } = pickCircularCenterDay(days);
+      if (maxSpread > 5) continue;
+
+      const allFx = txs3.every(t => t.isOverseas && Number(t.foreignAmt) > 0);
+      const anyFx = txs3.some(t => !!t.isOverseas);
+      let amtOk = false;
+      if (allFx) {
+        const fs = txs3.map(t => Number(t.foreignAmt)).sort((a, b) => a - b);
+        const medF = fs[1];
+        amtOk = fs.every(f => Math.abs(f - medF) <= Math.max(0.5, medF * 0.01));
+      } else {
+        const as = txs3.map(t => Math.round(Number(t.netAmount ?? t.amount) || 0)).sort((a, b) => a - b);
+        const medA = as[1];
+        const tolPct = anyFx ? 0.15 : 0.05;
+        amtOk = as.every(a => Math.abs(a - medA) <= Math.max(1000, medA * tolPct));
+      }
+      if (!amtOk) continue;
+
+      matchedTxs = { txs3, centerDay, allFx, anyFx };
+      matchedWin = label;
+      break;
+    }
+
+    if (!matchedTxs) return;
+    const latest = matchedTxs.txs3[matchedTxs.txs3.length - 1];
+    const normM = g.key.startsWith('m::') ? g.key.slice(3) : '';
+    const item = {
+      key: g.key,
+      window: matchedWin,
+      name: g.displayName || latest.cat3 || '정기구독',
+      memoKeyword: g.memoKeyword || g.displayName || '',
+      dayOfMonth: matchedTxs.centerDay,
+      amount: Math.round(Number(latest.netAmount ?? latest.amount) || 0),
+      isOverseas: !!matchedTxs.anyFx,
+      foreignAmt: matchedTxs.allFx ? Number(latest.foreignAmt) || 0 : (latest.isOverseas ? (Number(latest.foreignAmt) || 0) : 0),
+      fxCurrency: latest.fxCurrency || 'USD',
+      fxRate: Number(latest.fxRate) || 0,
+      cat1: latest.cat1 || '',
+      cat2: latest.cat2 || '',
+      cat3: latest.cat3 || '',
+      payType: latest.payType || '신용카드',
+      payInst: latest.payInst || '',
+      payProd: latest.payProd || '',
+      user: latest.user || (state.users && state.users[0] && state.users[0].name) || '본인',
+      includePerf: latest.includePerf !== false,
+      includeTax: latest.includeTax !== false,
+      syncAccountBalance: latest.syncAccountBalance !== false,
+      inCashflowRules: !!(normM && activeCfRuleKws.has(normM)),
+      trail: matchedTxs.txs3.map(t => ({
+        date: t.date || '',
+        ym: (t.date || '').slice(0, 7),
+        amount: Math.round(Number(t.netAmount ?? t.amount) || 0),
+        foreignAmt: t.isOverseas ? (Number(t.foreignAmt) || 0) : 0,
+        isOverseas: !!t.isOverseas
+      }))
+    };
+
+    if (dismissedSet.has(g.key)) dismissedList.push(item);
+    else cands.push(item);
+  });
+
+  const sortFn = (a, b) => (a.window !== b.window ? a.window.localeCompare(b.window) : b.amount - a.amount);
+  return {
+    candidates: cands.sort(sortFn),
+    dismissed: dismissedList.sort(sortFn)
+  };
+}
+
+function getSubStatusForMonth(sub, targetYM) {
+  const exactTx = (state.expenseTransactions || []).find(tx =>
+    tx && !isTxFullCancelledSafe(tx) && tx.sourceSubId === sub.id && (tx.subYM === targetYM || (tx.date || '').slice(0, 7) === targetYM)
+  );
+  if (exactTx) return { status: 'added', tx: exactTx };
+
+  const kw = normalizeSubMemoKey(sub.memoKeyword || '');
+  const nm = normalizeSubMemoKey(sub.name || '');
+  const matchKeys = [kw, nm].filter(k => k && k.length >= 2);
+  if (matchKeys.length) {
+    const suspectTx = (state.expenseTransactions || []).find(tx => {
+      if (!tx || tx.isVoucherCharge || isTxFullCancelledSafe(tx)) return false;
+      if (!(tx.date || '').startsWith(targetYM)) return false;
+      const mNorm = normalizeSubMemoKey(tx.memo || '');
+      if (!mNorm) return false;
+      return matchKeys.some(k => mNorm.includes(k));
+    });
+    if (suspectTx) return { status: 'suspect', tx: suspectTx };
+  }
+  return { status: 'ready', tx: null };
+}
+
+function getLatestSubBatchInfo() {
+  let latestId = '';
+  let latestAt = 0;
+  const byBatch = new Map();
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || !tx.subBatchId) return;
+    if (!byBatch.has(tx.subBatchId)) byBatch.set(tx.subBatchId, []);
+    byBatch.get(tx.subBatchId).push(tx);
+    const t = Number(tx.createdAt) || 0;
+    if (t >= latestAt) {
+      latestAt = t;
+      latestId = tx.subBatchId;
+    }
+  });
+  if (!latestId) return null;
+  const txs = byBatch.get(latestId) || [];
+  return { id: latestId, count: txs.length, ym: (txs[0] && (txs[0].subYM || (txs[0].date || '').slice(0, 7))) || '', txs };
+}
+
+function ensureSubBatchDraft(sub, targetYM, statusObj) {
+  const key = `${targetYM}|${sub.id}`;
+  if (!subModalBatchDrafts[key]) {
+    let defaultFxRate = Number(sub.fxRate) || 0;
+    if (sub.isOverseas && !(defaultFxRate > 0)) {
+      try {
+        const cached = Number(localStorage.getItem('smartview_last_exp_fx_rate'));
+        if (cached > 0) defaultFxRate = cached;
+      } catch (e) {}
+      if (!(defaultFxRate > 0)) defaultFxRate = 1400;
+    }
+    const defAmt = Math.round(Number(sub.amount) || 0);
+    subModalBatchDrafts[key] = {
+      checked: sub.active !== false && statusObj.status === 'ready',
+      date: getSubClampedDateISO(targetYM, sub.dayOfMonth),
+      amount: defAmt,
+      foreignAmt: Number(sub.foreignAmt) || 0,
+      fxRate: defaultFxRate,
+      memo: sub.memoKeyword || sub.name || ''
+    };
+  }
+  return subModalBatchDrafts[key];
+}
+
+function getDedupedActiveCashflowRules() {
+  const subKwSet = getRegisteredSubKeywordsSet();
+  return (state.cashflowRules || []).filter(r => {
+    if (!r || r.type === 'income') return false;
+    if (r.active === false || r.enabled === false) return false;
+    const kw = normalizeSubMemoKey(r.keyword || '');
+    if (kw && subKwSet.has(kw)) return false;
+    return true;
+  });
+}
+
+function openSubscriptionModal(initialTab = null) {
+  ensureSubStore();
+  subModalTargetYM = ymKey(state.currentYear, state.currentMonth);
+  subModalEditingId = null;
+  subModalShowDismissed = false;
+  subModalBatchDrafts = {};
+
+  const activeSubs = (state.subscriptions || []).filter(s => s && s.active !== false);
+  const { candidates } = detectSubscriptionCandidates(state.currentYear, state.currentMonth);
+
+  if (initialTab === 'batch' || initialTab === 'candidates' || initialTab === 'manage') {
+    subModalActiveTab = initialTab;
+  } else if (activeSubs.length > 0) {
+    subModalActiveTab = 'batch';
+  } else if (candidates.length > 0) {
+    subModalActiveTab = 'candidates';
+  } else {
+    subModalActiveTab = 'manage';
+  }
+
+  renderSubscriptionModal();
+  const modal = document.getElementById('subscriptionModal');
+  if (modal) modal.classList.add('open');
+
+  if (!subModalKeyBound) {
+    subModalKeyBound = true;
+    const closeBtn = document.getElementById('closeSubscriptionModal');
+    if (closeBtn) closeBtn.addEventListener('click', () => {
+      const m = document.getElementById('subscriptionModal');
+      if (m) m.classList.remove('open');
+    });
+    if (modal) {
+      modal.addEventListener('click', e => {
+        if (e.target.id === 'subscriptionModal') modal.classList.remove('open');
+      });
+    }
+    document.addEventListener('keydown', e => {
+      const m = document.getElementById('subscriptionModal');
+      if (e.key === 'Escape' && m && m.classList.contains('open')) m.classList.remove('open');
+    });
+  }
+}
+
+function getCatTreeHelpers() {
+  const c1List = (state.categories && state.categories.expense || []).map(c => c.name);
+  const getC2 = (c1) => {
+    const obj = (state.categories.expense || []).find(c => c.name === c1);
+    const subs = (obj && Array.isArray(obj.subcategories)) ? obj.subcategories : [];
+    return subs.length ? subs.map(s => s.name) : ['일반'];
+  };
+  const getC3 = (c1, c2) => {
+    const obj = (state.categories.expense || []).find(c => c.name === c1);
+    const mid = (obj && Array.isArray(obj.subcategories)) ? obj.subcategories.find(s => s.name === c2) : null;
+    const items = (mid && Array.isArray(mid.items)) ? mid.items : [];
+    return items.length ? items.map(s => s.name) : ['기타'];
+  };
+  return { c1List: c1List.length ? c1List : ['주거/통신'], getC2, getC3 };
+}
+
+function applySubscriptionBatchToLedger(targetYM) {
+  ensureSubStore();
+  const activeSubs = (state.subscriptions || []).filter(s => s && s.active !== false);
+  const toInsert = [];
+  const pendingSoFar = [];
+  const batchId = `subb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const nowTs = Date.now();
+
+  activeSubs.forEach(sub => {
+    const st = getSubStatusForMonth(sub, targetYM);
+    const draft = ensureSubBatchDraft(sub, targetYM, st);
+    if (!draft.checked) return;
+    const amt = Math.max(0, Math.round(Number(draft.amount) || 0));
+    if (!(amt > 0)) return;
+    const dateIso = /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date || ''))
+      ? String(draft.date)
+      : getSubClampedDateISO(targetYM, sub.dayOfMonth);
+    const effYM = dateIso.slice(0, 7);
+    const isCardPay = sub.payType === '신용카드' || sub.payType === '체크카드';
+
+    const benRes = typeof computeExpenseBenefitForTx === 'function'
+      ? computeExpenseBenefitForTx({
+          date: dateIso,
+          cat1: sub.cat1, cat2: sub.cat2, cat3: sub.cat3,
+          payType: sub.payType, payInst: sub.payInst, payProd: sub.payProd,
+          netAmount: amt,
+          isOverseas: !!sub.isOverseas,
+          includePerf: sub.includePerf !== false
+        }, pendingSoFar)
+      : { benefit: 0, includePerf: sub.includePerf !== false };
+
+    const txObj = {
+      id: `etx_sub_${nowTs}_${toInsert.length}_${Math.random().toString(36).slice(2, 5)}`,
+      date: dateIso,
+      user: sub.user || (state.users && state.users[0] && state.users[0].name) || '본인',
+      cat1: sub.cat1 || '',
+      cat2: sub.cat2 || '',
+      cat3: sub.cat3 || '',
+      payType: sub.payType || '신용카드',
+      payInst: sub.payInst || '',
+      payProd: sub.payProd || '',
+      amount: amt,
+      benefit: benRes.benefit || 0,
+      benefitAuto: true,
+      discountApplied: false,
+      discountAmt: 0,
+      netAmount: amt,
+      installment: 1,
+      interestFree: false,
+      includePerf: sub.includePerf !== false,
+      includeTax: sub.isOverseas ? false : (sub.includeTax !== false),
+      isTradMarket: false,
+      isOnnuriPay: false,
+      onnuriVoucherGroup: '',
+      onnuriVoucherItem: '',
+      syncAccountBalance: isCardPay ? false : (sub.syncAccountBalance !== false),
+      isVoucherCharge: false,
+      voucherGroup: '',
+      voucherItem: '',
+      voucherFaceValue: 0,
+      isOverseas: !!sub.isOverseas,
+      foreignAmt: sub.isOverseas ? (Number(draft.foreignAmt) || 0) : 0,
+      fxRate: sub.isOverseas ? (Number(draft.fxRate) || 0) : 0,
+      fxCurrency: sub.isOverseas ? (sub.fxCurrency || 'USD') : '',
+      memo: String(draft.memo || sub.memoKeyword || sub.name || '').trim(),
+      sourceSubId: sub.id,
+      subYM: effYM,
+      subBatchId: batchId,
+      createdAt: nowTs + toInsert.length
+    };
+    toInsert.push(txObj);
+    pendingSoFar.push(txObj);
+  });
+
+  if (!toInsert.length) {
+    showToast('선택된 구독 항목이 없습니다.');
+    return 0;
+  }
+
+  if (!Array.isArray(state.expenseTransactions)) state.expenseTransactions = [];
+  const touchedCards = new Set();
+  toInsert.forEach(tx => {
+    state.expenseTransactions.push(tx);
+    touchedCards.add(`${tx.payType}|${tx.payInst}|${tx.payProd}|${(tx.date || '').slice(0, 7)}`);
+  });
+
+  if (typeof recomputeCurBillCardBenefits === 'function') {
+    touchedCards.forEach(k => {
+      const [pt, pi, pp, ym] = k.split('|');
+      recomputeCurBillCardBenefits(pt, pi, pp, ym);
+    });
+  }
+  if (typeof recomputeAllDerivedLedgers === 'function') recomputeAllDerivedLedgers();
+  if (typeof saveState === 'function') saveState();
+  subModalBatchDrafts = {};
+  if (typeof renderAll === 'function') renderAll();
+  renderSubscriptionModal();
+  const sumAmt = toInsert.reduce((s, t) => s + t.netAmount, 0);
+  const sumBen = toInsert.reduce((s, t) => s + (t.benefit || 0), 0);
+  showToast(`${targetYM.replace('-', '.')} 구독 지출 ${toInsert.length}건(-${fmtNum(sumAmt)}원${sumBen > 0 ? ` · 혜택 +${fmtNum(sumBen)}원` : ''}) 일괄 추가 완료`);
+  return toInsert.length;
+}
+
+function renderSubscriptionModal() {
+  const body = document.getElementById('subscriptionModalBody');
+  if (!body) return;
+  ensureSubStore();
+
+  const [ty, tm] = (subModalTargetYM || ymKey(state.currentYear, state.currentMonth)).split('-').map(Number);
+  const targetYM = ymKey(ty, tm);
+  subModalTargetYM = targetYM;
+
+  const allSubs = state.subscriptions || [];
+  const activeSubs = allSubs.filter(s => s && s.active !== false);
+  const { candidates, dismissed } = detectSubscriptionCandidates(ty, tm);
+  const latestBatch = getLatestSubBatchInfo();
+
+  // Compute batch preview rows & sequential benefits
+  const batchRows = [];
+  const pendingSim = [];
+  let checkedCnt = 0;
+  let checkedSum = 0;
+  let checkedBenSum = 0;
+  let readyCnt = 0;
+
+  activeSubs.forEach(sub => {
+    const stObj = getSubStatusForMonth(sub, targetYM);
+    const draft = ensureSubBatchDraft(sub, targetYM, stObj);
+    if (stObj.status === 'ready') readyCnt++;
+    let benPreview = { benefit: 0, benefitType: 'discount', label: '', cappedNote: '' };
+    if (draft.checked && Number(draft.amount) > 0) {
+      if (typeof computeExpenseBenefitForTx === 'function') {
+        benPreview = computeExpenseBenefitForTx({
+          date: draft.date,
+          cat1: sub.cat1, cat2: sub.cat2, cat3: sub.cat3,
+          payType: sub.payType, payInst: sub.payInst, payProd: sub.payProd,
+          netAmount: Math.round(Number(draft.amount) || 0),
+          isOverseas: !!sub.isOverseas,
+          includePerf: sub.includePerf !== false
+        }, pendingSim);
+      }
+      pendingSim.push({
+        date: draft.date,
+        cat1: sub.cat1, cat2: sub.cat2, cat3: sub.cat3,
+        payType: sub.payType, payInst: sub.payInst, payProd: sub.payProd,
+        netAmount: Math.round(Number(draft.amount) || 0),
+        benefit: benPreview.benefit,
+        isOverseas: !!sub.isOverseas
+      });
+      checkedCnt++;
+      checkedSum += Math.round(Number(draft.amount) || 0);
+      checkedBenSum += benPreview.benefit || 0;
+    }
+    batchRows.push({ sub, stObj, draft, benPreview });
+  });
+
+  const activeMonthTotal = activeSubs.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+
+  let tabBodyHtml = '';
+
+  if (subModalActiveTab === 'batch') {
+    const rowsHtml = batchRows.length
+      ? batchRows.map(({ sub, stObj, draft, benPreview }) => {
+          const pillCls = stObj.status;
+          const pillTxt = stObj.status === 'added'
+            ? `이미 추가됨 (${(stObj.tx.date || '').slice(5).replace('-', '/')})`
+            : (stObj.status === 'suspect'
+              ? `수동입력 의심 (${(stObj.tx.date || '').slice(5).replace('-', '/')} · ${fmtCompact(stObj.tx.netAmount ?? stObj.tx.amount)})`
+              : '추가 가능');
+          const fxHtml = sub.isOverseas ? `
+            <div class="sub-batch-fx-row">
+              <span>해외 ${subEsc(sub.fxCurrency || 'USD')}</span>
+              <input type="number" step="0.01" min="0" data-sub-bfxamt="${subEsc(sub.id)}" value="${draft.foreignAmt || ''}" placeholder="외화" />
+              <span>× 환율</span>
+              <input type="number" step="0.1" min="0" data-sub-bfxrate="${subEsc(sub.id)}" value="${draft.fxRate || ''}" placeholder="환율" />
+            </div>
+          ` : '';
+          const benHtml = (draft.checked && (benPreview.benefit > 0 || benPreview.cappedNote))
+            ? `<div class="sub-batch-ben">${benPreview.benefit > 0 ? `✨ 예상 ${benPreview.benefitType === 'point' ? '적립' : '할인'}: +${fmtNum(benPreview.benefit)}원${benPreview.label ? ` (${subEsc(benPreview.label)})` : ''}` : ''}${benPreview.cappedNote ? ` · <span style="color:var(--col-debt);">${subEsc(benPreview.cappedNote)}</span>` : ''}</div>`
+            : '';
+          const catPayMeta = `${[sub.cat1, sub.cat2, sub.cat3].filter(Boolean).join(' › ')} · ${sub.payInst || ''} ${sub.payProd || ''} (${sub.user || '본인'})`;
+          const suspectSub = stObj.status === 'suspect' && stObj.tx && stObj.tx.memo
+            ? `<div style="color:var(--col-debt); font-size:10px; font-weight:700; margin-top:2px;">↳ 감지된 내역: "${subEsc(stObj.tx.memo)}" (${fmtNum(stObj.tx.netAmount ?? stObj.tx.amount)}원)</div>`
+            : '';
+
+          return `
+            <div class="sub-batch-row ${draft.checked ? 'is-checked' : ''} ${stObj.status === 'added' ? 'is-added' : ''} ${stObj.status === 'suspect' ? 'is-suspect' : ''}">
+              <input type="checkbox" class="sub-batch-chk" data-sub-bchk="${subEsc(sub.id)}" ${draft.checked ? 'checked' : ''} aria-label="${subEsc(sub.name)} 선택" />
+              <div>
+                <div class="sub-batch-title">
+                  <span>${subEsc(sub.name || sub.memoKeyword)}</span>
+                  ${sub.isOverseas ? `<span class="overseas-pill">해외</span>` : ''}
+                  <span class="sub-status-pill ${pillCls}">${pillTxt}</span>
+                </div>
+                <div class="sub-batch-meta">${subEsc(catPayMeta)}</div>
+                ${suspectSub}
+                ${fxHtml}
+              </div>
+              <div class="sub-batch-field">
+                <label>사용일자 (매월 ${sub.dayOfMonth}일)</label>
+                <input type="date" data-sub-bdate="${subEsc(sub.id)}" value="${subEsc(draft.date)}" />
+              </div>
+              <div class="sub-batch-field">
+                <label>결제 금액 (원)</label>
+                <input type="text" inputmode="numeric" data-sub-bamt="${subEsc(sub.id)}" value="${fmtNum(draft.amount)}" style="text-align:right;" />
+              </div>
+              ${benHtml}
+            </div>
+          `;
+        }).join('')
+      : `<div style="padding:26px 12px; text-align:center; color:var(--text-muted); font-size:12.5px; background:var(--surface-2); border-radius:10px; border:1px dashed var(--border);">
+           등록된 활성 월 구독이 없습니다.<br/>
+           <div style="margin-top:9px; display:flex; gap:6px; justify-content:center; flex-wrap:wrap;">
+             <button type="button" class="btn-mini accent" data-sub-goto-tab="candidates">자동 감지 후보 보기 (${candidates.length}건)</button>
+             <button type="button" class="btn-mini" data-sub-goto-tab="manage">직접 등록하기</button>
+           </div>
+         </div>`;
+
+    tabBodyHtml = `
+      <div class="sub-summary-strip">
+        <span>활성 구독 <strong>${activeSubs.length}건</strong> (월 ${fmtNum(activeMonthTotal)}원) · 선택 <strong style="color:var(--col-teal);" id="subCheckedCountTxt">${checkedCnt}건</strong> (<strong style="color:var(--col-expense);" id="subCheckedSumTxt">-${fmtNum(checkedSum)}원</strong><span style="color:var(--col-asset); margin-left:4px;" id="subCheckedBenTxt">${checkedBenSum > 0 ? `· 혜택 +${fmtNum(checkedBenSum)}원` : ''}</span>)</span>
+        <div style="display:flex; gap:5px;">
+          <button type="button" class="btn-mini" id="subSelectReadyBtn">미추가 전체선택 (${readyCnt})</button>
+          <button type="button" class="btn-mini" id="subSelectNoneBtn">전체해제</button>
+        </div>
+      </div>
+      <div class="sub-list-wrap">${rowsHtml}</div>
+      <div class="sub-footer-bar">
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          ${latestBatch ? `<button type="button" class="btn-mini" id="subUndoBatchBtn" style="color:var(--col-expense); border-color:color-mix(in srgb, var(--col-expense) 40%, var(--border));">↩ 직전 일괄추가 취소 (${latestBatch.ym.replace('-', '.')} · ${latestBatch.count}건)</button>` : `<span style="font-size:11px; color:var(--text-muted);">체크한 항목만 각 사용일자에 지출로 저장됩니다.</span>`}
+        </div>
+        <button type="button" class="btn-primary" id="subApplyBatchBtn" ${checkedCnt === 0 ? 'disabled' : ''} style="background:var(--col-teal); border-color:var(--col-teal); padding:8px 16px; font-size:12.5px;">
+          선택 ${checkedCnt}건 지출 일괄 추가 (-${fmtNum(checkedSum)}원)
+        </button>
+      </div>
+    `;
+  } else if (subModalActiveTab === 'candidates') {
+    const candsHtml = candidates.length
+      ? candidates.map((c, idx) => {
+          const trailHtml = c.trail.map(t => `<span class="sub-trail-chip">${t.date.slice(5).replace('-', '/')} ${t.isOverseas && t.foreignAmt > 0 ? `${subEsc(c.fxCurrency)} ${t.foreignAmt}` : `${fmtNum(t.amount)}원`}</span>`).join('');
+          return `
+            <div class="sub-cand-card">
+              <div style="min-width:0; flex:1 1 280px;">
+                <div class="sub-batch-title">
+                  <span>${subEsc(c.name)}</span>
+                  ${c.isOverseas ? `<span class="overseas-pill">해외</span>` : ''}
+                  <span class="sub-status-pill ready">매월 약 ${c.dayOfMonth}일</span>
+                  <span class="sub-status-pill added">3개월 연속</span>
+                  ${c.inCashflowRules ? `<span class="sub-status-pill suspect">현금흐름 규칙 연동</span>` : ''}
+                </div>
+                <div class="sub-batch-meta">
+                  ${subEsc([c.cat1, c.cat2, c.cat3].filter(Boolean).join(' › '))} · ${subEsc(c.payInst)} ${subEsc(c.payProd)} (${subEsc(c.user)}) · 기준액 <strong>${fmtNum(c.amount)}원</strong>
+                </div>
+                <div class="sub-cand-trail">${trailHtml}</div>
+              </div>
+              <div style="display:flex; gap:5px; align-items:center; flex-shrink:0;">
+                <button type="button" class="btn-mini" data-sub-dismiss-cand="${subEsc(c.key)}">숨김</button>
+                <button type="button" class="btn-mini accent" data-sub-add-cand="${idx}" style="background:var(--col-teal); border-color:var(--col-teal); color:#fff; padding:4px 10px;">+ 구독 추가</button>
+              </div>
+            </div>
+          `;
+        }).join('')
+      : `<div style="padding:24px 12px; text-align:center; color:var(--text-muted); font-size:12.5px; background:var(--surface-2); border-radius:10px; border:1px dashed var(--border);">
+           조건에 맞는 새 3개월 연속 정기결제 후보가 없습니다.
+         </div>`;
+
+    const dismissedHtml = (dismissed.length > 0)
+      ? `<div style="margin-top:10px; text-align:right;">
+           <button type="button" class="btn-mini" id="subToggleDismissedBtn">${subModalShowDismissed ? '숨긴 항목 접기' : `숨긴 후보 ${dismissed.length}건 보기 · 복원`}</button>
+         </div>
+         ${subModalShowDismissed ? `<div style="margin-top:7px; display:flex; flex-direction:column; gap:5px;">
+           ${dismissed.map(d => `
+             <div class="sub-manage-row is-paused">
+               <span style="font-size:12px; font-weight:700;">${subEsc(d.name)} <span style="color:var(--text-muted); font-weight:600;">(매월 ${d.dayOfMonth}일 · ${fmtNum(d.amount)}원)</span></span>
+               <button type="button" class="btn-mini" data-sub-restore-cand="${subEsc(d.key)}">복원</button>
+             </div>
+           `).join('')}
+         </div>` : ''}`
+      : '';
+
+    tabBodyHtml = `
+      <div class="sub-summary-strip">
+        <span style="font-size:11.5px;">탐지 기준: <strong>3개월 연속</strong> · 결제일 <strong>±5일</strong> · 금액 <strong>원화 ±5%</strong> (해외 외화 ±1% / 원화 ±15%) · 할부·전액취소·충전 제외</span>
+        <span style="color:var(--col-purple);">${candidates.length}건 감지</span>
+      </div>
+      <div class="sub-list-wrap">${candsHtml}</div>
+      ${dismissedHtml}
+    `;
+  } else {
+    // Manage & Manual Add/Edit tab
+    const editSub = subModalEditingId ? (allSubs.find(s => s.id === subModalEditingId) || null) : null;
+    const { c1List, getC2, getC3 } = getCatTreeHelpers();
+    const defC1 = (editSub && c1List.includes(editSub.cat1)) ? editSub.cat1 : c1List[0];
+    const c2List = getC2(defC1);
+    const defC2 = (editSub && c2List.includes(editSub.cat2)) ? editSub.cat2 : c2List[0];
+    const c3List = getC3(defC1, defC2);
+    const defC3 = (editSub && c3List.includes(editSub.cat3)) ? editSub.cat3 : c3List[0];
+
+    const ptList = typeof getPayMethodTypes === 'function' ? getPayMethodTypes() : ['신용카드', '체크카드', '계좌이체', '현금'];
+    const defPT = (editSub && ptList.includes(editSub.payType)) ? editSub.payType : ptList[0];
+    const instList = typeof getPayInstsByType === 'function' ? getPayInstsByType(defPT) : [];
+    const defInst = (editSub && instList.includes(editSub.payInst)) ? editSub.payInst : (instList[0] || '');
+    const prodList = typeof getPayProdsByTypeAndInst === 'function' ? getPayProdsByTypeAndInst(defPT, defInst).map(p => p.name) : [];
+    const defProd = (editSub && prodList.includes(editSub.payProd)) ? editSub.payProd : (prodList[0] || '');
+
+    const userNames = (state.users && state.users.length) ? state.users.map(u => u.name) : ['본인'];
+    const defUser = (editSub && userNames.includes(editSub.user)) ? editSub.user : userNames[0];
+
+    const manageRowsHtml = allSubs.length
+      ? allSubs.map(sub => `
+          <div class="sub-manage-row ${sub.active === false ? 'is-paused' : ''}">
+            <div style="min-width:0; flex:1 1 240px;">
+              <div class="sub-batch-title">
+                <span>${subEsc(sub.name)}</span>
+                ${sub.isOverseas ? `<span class="overseas-pill">해외</span>` : ''}
+                ${sub.active === false ? `<span class="sub-status-pill paused">일시정지</span>` : `<span class="sub-status-pill ready">매월 ${sub.dayOfMonth}일</span>`}
+              </div>
+              <div class="sub-batch-meta">
+                키워드: '${subEsc(sub.memoKeyword || sub.name)}' · ${subEsc([sub.cat1, sub.cat2, sub.cat3].filter(Boolean).join(' › '))} · ${subEsc(sub.payInst)} ${subEsc(sub.payProd)} (${subEsc(sub.user || '본인')})
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+              <strong style="color:var(--col-expense); margin-right:4px;">${fmtNum(sub.amount)}원</strong>
+              <button type="button" class="btn-mini" data-sub-toggle-active="${subEsc(sub.id)}">${sub.active === false ? '켜기' : '일시정지'}</button>
+              <button type="button" class="btn-copy" data-sub-edit="${subEsc(sub.id)}">수정</button>
+              <button type="button" class="btn-danger" data-sub-del="${subEsc(sub.id)}">삭제</button>
+            </div>
+          </div>
+        `).join('')
+      : `<div style="padding:18px; text-align:center; color:var(--text-muted); font-size:12px;">아직 등록된 월 구독이 없습니다.</div>`;
+
+    const cfRulesLeft = getDedupedActiveCashflowRules();
+    const cfImportHtml = cfRulesLeft.length ? `
+      <div style="margin-top:11px; padding:9px 11px; background:var(--surface-2); border:1px dashed var(--border-strong); border-radius:9px;">
+        <div style="font-size:11px; font-weight:800; color:var(--text-sub); margin-bottom:5px;">현금흐름 › 키워드 반복 규칙에서 가져오기 (${cfRulesLeft.length}건)</div>
+        <div style="display:flex; flex-wrap:wrap; gap:5px;">
+          ${cfRulesLeft.map(r => `<button type="button" class="btn-mini" data-sub-import-cf="${subEsc(r.id)}">+ ${subEsc(r.label || r.keyword)} (매월 ${r.dayOfMonth}일 · ${fmtCompact(r.amount)})</button>`).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    tabBodyHtml = `
+      <div class="sub-form-card">
+        <div style="font-size:12px; font-weight:800; color:var(--text); display:flex; justify-content:space-between; align-items:center;">
+          <span>${editSub ? `✎ '${subEsc(editSub.name)}' 구독 수정` : '+ 새 월 구독 직접 등록'}</span>
+          ${editSub ? `<button type="button" class="btn-mini" id="subCancelEditBtn">수정 취소</button>` : ''}
+        </div>
+        <div class="sub-form-grid">
+          <div class="sub-span-2">
+            <label for="subFormName">구독명</label>
+            <input type="text" id="subFormName" value="${subEsc(editSub ? editSub.name : '')}" placeholder="예: 넷플릭스, 유튜브 프리미엄" />
+          </div>
+          <div>
+            <label for="subFormKw">메모 키워드</label>
+            <input type="text" id="subFormKw" value="${subEsc(editSub ? (editSub.memoKeyword || '') : '')}" placeholder="예: 넷플릭스" />
+          </div>
+          <div>
+            <label for="subFormDay">매월 결제일</label>
+            <input type="number" id="subFormDay" min="1" max="31" value="${editSub ? editSub.dayOfMonth : 1}" />
+          </div>
+          <div>
+            <label for="subFormAmt">기본 금액 (원)</label>
+            <input type="text" inputmode="numeric" id="subFormAmt" value="${editSub ? fmtNum(editSub.amount) : ''}" placeholder="17,000" style="text-align:right;" />
+          </div>
+          <div>
+            <label for="subFormUser">사용자</label>
+            <select id="subFormUser">${userNames.map(u => `<option value="${subEsc(u)}" ${u === defUser ? 'selected' : ''}>${subEsc(u)}</option>`).join('')}</select>
+          </div>
+          <div>
+            <label for="subFormCat1">대분류</label>
+            <select id="subFormCat1">${c1List.map(c => `<option value="${subEsc(c)}" ${c === defC1 ? 'selected' : ''}>${subEsc(c)}</option>`).join('')}</select>
+          </div>
+          <div>
+            <label for="subFormCat2">중분류</label>
+            <select id="subFormCat2">${c2List.map(c => `<option value="${subEsc(c)}" ${c === defC2 ? 'selected' : ''}>${subEsc(c)}</option>`).join('')}</select>
+          </div>
+          <div>
+            <label for="subFormCat3">소분류</label>
+            <select id="subFormCat3">${c3List.map(c => `<option value="${subEsc(c)}" ${c === defC3 ? 'selected' : ''}>${subEsc(c)}</option>`).join('')}</select>
+          </div>
+          <div>
+            <label for="subFormPayType">결제수단</label>
+            <select id="subFormPayType">${ptList.map(p => `<option value="${subEsc(p)}" ${p === defPT ? 'selected' : ''}>${subEsc(p)}</option>`).join('')}</select>
+          </div>
+          <div>
+            <label for="subFormPayInst">금융사</label>
+            <select id="subFormPayInst">${instList.map(i => `<option value="${subEsc(i)}" ${i === defInst ? 'selected' : ''}>${subEsc(i)}</option>`).join('')}</select>
+          </div>
+          <div>
+            <label for="subFormPayProd">카드·계좌</label>
+            <select id="subFormPayProd">${prodList.map(p => `<option value="${subEsc(p)}" ${p === defProd ? 'selected' : ''}>${subEsc(p)}</option>`).join('')}</select>
+          </div>
+          <div class="sub-span-4" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding-top:4px;">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:11.5px; font-weight:700;">
+              <label style="display:inline-flex; align-items:center; gap:4px; margin:0; cursor:pointer;"><input type="checkbox" id="subFormPerf" style="width:auto;" ${(!editSub || editSub.includePerf !== false) ? 'checked' : ''} /> 실적포함</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; margin:0; cursor:pointer;"><input type="checkbox" id="subFormTax" style="width:auto;" ${(!editSub || editSub.includeTax !== false) ? 'checked' : ''} /> 연말정산</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; margin:0; cursor:pointer;"><input type="checkbox" id="subFormBal" style="width:auto;" ${(!editSub || editSub.syncAccountBalance !== false) ? 'checked' : ''} /> 잔고차감(비카드)</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; margin:0; cursor:pointer;"><input type="checkbox" id="subFormFx" style="width:auto;" ${(editSub && editSub.isOverseas) ? 'checked' : ''} /> 해외결제</label>
+              <input type="number" step="0.01" min="0" id="subFormFxAmt" value="${editSub && editSub.foreignAmt > 0 ? editSub.foreignAmt : ''}" placeholder="외화금액" style="width:76px; padding:3px 5px; display:${editSub && editSub.isOverseas ? '' : 'none'};" />
+            </div>
+            <button type="button" class="btn-primary" id="subSaveFormBtn" style="padding:6px 14px; font-size:12px; background:var(--col-teal); border-color:var(--col-teal);">${editSub ? '수정 저장' : '구독 등록'}</button>
+          </div>
+        </div>
+      </div>
+      <div style="font-size:11.5px; font-weight:800; color:var(--text-sub); margin-bottom:6px;">■ 등록된 월 구독 목록 (${allSubs.length}건 · 활성 월 ${fmtNum(activeMonthTotal)}원)</div>
+      <div class="sub-list-wrap" style="max-height:30vh;">${manageRowsHtml}</div>
+      ${cfImportHtml}
+    `;
+  }
+
+  body.innerHTML = `
+    <div class="sub-top-bar">
+      <div class="sub-tab-bar">
+        <button type="button" class="sub-tab-btn ${subModalActiveTab === 'batch' ? 'active' : ''}" data-sub-tab="batch">이번 달 일괄추가 (${activeSubs.length})</button>
+        <button type="button" class="sub-tab-btn ${subModalActiveTab === 'candidates' ? 'active' : ''}" data-sub-tab="candidates">3개월 자동감지 (${candidates.length})</button>
+        <button type="button" class="sub-tab-btn ${subModalActiveTab === 'manage' ? 'active' : ''}" data-sub-tab="manage">등록 관리 · 직접추가</button>
+      </div>
+      <div class="sub-ym-nav">
+        <button type="button" class="btn-mini" id="subPrevYmBtn" title="이전 달">◀</button>
+        <span class="sub-ym-label">${ty}년 ${pad2(tm)}월</span>
+        <button type="button" class="btn-mini" id="subNextYmBtn" title="다음 달">▶</button>
+      </div>
+    </div>
+    ${tabBodyHtml}
+  `;
+
+  // Bind common header nav & tabs
+  body.querySelectorAll('[data-sub-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      subModalActiveTab = btn.dataset.subTab;
+      renderSubscriptionModal();
+    });
+  });
+  body.querySelectorAll('[data-sub-goto-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      subModalActiveTab = btn.dataset.subGotoTab;
+      renderSubscriptionModal();
+    });
+  });
+  const prevYmBtn = body.querySelector('#subPrevYmBtn');
+  if (prevYmBtn) prevYmBtn.addEventListener('click', () => {
+    subModalTargetYM = shiftYMString(subModalTargetYM, -1);
+    renderSubscriptionModal();
+  });
+  const nextYmBtn = body.querySelector('#subNextYmBtn');
+  if (nextYmBtn) nextYmBtn.addEventListener('click', () => {
+    subModalTargetYM = shiftYMString(subModalTargetYM, 1);
+    renderSubscriptionModal();
+  });
+
+  // Bind Batch Checklist events
+  if (subModalActiveTab === 'batch') {
+    body.querySelectorAll('[data-sub-bchk]').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const subId = chk.dataset.subBchk;
+        const sub = activeSubs.find(s => s.id === subId);
+        if (!sub) return;
+        const draft = ensureSubBatchDraft(sub, targetYM, getSubStatusForMonth(sub, targetYM));
+        draft.checked = chk.checked;
+        renderSubscriptionModal();
+      });
+    });
+    const syncSubBatchTotalsInPlace = () => {
+      let cCnt = 0, cSum = 0, cBen = 0;
+      const pSim = [];
+      activeSubs.forEach(sub => {
+        const dr = ensureSubBatchDraft(sub, targetYM, getSubStatusForMonth(sub, targetYM));
+        if (!dr.checked || !(Number(dr.amount) > 0)) return;
+        const aVal = Math.round(Number(dr.amount) || 0);
+        let bVal = 0;
+        if (typeof computeExpenseBenefitForTx === 'function') {
+          const bRes = computeExpenseBenefitForTx({
+            date: dr.date,
+            cat1: sub.cat1, cat2: sub.cat2, cat3: sub.cat3,
+            payType: sub.payType, payInst: sub.payInst, payProd: sub.payProd,
+            netAmount: aVal,
+            isOverseas: !!sub.isOverseas,
+            includePerf: sub.includePerf !== false
+          }, pSim);
+          bVal = bRes.benefit || 0;
+        }
+        pSim.push({
+          date: dr.date,
+          cat1: sub.cat1, cat2: sub.cat2, cat3: sub.cat3,
+          payType: sub.payType, payInst: sub.payInst, payProd: sub.payProd,
+          netAmount: aVal,
+          benefit: bVal,
+          isOverseas: !!sub.isOverseas
+        });
+        cCnt++;
+        cSum += aVal;
+        cBen += bVal;
+      });
+      const cntEl = body.querySelector('#subCheckedCountTxt');
+      if (cntEl) cntEl.textContent = `${cCnt}건`;
+      const sumEl = body.querySelector('#subCheckedSumTxt');
+      if (sumEl) sumEl.textContent = `-${fmtNum(cSum)}원`;
+      const benEl = body.querySelector('#subCheckedBenTxt');
+      if (benEl) {
+        benEl.textContent = cBen > 0 ? `혜택 +${fmtNum(cBen)}원` : '';
+      }
+      const subBtn = body.querySelector('#subApplyBatchBtn');
+      if (subBtn) {
+        subBtn.disabled = cCnt === 0;
+        subBtn.textContent = `선택 ${cCnt}건 지출 일괄 추가 (-${fmtNum(cSum)}원)`;
+      }
+    };
+    body.querySelectorAll('[data-sub-bdate]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const subId = inp.dataset.subBdate;
+        const sub = activeSubs.find(s => s.id === subId);
+        if (!sub) return;
+        const draft = ensureSubBatchDraft(sub, targetYM, getSubStatusForMonth(sub, targetYM));
+        draft.date = inp.value;
+        syncSubBatchTotalsInPlace();
+      });
+    });
+    body.querySelectorAll('[data-sub-bamt]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(inp.value, false);
+        if (inp.value !== fmt) inp.value = fmt;
+        const subId = inp.dataset.subBamt;
+        const sub = activeSubs.find(s => s.id === subId);
+        if (!sub) return;
+        const draft = ensureSubBatchDraft(sub, targetYM, getSubStatusForMonth(sub, targetYM));
+        draft.amount = parseNum(fmt) || 0;
+        syncSubBatchTotalsInPlace();
+      });
+    });
+    body.querySelectorAll('[data-sub-bfxamt]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const subId = inp.dataset.subBfxamt;
+        const sub = activeSubs.find(s => s.id === subId);
+        if (!sub) return;
+        const draft = ensureSubBatchDraft(sub, targetYM, getSubStatusForMonth(sub, targetYM));
+        draft.foreignAmt = Number(inp.value) || 0;
+        if (draft.foreignAmt > 0 && draft.fxRate > 0) {
+          draft.amount = Math.round(draft.foreignAmt * draft.fxRate);
+          const amtEl = body.querySelector(`[data-sub-bamt="${subId}"]`);
+          if (amtEl) amtEl.value = fmtNum(draft.amount);
+        }
+        syncSubBatchTotalsInPlace();
+      });
+    });
+    body.querySelectorAll('[data-sub-bfxrate]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const subId = inp.dataset.subBfxrate;
+        const sub = activeSubs.find(s => s.id === subId);
+        if (!sub) return;
+        const draft = ensureSubBatchDraft(sub, targetYM, getSubStatusForMonth(sub, targetYM));
+        draft.fxRate = Number(inp.value) || 0;
+        if (draft.foreignAmt > 0 && draft.fxRate > 0) {
+          draft.amount = Math.round(draft.foreignAmt * draft.fxRate);
+          const amtEl = body.querySelector(`[data-sub-bamt="${subId}"]`);
+          if (amtEl) amtEl.value = fmtNum(draft.amount);
+        }
+        syncSubBatchTotalsInPlace();
+      });
+    });
+    const selReadyBtn = body.querySelector('#subSelectReadyBtn');
+    if (selReadyBtn) selReadyBtn.addEventListener('click', () => {
+      activeSubs.forEach(sub => {
+        const stObj = getSubStatusForMonth(sub, targetYM);
+        const draft = ensureSubBatchDraft(sub, targetYM, stObj);
+        draft.checked = stObj.status === 'ready';
+      });
+      renderSubscriptionModal();
+    });
+    const selNoneBtn = body.querySelector('#subSelectNoneBtn');
+    if (selNoneBtn) selNoneBtn.addEventListener('click', () => {
+      activeSubs.forEach(sub => {
+        const draft = ensureSubBatchDraft(sub, targetYM, getSubStatusForMonth(sub, targetYM));
+        draft.checked = false;
+      });
+      renderSubscriptionModal();
+    });
+    const applyBatchBtn = body.querySelector('#subApplyBatchBtn');
+    if (applyBatchBtn) applyBatchBtn.addEventListener('click', () => applySubscriptionBatchToLedger(targetYM));
+
+    const undoBatchBtn = body.querySelector('#subUndoBatchBtn');
+    if (undoBatchBtn && latestBatch) {
+      undoBatchBtn.addEventListener('click', () => {
+        if (!confirm(`직전 일괄 추가(${latestBatch.ym.replace('-', '.')} · ${latestBatch.count}건)를 모두 삭제할까요?`)) return;
+        const touched = new Set();
+        latestBatch.txs.forEach(t => touched.add(`${t.payType}|${t.payInst}|${t.payProd}|${(t.date || '').slice(0, 7)}`));
+        state.expenseTransactions = (state.expenseTransactions || []).filter(t => t.subBatchId !== latestBatch.id);
+        if (typeof recomputeCurBillCardBenefits === 'function') {
+          touched.forEach(k => {
+            const [pt, pi, pp, ym] = k.split('|');
+            recomputeCurBillCardBenefits(pt, pi, pp, ym);
+          });
+        }
+        if (typeof recomputeAllDerivedLedgers === 'function') recomputeAllDerivedLedgers();
+        if (typeof saveState === 'function') saveState();
+        subModalBatchDrafts = {};
+        if (typeof renderAll === 'function') renderAll();
+        renderSubscriptionModal();
+        showToast(`직전 일괄 추가 ${latestBatch.count}건을 취소했습니다.`);
+      });
+    }
+  }
+
+  // Bind Candidate events
+  if (subModalActiveTab === 'candidates') {
+    body.querySelectorAll('[data-sub-add-cand]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const c = candidates[Number(btn.dataset.subAddCand)];
+        if (!c) return;
+        state.subscriptions.push({
+          id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: c.name,
+          memoKeyword: c.memoKeyword || c.name,
+          dayOfMonth: c.dayOfMonth,
+          amount: c.amount,
+          isOverseas: !!c.isOverseas,
+          foreignAmt: c.foreignAmt || 0,
+          fxCurrency: c.fxCurrency || 'USD',
+          fxRate: c.fxRate || 0,
+          cat1: c.cat1,
+          cat2: c.cat2,
+          cat3: c.cat3,
+          payType: c.payType,
+          payInst: c.payInst,
+          payProd: c.payProd,
+          user: c.user,
+          includePerf: c.includePerf !== false,
+          includeTax: c.includeTax !== false,
+          syncAccountBalance: c.syncAccountBalance !== false,
+          active: true,
+          createdAt: Date.now()
+        });
+        saveState();
+        renderDashboardInsights();
+        renderSubscriptionModal();
+        showToast(`'${c.name}' 구독이 등록되었습니다.`);
+      });
+    });
+    body.querySelectorAll('[data-sub-dismiss-cand]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.subDismissCand;
+        if (k && !state.subscriptionDismissed.includes(k)) {
+          state.subscriptionDismissed.push(k);
+          saveState();
+          renderDashboardInsights();
+          renderSubscriptionModal();
+        }
+      });
+    });
+    const togDisBtn = body.querySelector('#subToggleDismissedBtn');
+    if (togDisBtn) togDisBtn.addEventListener('click', () => {
+      subModalShowDismissed = !subModalShowDismissed;
+      renderSubscriptionModal();
+    });
+    body.querySelectorAll('[data-sub-restore-cand]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.subRestoreCand;
+        state.subscriptionDismissed = (state.subscriptionDismissed || []).filter(x => x !== k);
+        saveState();
+        renderDashboardInsights();
+        renderSubscriptionModal();
+      });
+    });
+  }
+
+  // Bind Manage / Manual Form events
+  if (subModalActiveTab === 'manage') {
+    const { getC2, getC3 } = getCatTreeHelpers();
+    const c1Sel = body.querySelector('#subFormCat1');
+    const c2Sel = body.querySelector('#subFormCat2');
+    const c3Sel = body.querySelector('#subFormCat3');
+    const ptSel = body.querySelector('#subFormPayType');
+    const piSel = body.querySelector('#subFormPayInst');
+    const ppSel = body.querySelector('#subFormPayProd');
+    const amtInp = body.querySelector('#subFormAmt');
+    const fxChk = body.querySelector('#subFormFx');
+    const fxAmtInp = body.querySelector('#subFormFxAmt');
+
+    if (amtInp) amtInp.addEventListener('input', () => {
+      const f = formatCommaInputStr(amtInp.value, false);
+      if (amtInp.value !== f) amtInp.value = f;
+    });
+    if (fxChk && fxAmtInp) fxChk.addEventListener('change', () => {
+      fxAmtInp.style.display = fxChk.checked ? '' : 'none';
+    });
+    if (c1Sel && c2Sel && c3Sel) {
+      c1Sel.addEventListener('change', () => {
+        const l2 = getC2(c1Sel.value);
+        c2Sel.innerHTML = l2.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+        const l3 = getC3(c1Sel.value, l2[0]);
+        c3Sel.innerHTML = l3.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+      });
+      c2Sel.addEventListener('change', () => {
+        const l3 = getC3(c1Sel.value, c2Sel.value);
+        c3Sel.innerHTML = l3.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+      });
+    }
+    if (ptSel && piSel && ppSel) {
+      ptSel.addEventListener('change', () => {
+        const insts = typeof getPayInstsByType === 'function' ? getPayInstsByType(ptSel.value) : [];
+        piSel.innerHTML = insts.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+        const prods = typeof getPayProdsByTypeAndInst === 'function' ? getPayProdsByTypeAndInst(ptSel.value, insts[0] || '').map(p => p.name) : [];
+        ppSel.innerHTML = prods.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+      });
+      piSel.addEventListener('change', () => {
+        const prods = typeof getPayProdsByTypeAndInst === 'function' ? getPayProdsByTypeAndInst(ptSel.value, piSel.value).map(p => p.name) : [];
+        ppSel.innerHTML = prods.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+      });
+    }
+    const cancelEditBtn = body.querySelector('#subCancelEditBtn');
+    if (cancelEditBtn) cancelEditBtn.addEventListener('click', () => {
+      subModalEditingId = null;
+      renderSubscriptionModal();
+    });
+    const saveFormBtn = body.querySelector('#subSaveFormBtn');
+    if (saveFormBtn) saveFormBtn.addEventListener('click', () => {
+      const name = (body.querySelector('#subFormName').value || '').trim();
+      const kw = (body.querySelector('#subFormKw').value || '').trim() || name;
+      const day = Math.max(1, Math.min(31, Math.round(Number(body.querySelector('#subFormDay').value) || 1)));
+      const amt = Math.round(parseNum(body.querySelector('#subFormAmt').value) || 0);
+      if (!name) { showToast('구독명을 입력하세요.'); return; }
+      if (!(amt > 0)) { showToast('기본 금액을 입력하세요.'); return; }
+      const obj = {
+        id: subModalEditingId || `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        memoKeyword: kw,
+        dayOfMonth: day,
+        amount: amt,
+        user: body.querySelector('#subFormUser').value || '본인',
+        cat1: c1Sel.value || '',
+        cat2: c2Sel.value || '',
+        cat3: c3Sel.value || '',
+        payType: ptSel.value || '신용카드',
+        payInst: piSel.value || '',
+        payProd: ppSel.value || '',
+        includePerf: !!body.querySelector('#subFormPerf').checked,
+        includeTax: !!body.querySelector('#subFormTax').checked,
+        syncAccountBalance: !!body.querySelector('#subFormBal').checked,
+        isOverseas: !!(fxChk && fxChk.checked),
+        foreignAmt: (fxChk && fxChk.checked) ? (Number(fxAmtInp.value) || 0) : 0,
+        fxCurrency: 'USD',
+        fxRate: 0,
+        active: true,
+        createdAt: Date.now()
+      };
+      if (subModalEditingId) {
+        const i = state.subscriptions.findIndex(s => s.id === subModalEditingId);
+        if (i >= 0) {
+          obj.active = state.subscriptions[i].active !== false;
+          obj.createdAt = state.subscriptions[i].createdAt || Date.now();
+          state.subscriptions[i] = obj;
+        }
+        subModalEditingId = null;
+        showToast(`'${name}' 구독이 수정되었습니다.`);
+      } else {
+        state.subscriptions.push(obj);
+        showToast(`'${name}' 구독이 등록되었습니다.`);
+      }
+      subModalBatchDrafts = {};
+      saveState();
+      renderDashboardInsights();
+      renderSubscriptionModal();
+    });
+    body.querySelectorAll('[data-sub-toggle-active]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const s = state.subscriptions.find(x => x.id === btn.dataset.subToggleActive);
+        if (!s) return;
+        s.active = s.active === false;
+        subModalBatchDrafts = {};
+        saveState();
+        renderDashboardInsights();
+        renderSubscriptionModal();
+      });
+    });
+    body.querySelectorAll('[data-sub-edit]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        subModalEditingId = btn.dataset.subEdit;
+        renderSubscriptionModal();
+      });
+    });
+    body.querySelectorAll('[data-sub-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const s = state.subscriptions.find(x => x.id === btn.dataset.subDel);
+        if (!s || !confirm(`'${s.name}' 구독을 삭제할까요? (이미 입력된 지출 내역은 유지됩니다)`)) return;
+        state.subscriptions = state.subscriptions.filter(x => x.id !== s.id);
+        if (subModalEditingId === s.id) subModalEditingId = null;
+        subModalBatchDrafts = {};
+        saveState();
+        renderDashboardInsights();
+        renderSubscriptionModal();
+      });
+    });
+    body.querySelectorAll('[data-sub-import-cf]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const r = (state.cashflowRules || []).find(x => x.id === btn.dataset.subImportCf);
+        if (!r) return;
+        body.querySelector('#subFormName').value = r.label || r.keyword || '';
+        body.querySelector('#subFormKw').value = r.keyword || r.label || '';
+        body.querySelector('#subFormDay').value = r.dayOfMonth || 1;
+        body.querySelector('#subFormAmt').value = fmtNum(r.amount || 0);
+        // Try to match last transaction memo for category & payment auto-fill
+        const kwLow = String(r.keyword || '').trim().toLowerCase();
+        const hist = (state.expenseTransactions || []).slice().reverse().find(t => t && kwLow && String(t.memo || '').toLowerCase().includes(kwLow));
+        if (hist) {
+          if (hist.cat1 && [...c1Sel.options].some(o => o.value === hist.cat1)) {
+            c1Sel.value = hist.cat1;
+            const l2 = getC2(hist.cat1);
+            c2Sel.innerHTML = l2.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+            if (hist.cat2 && l2.includes(hist.cat2)) c2Sel.value = hist.cat2;
+            const l3 = getC3(c1Sel.value, c2Sel.value);
+            c3Sel.innerHTML = l3.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+            if (hist.cat3 && l3.includes(hist.cat3)) c3Sel.value = hist.cat3;
+          }
+          if (hist.payType && [...ptSel.options].some(o => o.value === hist.payType)) {
+            ptSel.value = hist.payType;
+            const insts = typeof getPayInstsByType === 'function' ? getPayInstsByType(hist.payType) : [];
+            piSel.innerHTML = insts.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+            if (hist.payInst && insts.includes(hist.payInst)) piSel.value = hist.payInst;
+            const prods = typeof getPayProdsByTypeAndInst === 'function' ? getPayProdsByTypeAndInst(ptSel.value, piSel.value).map(p => p.name) : [];
+            ppSel.innerHTML = prods.map(n => `<option value="${subEsc(n)}">${subEsc(n)}</option>`).join('');
+            if (hist.payProd && prods.includes(hist.payProd)) ppSel.value = hist.payProd;
+          }
+        }
+        showToast(`'${r.label || r.keyword}' 정보를 채웠습니다. 분류·결제수단 확인 후 등록하세요.`);
+        body.querySelector('#subFormName').focus();
+      });
+    });
+  }
+}
+
 function renderDashboardInsights() {
   const slot = document.getElementById('dashboardInsightsSlot');
   if (!slot) return;
+  ensureSubStore();
 
   const { currentYear: y, currentMonth: m } = state;
-  const expRules = (state.cashflowRules || []).filter(r => r && r.enabled !== false && r.type !== 'income');
-  const fixedSum = expRules.reduce((s, r) => s + (Number(r.amount) || 0), 0);
-  const topRules = expRules.slice().sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0)).slice(0, 4);
+  const curYM = ymKey(y, m);
+  const ufActive = typeof isUserFilterActive === 'function' && isUserFilterActive();
+  const passUser = (u) => !ufActive || (typeof isUserSelected === 'function' ? isUserSelected(u) : true);
+
+  const activeSubs = (state.subscriptions || []).filter(s => s && s.active !== false && passUser(s.user));
+  const extraCfRules = getDedupedActiveCashflowRules().filter(r => passUser(r.user));
+
+  const subSum = activeSubs.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const cfSum = extraCfRules.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const fixedSum = subSum + cfSum;
+  const totalCount = activeSubs.length + extraCfRules.length;
+  const unaddedCnt = activeSubs.filter(s => getSubStatusForMonth(s, curYM).status === 'ready').length;
+  const { candidates } = detectSubscriptionCandidates(y, m);
+
+  const combinedItems = [
+    ...activeSubs.map(s => ({ label: s.name || s.memoKeyword, amount: Number(s.amount) || 0 })),
+    ...extraCfRules.map(r => ({ label: r.label || r.keyword, amount: Number(r.amount) || 0 }))
+  ].sort((a, b) => b.amount - a.amount);
+  const topChips = combinedItems.slice(0, 4);
 
   const anomalies = [];
   const expCats = (state.categories && state.categories.expense) || [];
@@ -4813,14 +6032,20 @@ function renderDashboardInsights() {
   });
   anomalies.sort((a, b) => b.diff - a.diff);
 
-  const fixedChips = topRules.length
-    ? topRules.map(r => `<span class="cat-mgr-count" style="font-size:11px;">${r.label || r.keyword} ${fmtCompact(r.amount)}</span>`).join(' ')
-    : '<span style="font-size:11.5px; color:var(--text-muted);">현금흐름 › 키워드 규칙에 고정비 등록 시 자동 집계</span>';
+  const fixedChips = topChips.length
+    ? topChips.map(r => `<span class="cat-mgr-count" style="font-size:11px;">${subEsc(r.label)} ${fmtCompact(r.amount)}</span>`).join(' ')
+      + (combinedItems.length > 4 ? ` <span style="font-size:10.5px; color:var(--text-muted); font-weight:700;">+${combinedItems.length - 4}건</span>` : '')
+    : '<span style="font-size:11.5px; color:var(--text-muted);">눌러서 3개월 연속 결제 후보를 확인하거나 직접 등록하세요</span>';
+
+  const statusBadges = [];
+  if (candidates.length > 0) statusBadges.push(`<span class="dash-sub-alert-pill">추천 +${candidates.length}건</span>`);
+  if (unaddedCnt > 0) statusBadges.push(`<span class="dash-sub-open-pill">${m}월 미추가 ${unaddedCnt}건</span>`);
+  statusBadges.push(`<span style="font-size:10.5px; color:var(--col-teal); font-weight:800;">관리·추가 ▸</span>`);
 
   const anomalyHtml = anomalies.length
     ? anomalies.slice(0, 3).map(a => `
         <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; padding:3px 0;">
-          <span style="font-weight:800; color:var(--text);">${a.name}</span>
+          <span style="font-weight:800; color:var(--text);">${subEsc(a.name)}</span>
           <span style="color:var(--col-expense); font-weight:800; font-variant-numeric:tabular-nums;">+${a.pct.toFixed(0)}% <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(평균 ${fmtCompact(a.avg3)} → ${fmtCompact(a.curVal)})</span></span>
         </div>
       `).join('')
@@ -4828,12 +6053,15 @@ function renderDashboardInsights() {
 
   slot.innerHTML = `
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:10px;">
-      <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:11px 14px; border-left:3px solid var(--col-teal);">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
-          <span style="font-size:12.5px; font-weight:800; color:var(--text);">📌 월 고정비 · 구독 요약 (${expRules.length}건)</span>
+      <div id="dashOpenSubCard" role="button" tabindex="0" class="dash-insight-card-clickable" style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:11px 14px; border-left:3px solid var(--col-teal);" title="클릭하여 월 구독 상세 내역 · 3개월 자동감지 · 일괄 지출 추가 열기">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px; flex-wrap:wrap;">
+          <span style="font-size:12.5px; font-weight:800; color:var(--text);">📌 월 고정비 · 구독 요약 (${totalCount}건)</span>
           <span style="font-size:14px; font-weight:900; color:var(--col-teal); font-variant-numeric:tabular-nums;">${fmtNum(fixedSum)}원/월</span>
         </div>
-        <div style="display:flex; flex-wrap:wrap; gap:5px;">${fixedChips}</div>
+        <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center; justify-content:space-between;">
+          <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">${fixedChips}</div>
+          <div style="display:inline-flex; flex-wrap:wrap; gap:4px; align-items:center; margin-left:auto;">${statusBadges.join('')}</div>
+        </div>
       </div>
 
       <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:11px 14px; border-left:3px solid ${anomalies.length ? 'var(--col-expense)' : 'var(--col-income)'};">
@@ -4845,6 +6073,17 @@ function renderDashboardInsights() {
       </div>
     </div>
   `;
+
+  const subCard = document.getElementById('dashOpenSubCard');
+  if (subCard) {
+    subCard.addEventListener('click', () => openSubscriptionModal(null));
+    subCard.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openSubscriptionModal(null);
+      }
+    });
+  }
 }
 
 (function initFireAndInsightsHooks() {

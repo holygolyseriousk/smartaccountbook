@@ -784,6 +784,104 @@ function setExpBenefitMode(isAuto) {
   updateExpBenefitAndPreview();
 }
 
+
+/* ---- Pure Card Benefit Calculator for Batch/Subscription Entry (v37.43) ---- */
+function computeExpenseBenefitForTx(txDraft, extraPendingTxs = null) {
+  const payType = txDraft.payType || '';
+  const payInst = txDraft.payInst || '';
+  const payProd = txDraft.payProd || '';
+  const isCardPay = payType === '신용카드' || payType === '체크카드';
+  const netAmt = Math.max(0, Math.round(Number(txDraft.netAmount ?? txDraft.amount) || 0));
+  const dateIso = txDraft.date || getTodayISO();
+  const [dy, dm] = dateIso.split('-').map(Number);
+  const targetYM = dateIso.slice(0, 7);
+  const isOverseas = !!txDraft.isOverseas;
+  const matchedPerfExcl = isCardPay
+    ? findCardPerfExclusionMatch(payType, payInst, payProd, txDraft.cat1, txDraft.cat2, txDraft.cat3, isOverseas)
+    : null;
+  const includePerf = txDraft.includePerf !== undefined ? !!txDraft.includePerf : !matchedPerfExcl;
+
+  if (!isCardPay || netAmt <= 0) {
+    return { benefit: 0, rate: 0, benefitType: 'discount', label: '', includePerf: isCardPay ? includePerf : true, matchedPerfExcl, cappedNote: '' };
+  }
+
+  const prodObj = getPayProdsByTypeAndInst(payType, payInst).find(p => p.name === payProd);
+  const tierStatus = resolveCardTierStatus(prodObj, dy || state.currentYear, dm || state.currentMonth, null);
+  const matchedSvc = findMatchingCardService(payType, payInst, payProd, txDraft.cat1, txDraft.cat2, txDraft.cat3, dateIso, null, isOverseas);
+  const bType = matchedSvc ? matchedSvc.benefitType : (prodObj && prodObj.benefitType === 'point' ? 'point' : 'discount');
+  const isFixedMode = !!(matchedSvc && matchedSvc.calcMode === 'fixed');
+  const rate = tierStatus.missed ? 0 : (matchedSvc ? (Number(matchedSvc.rate) || 0) : getProductBenefitRate(payType, payInst, payProd, txDraft.cat1, txDraft.cat2, txDraft.cat3));
+
+  const rawBen = tierStatus.missed
+    ? 0
+    : (isFixedMode
+      ? Math.min(netAmt, Number(matchedSvc.fixedAmount) || 0)
+      : Math.round(netAmt * (rate / 100)));
+
+  const perTxLimit = (matchedSvc && Number(matchedSvc.perTxLimit) > 0) ? Number(matchedSvc.perTxLimit) : 0;
+  const dailyCountLimit = (matchedSvc && Number(matchedSvc.dailyCountLimit) > 0) ? Number(matchedSvc.dailyCountLimit) : 0;
+  const monthlyCountLimit = (matchedSvc && Number(matchedSvc.monthlyCountLimit) > 0) ? Number(matchedSvc.monthlyCountLimit) : 0;
+  const svcMonthLimit = (matchedSvc && Number(matchedSvc.svcMonthLimit) > 0) ? Number(matchedSvc.svcMonthLimit) : 0;
+  const cardTotalLimit = Number(tierStatus.cardTotalLimit) || 0;
+
+  let svcUsed = 0, cardUsed = 0, usedTodayCount = 0, usedMonthCount = 0;
+  if (!tierStatus.missed && (svcMonthLimit > 0 || cardTotalLimit > 0 || dailyCountLimit > 0 || monthlyCountLimit > 0)) {
+    const pool = extraPendingTxs && extraPendingTxs.length
+      ? (state.expenseTransactions || []).concat(extraPendingTxs)
+      : (state.expenseTransactions || []);
+    pool.forEach(tx => {
+      if (!tx || (txDraft.excludeTxId && tx.id === txDraft.excludeTxId)) return;
+      if (!(tx.date || '').startsWith(targetYM)) return;
+      if (tx.payType !== payType || tx.payInst !== payInst || tx.payProd !== payProd) return;
+      const b = Number(tx.benefit) || 0;
+      if (b <= 0) return;
+      cardUsed += b;
+      if (matchedSvc && matchedSvc.bc) {
+        const tm = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas);
+        if (tm && tm.bc) {
+          const sameSvc = (tm.bc.id && matchedSvc.bc.id) ? (tm.bc.id === matchedSvc.bc.id) : (tm.bc.name === matchedSvc.bc.name);
+          if (sameSvc) {
+            svcUsed += b;
+            if (tm.matchedArea === matchedSvc.matchedArea) {
+              if (monthlyCountLimit > 0) usedMonthCount++;
+              if (dailyCountLimit > 0 && tx.date === dateIso) usedTodayCount++;
+            }
+          }
+        }
+      }
+    });
+  }
+
+  let ben = rawBen;
+  let cappedNote = '';
+  if (tierStatus.missed) {
+    ben = 0;
+    cappedNote = `${tierStatus.basisLabel || '전월실적'} 미달`;
+  } else if (dailyCountLimit > 0 && usedTodayCount >= dailyCountLimit) {
+    ben = 0;
+    cappedNote = `일 ${dailyCountLimit}회 초과`;
+  } else if (monthlyCountLimit > 0 && usedMonthCount >= monthlyCountLimit) {
+    ben = 0;
+    cappedNote = `월 ${monthlyCountLimit}회 초과`;
+  } else {
+    if (perTxLimit > 0 && ben > perTxLimit) { ben = perTxLimit; cappedNote = '1회한도'; }
+    const remSvc = svcMonthLimit > 0 ? Math.max(0, svcMonthLimit - svcUsed) : Infinity;
+    if (svcMonthLimit > 0 && ben > remSvc) { ben = remSvc; cappedNote = '월한도'; }
+    const remCard = cardTotalLimit > 0 ? Math.max(0, cardTotalLimit - cardUsed) : Infinity;
+    if (cardTotalLimit > 0 && ben > remCard) { ben = remCard; cappedNote = '통합한도'; }
+  }
+
+  return {
+    benefit: Math.max(0, Math.round(ben)),
+    rate: netAmt > 0 ? (Math.max(0, Math.round(ben)) / netAmt) * 100 : rate,
+    benefitType: bType,
+    label: (matchedSvc && matchedSvc.bc && matchedSvc.bc.name) || '',
+    includePerf,
+    matchedPerfExcl,
+    cappedNote
+  };
+}
+
 function updateExpBenefitAndPreview() {
   const amt = parseNum(document.getElementById('expAmountInput').value) || 0;
   const discAmt = expDiscountActive ? (parseNum(document.getElementById('expDiscountInput').value) || 0) : 0;
@@ -2481,5 +2579,12 @@ if (expUndoCancelBtnEl) {
     resetExpEditMode();
     renderAll();
     showToast('결제취소가 해제되어 원래 결제 상태로 복구되었습니다.');
+  });
+}
+
+const openSubBatchFromExpBtnEl = document.getElementById('openSubBatchFromExpBtn');
+if (openSubBatchFromExpBtnEl) {
+  openSubBatchFromExpBtnEl.addEventListener('click', () => {
+    if (typeof openSubscriptionModal === 'function') openSubscriptionModal('batch');
   });
 }

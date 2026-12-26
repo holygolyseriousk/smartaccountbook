@@ -207,6 +207,14 @@ function ensureTaxRates(targetState) {
   return targetState.taxRates;
 }
 
+
+function ensureSubscriptionsState(targetState) {
+  if (!targetState) return [];
+  if (!Array.isArray(targetState.subscriptions)) targetState.subscriptions = [];
+  if (!Array.isArray(targetState.subscriptionDismissed)) targetState.subscriptionDismissed = [];
+  return targetState.subscriptions;
+}
+
 function getDefaultState() {
   const now = new Date();
   const s = {
@@ -233,6 +241,8 @@ function getDefaultState() {
     fxTransactions: [],
     cashflowRules: [],
     cashflowSkips: {},
+    subscriptions: [],
+    subscriptionDismissed: [],
     cashflowConfig: { cmaAccountKey: '', creditLineId: '' },
     fxRatesCache: {},
     fxRatesSyncedAt: '',
@@ -300,6 +310,7 @@ function normalizeLoadedState(parsed) {
   }
   ensureTaxCategoryRules(parsed);
   ensureTaxRates(parsed);
+  ensureSubscriptionsState(parsed);
   return parsed;
 }
 
@@ -1123,7 +1134,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.42'
+        appVersion: 'v37.43'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
