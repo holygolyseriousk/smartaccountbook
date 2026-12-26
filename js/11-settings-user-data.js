@@ -857,6 +857,7 @@ function zeroAllDataOnly(targetState) {
       (p.accounts || []).forEach(acc => {
         acc.baseCash = 0;
         acc.baseYtdDeposit = 0;
+        delete acc.isaTaxAnchor;
       });
     });
   });
@@ -1176,7 +1177,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.41',
+    appVersion: 'v37.42',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1286,7 +1287,8 @@ function buildSettingsBackupPayload(selectedSet = null) {
           sellTaxRate: Number(a.sellTaxRate) || 0,
           taxLimit: Number(a.taxLimit) || 0,
           taxType: a.taxType || '',
-          ...(a.isaType ? { isaType: a.isaType } : {})
+          ...(a.isaType ? { isaType: a.isaType } : {}),
+          ...(a.isaTaxAnchor ? { isaTaxAnchor: JSON.parse(JSON.stringify(a.isaTaxAnchor)) } : {})
         }))
       }))
     };
@@ -1360,7 +1362,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.41',
+    appVersion: 'v37.42',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1502,6 +1504,7 @@ function applySettingsBackupPayload(parsed) {
               taxLimit: Number(a.taxLimit) || 0,
               taxType: a.taxType || '',
               isaType: a.isaType === 'seomin' ? 'seomin' : (a.isaType === 'general' ? 'general' : ''),
+              ...(a.isaTaxAnchor ? { isaTaxAnchor: JSON.parse(JSON.stringify(a.isaTaxAnchor)) } : (oldA && oldA.isaTaxAnchor ? { isaTaxAnchor: JSON.parse(JSON.stringify(oldA.isaTaxAnchor)) } : {})),
               baseCash: oldA ? (Number(oldA.baseCash) || 0) : 0,
               baseYtdDeposit: oldA ? (Number(oldA.baseYtdDeposit) || 0) : 0
             };
@@ -1777,6 +1780,20 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
     if (state.lastPriceSync) {
       extraMeta.lastPriceSync = state.lastPriceSync;
     }
+    const isaTaxAnchors = {};
+    (state.accountHierarchy || []).forEach(inst => {
+      if (inst.isCardCompany) return;
+      (inst.products || []).forEach(p => {
+        (p.accounts || []).forEach(a => {
+          if (a && a.isaTaxAnchor && a.isaTaxAnchor.date) {
+            isaTaxAnchors[`${inst.name}|${a.name}`] = JSON.parse(JSON.stringify(a.isaTaxAnchor));
+          }
+        });
+      });
+    });
+    if (Object.keys(isaTaxAnchors).length) {
+      extraMeta.isaTaxAnchors = isaTaxAnchors;
+    }
   }
   if (selectedExportCats.has('payroll') && Number(state.annualSalaryOverride) > 0) {
     extraMeta.annualSalaryOverride = Number(state.annualSalaryOverride) || 0;
@@ -1813,7 +1830,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.41',
+    appVersion: 'v37.42',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -2186,6 +2203,20 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     }
     if (meta.lastPriceSync) {
       state.lastPriceSync = meta.lastPriceSync;
+    }
+    if (meta.isaTaxAnchors && typeof meta.isaTaxAnchors === 'object') {
+      (state.accountHierarchy || []).forEach(inst => {
+        if (inst.isCardCompany) return;
+        (inst.products || []).forEach(p => {
+          (p.accounts || []).forEach(a => {
+            const k = `${inst.name}|${a.name}`;
+            if (meta.isaTaxAnchors[k] && typeof meta.isaTaxAnchors[k] === 'object') {
+              a.isaTaxAnchor = JSON.parse(JSON.stringify(meta.isaTaxAnchors[k]));
+            }
+          });
+        });
+      });
+      if (typeof syncAccountRegistryToApp === 'function') syncAccountRegistryToApp(state);
     }
     if (meta.taxExtraInputs && typeof meta.taxExtraInputs === 'object') {
       if (!state.taxExtraInputs || typeof state.taxExtraInputs !== 'object') state.taxExtraInputs = {};

@@ -564,6 +564,10 @@ function syncAccountRegistryToApp(targetState = state) {
         const resolvedIsaType = acc.isaType === 'seomin'
           ? 'seomin'
           : (acc.isaType === 'general' ? 'general' : (prev && prev.isaType ? prev.isaType : (isIsaAcc ? 'general' : '')));
+        const rawAnchor = acc.isaTaxAnchor !== undefined ? acc.isaTaxAnchor : (prev && prev.isaTaxAnchor ? prev.isaTaxAnchor : null);
+        const resolvedIsaAnchor = (isIsaAcc && rawAnchor && typeof rawAnchor === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(rawAnchor.date || '')) && Number.isFinite(Number(rawAnchor.amount)))
+          ? { date: String(rawAnchor.date), amount: Math.round(Number(rawAnchor.amount)), memo: String(rawAnchor.memo || '').trim() }
+          : null;
         nextInvestAccounts.push({
           institution: inst.name,
           account: acc.name,
@@ -580,7 +584,8 @@ function syncAccountRegistryToApp(targetState = state) {
           taxLimit: Number(acc.taxLimit) || 0,
           baseYtdDeposit: acc.baseYtdDeposit !== undefined ? Number(acc.baseYtdDeposit) : (prev ? Number(prev.baseYtdDeposit || 0) : 0),
           taxType: acc.taxType || (Number(acc.taxLimit) > 0 ? `세액공제 한도 ${typeof fmtCompact === 'function' ? fmtCompact(Number(acc.taxLimit)) : `${Math.round(Number(acc.taxLimit) / 10000)}만`}` : ''),
-          isaType: isIsaAcc ? resolvedIsaType : ''
+          isaType: isIsaAcc ? resolvedIsaType : '',
+          isaTaxAnchor: resolvedIsaAnchor
         });
       });
     });
@@ -1118,7 +1123,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.41'
+        appVersion: 'v37.42'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

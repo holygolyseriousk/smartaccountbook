@@ -2596,6 +2596,7 @@ let acctModalShowAllStocks = false;
 let acctModalSortKey = 'totalGain';
 let acctModalSortDir = 'desc';
 let acctModalExcludeSoldOut = false;
+let acctModalIsaCalibOpen = false;
 
 function escAcctHtml(str) {
   return String(str ?? '')
@@ -3047,8 +3048,71 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
     const interestTotal = rpInt + bondIntEst + depInt;
     const dividendTotal = stockDiv + etfDiv;
     const tradeNetting = stockTradeTaxable + etfTradeNet;
-    const rawNetProfit = interestTotal + dividendTotal + tradeNetting;
+    const ledgerRawNet = interestTotal + dividendTotal + tradeNetting;
+    const ledgerTaxableNet = Math.max(0, ledgerRawNet);
+
+    // v37.42: 증권사 확정 과표 기준점 보정 (기준일까지 확정치 고정 + 기준일 초과 거래만 가계부 추정 가산)
+    const rawAnchorSrc = (invAcc && invAcc.isaTaxAnchor) || (mInfo && mInfo.isaTaxAnchor) || null;
+    const isaTaxAnchor = (rawAnchorSrc && typeof rawAnchorSrc === 'object'
+      && /^\d{4}-\d{2}-\d{2}$/.test(String(rawAnchorSrc.date || ''))
+      && Number.isFinite(Number(rawAnchorSrc.amount)))
+      ? { date: String(rawAnchorSrc.date), amount: Math.round(Number(rawAnchorSrc.amount)), memo: String(rawAnchorSrc.memo || '').trim() }
+      : null;
+    const anchorActive = !!(isaTaxAnchor && isaTaxAnchor.date <= refDateIso);
+    const anchorInFuture = !!(isaTaxAnchor && isaTaxAnchor.date > refDateIso);
+
+    let postAnchorDelta = 0;
+    let postAnchorCount = 0;
+    if (anchorActive) {
+      let postRp = 0, postDep = 0, postBondCommon = 0, postStockDiv = 0, postEtfDiv = 0;
+      let postStockTrade = 0, postEtfTrade = 0;
+      const postBondMap = new Map();
+      const ensurePostBond = (nm) => {
+        if (!postBondMap.has(nm)) postBondMap.set(nm, { rawInt: 0, realized: 0 });
+        return postBondMap.get(nm);
+      };
+      allAcctTxs.forEach(tx => {
+        const dStr = String(tx.date || '').trim();
+        if (!dStr || dStr <= isaTaxAnchor.date) return;
+        const nm = String(tx.itemName || '').trim();
+        if (tx.txType === 'dividend') {
+          const amt = Number(tx.amount) || 0;
+          if (!(amt > 0)) return;
+          postAnchorCount += 1;
+          const incKind = typeof getSecIncomeKind === 'function' ? getSecIncomeKind(tx) : (tx.incomeKind || 'dividend');
+          if (incKind === 'rp_interest') postRp += amt;
+          else if (incKind === 'deposit_interest') postDep += amt;
+          else if (incKind === 'bond_interest' || (nm && bondItemSet.has(nm))) {
+            if (nm) ensurePostBond(nm).rawInt += amt;
+            else postBondCommon += amt;
+          } else {
+            if (nm && etfFundItemSet.has(nm)) postEtfDiv += amt;
+            else postStockDiv += amt;
+          }
+        } else if (tx.txType === 'sell') {
+          const rg = Number(tx._realizedGain) || 0;
+          if (nm && bondItemSet.has(nm)) {
+            ensurePostBond(nm).realized += rg;
+            postAnchorCount += 1;
+          } else if (nm && etfFundItemSet.has(nm)) {
+            postEtfTrade += rg;
+            postAnchorCount += 1;
+          } else {
+            postStockTrade += rg;
+            if (rg < 0) postAnchorCount += 1;
+          }
+        }
+      });
+      let postBondEst = postBondCommon;
+      postBondMap.forEach(b => {
+        postBondEst += Math.max(0, b.rawInt + Math.min(0, b.realized));
+      });
+      postAnchorDelta = Math.round(postRp + postDep + postBondEst + postStockDiv + postEtfDiv + Math.min(0, postStockTrade) + postEtfTrade);
+    }
+
+    const rawNetProfit = anchorActive ? (isaTaxAnchor.amount + postAnchorDelta) : ledgerRawNet;
     const taxableNet = Math.max(0, rawNetProfit);
+    const anchorDiffVsLedger = anchorActive ? (taxableNet - ledgerTaxableNet) : 0;
 
     const taxFreeLimit = isaType === 'seomin' ? 4000000 : 2000000;
     const usedPct = taxFreeLimit > 0 ? (taxableNet / taxFreeLimit) * 100 : 0;
@@ -3069,6 +3133,9 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
       stockDiv, etfDiv, dividendTotal,
       stockTradeNet, stockTradeTaxable, stockSellCnt,
       etfTradeNet, etfSellCnt, tradeNetting,
+      ledgerRawNet, ledgerTaxableNet,
+      isaTaxAnchor, anchorActive, anchorInFuture,
+      postAnchorDelta, postAnchorCount, anchorDiffVsLedger,
       rawNetProfit, taxableNet,
       usedPct, remaining, excess,
       estIsaTax, domRatePct, estNormalTax, estTaxSaved
@@ -3219,6 +3286,57 @@ function updateAccountIsaTypeInRegistry(instName, acctName, nextIsaType) {
   return found;
 }
 
+function updateAccountIsaTaxAnchorInRegistry(instName, acctName, anchorObjOrNull) {
+  const cleanAnchor = (anchorObjOrNull && typeof anchorObjOrNull === 'object'
+    && /^\d{4}-\d{2}-\d{2}$/.test(String(anchorObjOrNull.date || ''))
+    && Number.isFinite(Number(anchorObjOrNull.amount)))
+    ? { date: String(anchorObjOrNull.date), amount: Math.round(Number(anchorObjOrNull.amount)), memo: String(anchorObjOrNull.memo || '').trim() }
+    : null;
+  let found = false;
+  (state.accountHierarchy || []).forEach(inst => {
+    if (inst.isCardCompany || inst.name !== instName) return;
+    (inst.products || []).forEach(prod => {
+      (prod.accounts || []).forEach(acc => {
+        if (acc.name === acctName) {
+          if (cleanAnchor) acc.isaTaxAnchor = cleanAnchor;
+          else delete acc.isaTaxAnchor;
+          found = true;
+        }
+      });
+    });
+  });
+  (state.investAccounts || []).forEach(inv => {
+    if (inv.institution === instName && inv.account === acctName) {
+      if (cleanAnchor) inv.isaTaxAnchor = cleanAnchor;
+      else delete inv.isaTaxAnchor;
+      found = true;
+    }
+  });
+  if (typeof syncAccountRegistryToApp === 'function') syncAccountRegistryToApp(state);
+  if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+  if (typeof saveState === 'function') saveState();
+  return found;
+}
+
+function formatSignedCommaIntStr(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const neg = s.startsWith('-');
+  const digits = s.replace(/[^\d]/g, '');
+  if (!digits) return neg ? '-' : '';
+  return (neg ? '-' : '') + Number(digits).toLocaleString('ko-KR');
+}
+
+function parseSignedIntVal(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return NaN;
+  const neg = s.startsWith('-');
+  const digits = s.replace(/[^\d]/g, '');
+  if (!digits) return NaN;
+  const num = Number(digits);
+  return neg ? -num : num;
+}
+
 function openAccountAnalysisModal(catId, instName, acctName) {
   if (!instName || !acctName) return;
   activeAcctModalTarget = { catId, instName, acctName };
@@ -3226,6 +3344,7 @@ function openAccountAnalysisModal(catId, instName, acctName) {
   acctModalSortKey = 'totalGain';
   acctModalSortDir = 'desc';
   acctModalExcludeSoldOut = false;
+  acctModalIsaCalibOpen = false;
   renderAccountAnalysisModal();
   const modal = document.getElementById('acctAnalysisModal');
   if (modal) modal.classList.add('open');
@@ -3464,21 +3583,107 @@ function renderAccountAnalysisModal() {
       ? `<span class="${pnlToneClass(n.etfTradeNet)}">${profitSign(n.etfTradeNet)}${fmtNum(Math.abs(n.etfTradeNet))}원</span>`
       : '<span class="pnl-zero">-</span>';
 
+    const anchorDateShort = n.isaTaxAnchor ? n.isaTaxAnchor.date.slice(2).replace(/-/g, '.') : '';
+    const statusPillHtml = n.anchorActive
+      ? `<span class="acct-isa-est-pill anchored" title="증권사 확정 과표 기준점(${n.isaTaxAnchor.date}) + 이후 거래 자동 합산">증권사 보정 · ${anchorDateShort}</span>`
+      : `<span class="acct-isa-est-pill">가계부 추정치</span>`;
+    const calibBtnLabel = n.isaTaxAnchor ? `✎ 과표 보정 (${anchorDateShort})` : '✎ 과표 보정';
+    const calibDateDef = (n.isaTaxAnchor && n.isaTaxAnchor.date) || data.refDateIso;
+    const calibAmtDef = n.isaTaxAnchor ? formatSignedCommaIntStr(n.isaTaxAnchor.amount) : '';
+    const calibMemoDef = n.isaTaxAnchor ? (n.isaTaxAnchor.memo || '') : '';
+    const calibDrawerHtml = acctModalIsaCalibOpen ? `
+      <div class="acct-isa-calib-drawer" id="acctIsaCalibDrawer">
+        <div style="font-size:11.5px; font-weight:800; color:var(--col-teal); margin-bottom:7px;">
+          ✎ 증권사 확정 과표 기준점 입력 <span style="font-size:10.5px; font-weight:600; color:var(--text-muted);">(기준일까지 증권사 수치로 고정 · 이후 거래 자동 합산)</span>
+        </div>
+        <div class="acct-isa-calib-grid">
+          <div class="acct-isa-calib-field">
+            <label for="acctIsaCalibDateInp">기준일</label>
+            <input type="date" id="acctIsaCalibDateInp" value="${escAcctHtml(calibDateDef)}" />
+          </div>
+          <div class="acct-isa-calib-field">
+            <label for="acctIsaCalibAmtInp">증권사 확정 과표 합계 (원 · 손실 시 -)</label>
+            <input type="text" inputmode="text" id="acctIsaCalibAmtInp" value="${escAcctHtml(calibAmtDef)}" placeholder="예: 3,959,343" style="text-align:right;" />
+          </div>
+          <div class="acct-isa-calib-field">
+            <label for="acctIsaCalibMemoInp">메모 (선택)</label>
+            <input type="text" id="acctIsaCalibMemoInp" value="${escAcctHtml(calibMemoDef)}" placeholder="예: 신한 SOL 손익 및 예상세액" />
+          </div>
+        </div>
+        <div class="acct-isa-calib-actions">
+          <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">ETF 과표기준가·비과세 분배금 차이를 한 번에 맞춥니다.</span>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            ${n.isaTaxAnchor ? `<button type="button" class="btn-mini" id="clearAcctIsaCalibBtn" style="color:var(--col-expense); border-color:color-mix(in srgb, var(--col-expense) 40%, var(--border));">보정 해제</button>` : ''}
+            <button type="button" class="btn-mini" id="cancelAcctIsaCalibBtn">취소</button>
+            <button type="button" class="btn-mini accent" id="saveAcctIsaCalibBtn">확정 과표 저장</button>
+          </div>
+        </div>
+      </div>
+    ` : '';
+
+    const kpi1Lbl = n.anchorActive ? '손익통산 과표 (증권사 보정)' : '손익통산 과표 (추정)';
+    const kpi1Sub = n.anchorActive
+      ? (n.rawNetProfit < 0
+        ? `누적 순손실 ${fmtNum(n.rawNetProfit)}원`
+        : `확정 ${fmtCompact(n.isaTaxAnchor.amount)}${n.postAnchorDelta !== 0 ? ` + 이후 ${profitSign(n.postAnchorDelta)}${fmtCompact(Math.abs(n.postAnchorDelta))}` : ' (이후 변동 0)'}`)
+      : (n.rawNetProfit < 0
+        ? `누적 순손실 ${fmtNum(n.rawNetProfit)}원`
+        : `이자 ${fmtCompact(n.interestTotal)} + 배당 ${fmtCompact(n.dividendTotal)}${n.tradeNetting !== 0 ? ` + 통산 ${profitSign(n.tradeNetting)}${fmtCompact(Math.abs(n.tradeNetting))}` : ''}`);
+
+    const tableTailHtml = n.anchorActive ? `
+              <tr>
+                <td colspan="2" style="text-align:left; color:var(--text-muted); font-size:11px;">가계부 원장 단순 추정 합계 (참고)</td>
+                <td style="color:var(--text-muted); font-size:10.5px;">보정차 ${profitSign(n.anchorDiffVsLedger)}${fmtNum(Math.abs(n.anchorDiffVsLedger))}원</td>
+                <td style="color:var(--text-muted);">${fmtNum(n.ledgerTaxableNet)}원</td>
+              </tr>
+              <tr class="acct-isa-anchor-row">
+                <td colspan="2" style="text-align:left;">증권사 확정 과표 기준점 (${n.isaTaxAnchor.date})${n.isaTaxAnchor.memo ? ` <span style="font-size:10px; color:var(--text-muted); font-weight:600;">· ${escAcctHtml(n.isaTaxAnchor.memo)}</span>` : ''}</td>
+                <td style="color:var(--col-teal); font-size:10.5px;">확정 반영</td>
+                <td style="color:var(--col-teal);">${n.isaTaxAnchor.amount < 0 ? '-' : ''}${fmtNum(Math.abs(n.isaTaxAnchor.amount))}원</td>
+              </tr>
+              <tr class="acct-isa-anchor-row">
+                <td colspan="2" style="text-align:left;">기준일(${n.isaTaxAnchor.date}) 이후 추가 추정 (${n.postAnchorCount}건)</td>
+                <td style="color:var(--text-muted); font-size:10.5px;">자동 가산</td>
+                <td class="${n.postAnchorDelta !== 0 ? pnlToneClass(n.postAnchorDelta) : 'pnl-zero'}">${n.postAnchorDelta !== 0 ? `${profitSign(n.postAnchorDelta)}${fmtNum(Math.abs(n.postAnchorDelta))}원` : '0원'}</td>
+              </tr>
+              <tr class="acct-total-row">
+                <td colspan="2" style="text-align:left;">ISA 손익통산 최종 반영 (증권사 보정)</td>
+                <td style="color:var(--text-muted); font-size:11px;">한도 ${fmtCompact(n.taxFreeLimit)}원</td>
+                <td style="color:${gaugeCol};">${fmtNum(n.taxableNet)}원</td>
+              </tr>
+    ` : `
+              <tr class="acct-total-row">
+                <td colspan="2" style="text-align:left;">ISA 손익통산 합계 (추정)</td>
+                <td style="color:var(--text-muted); font-size:11px;">한도 ${fmtCompact(n.taxFreeLimit)}원</td>
+                <td style="color:${gaugeCol};">${fmtNum(n.taxableNet)}원</td>
+              </tr>
+    `;
+
+    const isaNoteHtml = n.anchorActive
+      ? `※ <strong>${n.isaTaxAnchor.date}</strong>까지 증권사 확정 과표(<strong>${n.isaTaxAnchor.amount < 0 ? '-' : ''}${fmtNum(Math.abs(n.isaTaxAnchor.amount))}원</strong>)로 고정하고, 이후 발생한 배당·이자·매매 손익만 가계부 추정치로 자동 가산합니다.`
+      : (n.anchorInFuture
+        ? `※ 저장된 증권사 확정 과표 기준점(${n.isaTaxAnchor.date}) 이전 시점을 조회 중이므로 가계부 추정치를 표시합니다.`
+        : `※ ETF 과표기준가·비과세 분배금으로 증권사 수치와 차이가 날 수 있습니다. 우측 상단 <strong>✎ 과표 보정</strong>에 증권사 확정 과표를 입력하면 이후 거래부터 정확히 추적됩니다.`);
+
     isaNettingCardHtml = `
       <div class="acct-isa-card">
         <div class="acct-isa-head">
           <span class="acct-isa-title">
             <span>🛡️ ISA 손익통산 · 비과세 한도</span>
-            <span class="acct-isa-est-pill">가계부 추정치</span>
+            ${statusPillHtml}
           </span>
-          <div class="acct-isa-type-seg" role="group" aria-label="ISA 유형 선택">
-            <button type="button" class="acct-isa-type-btn ${n.isaType === 'general' ? 'active' : ''}" data-set-isa-type="general">일반형 200만</button>
-            <button type="button" class="acct-isa-type-btn ${n.isaType === 'seomin' ? 'active' : ''}" data-set-isa-type="seomin">서민형 400만</button>
+          <div class="acct-isa-head-right">
+            <button type="button" id="toggleAcctIsaCalibBtn" class="acct-isa-calib-btn ${acctModalIsaCalibOpen ? 'active' : ''}" title="증권사 앱의 ISA 확정 과표와 기준일을 입력해 보정합니다">${calibBtnLabel}</button>
+            <div class="acct-isa-type-seg" role="group" aria-label="ISA 유형 선택">
+              <button type="button" class="acct-isa-type-btn ${n.isaType === 'general' ? 'active' : ''}" data-set-isa-type="general">일반형 200만</button>
+              <button type="button" class="acct-isa-type-btn ${n.isaType === 'seomin' ? 'active' : ''}" data-set-isa-type="seomin">서민형 400만</button>
+            </div>
           </div>
         </div>
+        ${calibDrawerHtml}
 
         <div class="acct-isa-gauge-top">
-          <span>과세대상 순이익 (추정) / ${n.isaTypeLabel} ${fmtCompact(n.taxFreeLimit)}원</span>
+          <span>과세대상 순이익 (${n.anchorActive ? '보정' : '추정'}) / ${n.isaTypeLabel} ${fmtCompact(n.taxFreeLimit)}원</span>
           <span style="color:${gaugeCol};">${n.usedPct.toFixed(1)}% (${fmtNum(n.taxableNet)}원)</span>
         </div>
         <div class="acct-isa-gauge-track">
@@ -3491,9 +3696,9 @@ function renderAccountAnalysisModal() {
 
         <div class="acct-isa-kpis">
           <div class="acct-isa-kpi">
-            <div class="acct-isa-kpi-lbl">손익통산 과표 (추정)</div>
+            <div class="acct-isa-kpi-lbl">${kpi1Lbl}</div>
             <div class="acct-isa-kpi-val" style="color:var(--col-teal);">${fmtNum(n.taxableNet)}원</div>
-            <div class="acct-isa-kpi-sub">${n.rawNetProfit < 0 ? `누적 순손실 ${fmtNum(n.rawNetProfit)}원` : `이자 ${fmtCompact(n.interestTotal)} + 배당 ${fmtCompact(n.dividendTotal)}${n.tradeNetting !== 0 ? ` + 통산 ${profitSign(n.tradeNetting)}${fmtCompact(Math.abs(n.tradeNetting))}` : ''}`}</div>
+            <div class="acct-isa-kpi-sub">${kpi1Sub}</div>
           </div>
           <div class="acct-isa-kpi">
             <div class="acct-isa-kpi-lbl">ISA 예상세액 (9.9%)</div>
@@ -3513,7 +3718,7 @@ function renderAccountAnalysisModal() {
               <tr>
                 <th>구분</th>
                 <th style="text-align:left;">세부 항목</th>
-                <th>금액 (추정)</th>
+                <th>금액 (원장)</th>
                 <th>ISA 과표 반영</th>
               </tr>
             </thead>
@@ -3556,16 +3761,12 @@ function renderAccountAnalysisModal() {
                 <td>${etfTradeValHtml}</td>
                 <td class="${n.etfTradeNet !== 0 ? pnlToneClass(n.etfTradeNet) : 'pnl-zero'}">${n.etfTradeNet !== 0 ? `${profitSign(n.etfTradeNet)}${fmtNum(Math.abs(n.etfTradeNet))}원` : '0원'}</td>
               </tr>
-              <tr class="acct-total-row">
-                <td colspan="2" style="text-align:left;">ISA 손익통산 합계 (추정)</td>
-                <td style="color:var(--text-muted); font-size:11px;">한도 ${fmtCompact(n.taxFreeLimit)}원</td>
-                <td style="color:${gaugeCol};">${fmtNum(n.taxableNet)}원</td>
-              </tr>
+              ${tableTailHtml}
             </tbody>
           </table>
         </div>
         <div class="acct-isa-note">
-          ※ 채권은 <strong>이자 + 실현손실(−)</strong>로 경과이자를 보정해 추정하며, 국내 주식형 ETF 비과세 매매차익·할증채 순차손·결제일(T+1) 차이로 증권사 최종 과표와 소폭 차이가 날 수 있습니다.
+          ${isaNoteHtml}
         </div>
       </div>
     `;
@@ -3696,6 +3897,61 @@ function renderAccountAnalysisModal() {
     </div>
   `;
 
+  const toggleIsaCalibBtn = body.querySelector('#toggleAcctIsaCalibBtn');
+  if (toggleIsaCalibBtn) {
+    toggleIsaCalibBtn.addEventListener('click', () => {
+      acctModalIsaCalibOpen = !acctModalIsaCalibOpen;
+      renderAccountAnalysisModal();
+      if (acctModalIsaCalibOpen) {
+        const amtEl = document.getElementById('acctIsaCalibAmtInp');
+        if (amtEl) amtEl.focus();
+      }
+    });
+  }
+  const isaCalibAmtInp = body.querySelector('#acctIsaCalibAmtInp');
+  if (isaCalibAmtInp) {
+    isaCalibAmtInp.addEventListener('input', () => {
+      const fmt = formatSignedCommaIntStr(isaCalibAmtInp.value);
+      if (isaCalibAmtInp.value !== fmt) isaCalibAmtInp.value = fmt;
+    });
+  }
+  const cancelIsaCalibBtn = body.querySelector('#cancelAcctIsaCalibBtn');
+  if (cancelIsaCalibBtn) {
+    cancelIsaCalibBtn.addEventListener('click', () => {
+      acctModalIsaCalibOpen = false;
+      renderAccountAnalysisModal();
+    });
+  }
+  const saveIsaCalibBtn = body.querySelector('#saveAcctIsaCalibBtn');
+  if (saveIsaCalibBtn) {
+    saveIsaCalibBtn.addEventListener('click', () => {
+      const dateStr = (body.querySelector('#acctIsaCalibDateInp') && body.querySelector('#acctIsaCalibDateInp').value || '').trim();
+      const amtVal = parseSignedIntVal(body.querySelector('#acctIsaCalibAmtInp') && body.querySelector('#acctIsaCalibAmtInp').value);
+      const memoStr = (body.querySelector('#acctIsaCalibMemoInp') && body.querySelector('#acctIsaCalibMemoInp').value || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        showToast('기준일을 올바르게 선택해 주세요.');
+        return;
+      }
+      if (!Number.isFinite(amtVal)) {
+        showToast('증권사 확정 과표 금액을 숫자로 입력해 주세요.');
+        return;
+      }
+      updateAccountIsaTaxAnchorInRegistry(instName, acctName, { date: dateStr, amount: amtVal, memo: memoStr });
+      acctModalIsaCalibOpen = false;
+      renderAccountAnalysisModal();
+      showToast(`ISA 확정 과표 기준점(${dateStr} · ${amtVal < 0 ? '-' : ''}${fmtNum(Math.abs(amtVal))}원)이 저장되었습니다.`);
+    });
+  }
+  const clearIsaCalibBtn = body.querySelector('#clearAcctIsaCalibBtn');
+  if (clearIsaCalibBtn) {
+    clearIsaCalibBtn.addEventListener('click', () => {
+      if (!confirm('저장된 증권사 확정 과표 기준점을 해제하고 가계부 추정치로 되돌릴까요?')) return;
+      updateAccountIsaTaxAnchorInRegistry(instName, acctName, null);
+      acctModalIsaCalibOpen = false;
+      renderAccountAnalysisModal();
+      showToast('ISA 확정 과표 기준점이 해제되었습니다.');
+    });
+  }
   body.querySelectorAll('[data-set-isa-type]').forEach(btn => {
     btn.addEventListener('click', () => {
       const nextT = btn.dataset.setIsaType === 'seomin' ? 'seomin' : 'general';

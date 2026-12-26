@@ -1156,7 +1156,8 @@ function recomputeSecuritiesFromLedger() {
       taxLimit: Number(acc.taxLimit) || 0,
       ytdDeposit: Number(acc.baseYtdDeposit) || 0,
       taxType: acc.taxType || '',
-      isaType: acc.isaType || ''
+      isaType: acc.isaType || '',
+      isaTaxAnchor: acc.isaTaxAnchor || null
     };
     if (acc.groupCatId === 'ast_pen') penGroup.accountMeta[k] = meta;
     else secGroup.accountMeta[k] = meta;
