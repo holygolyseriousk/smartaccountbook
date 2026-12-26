@@ -10,12 +10,12 @@
   <title>가계자산관리앱 v36</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.42" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.42" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.42" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.42" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.42" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.42" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.43" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.43" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.43" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.43" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.43" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.43" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.42</span>
+      <span class="version-text">v37.43</span>
     </div>
   </header>
 
@@ -81,9 +81,12 @@
       <!-- 4-0. 지출 입력 패널 (v14 Ultra-Compact Modern Layout) -->
       <div id="input-sub-expense" class="input-subpanel active">
         <div class="sharp-box">
-          <div class="box-title" style="border-left-color: var(--col-expense);">
+          <div class="box-title" style="border-left-color: var(--col-expense); flex-wrap:wrap; gap:6px;">
             <span>지출 내역 입력</span>
-            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">대시보드·소비분석·카드실적 자동반영</span>
+            <span style="display:inline-flex; align-items:center; gap:7px; flex-wrap:wrap;">
+              <button type="button" class="btn-mini accent" id="openSubBatchFromExpBtn" style="padding:2.5px 9px; font-size:11px; background:var(--col-teal); border-color:var(--col-teal); color:#fff;" title="등록된 월 구독을 체크리스트 미리보기로 이번 달 지출에 일괄 추가합니다">🔁 구독 일괄추가</button>
+              <span style="font-size:11px; color:var(--text-muted); font-weight:600;">대시보드·소비분석·카드실적 자동반영</span>
+            </span>
           </div>
 
           <div id="expEditBanner" class="edit-mode-banner" style="display:none;">
@@ -1643,6 +1646,20 @@
     </div>
   </div>
 
+  <!-- SUBSCRIPTION MANAGER & BATCH EXPENSE MODAL (v37.43) -->
+  <div id="subscriptionModal" class="modal-backdrop" role="dialog" aria-modal="true" style="z-index: 345;">
+    <div class="modal-window sub-modal-window">
+      <div class="modal-header" style="--modal-accent: var(--col-teal);">
+        <div class="modal-title-wrap">
+          <span class="modal-tag">정기구독 · 고정비</span>
+          <span class="modal-title">월 구독 관리 · 일괄 지출 추가</span>
+        </div>
+        <button type="button" class="modal-close" id="closeSubscriptionModal">&times;</button>
+      </div>
+      <div class="modal-body" id="subscriptionModalBody"></div>
+    </div>
+  </div>
+
   <!-- STOCK DETAIL ANALYSIS MODAL (v36.25) -->
   <div id="stockAnalysisModal" class="modal-backdrop" role="dialog" aria-modal="true" style="z-index: 340;">
     <div class="modal-window stock-analysis-modal" id="stockAnalysisModalWindow">
@@ -2533,20 +2550,20 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.42"></script>
-  <script src="js/02-ledger-utils.js?v=37.42"></script>
-  <script src="js/03-dashboard.js?v=37.42"></script>
-  <script src="js/04-analysis.js?v=37.42"></script>
-  <script src="js/05-invest.js?v=37.42"></script>
-  <script src="js/06-input-expense.js?v=37.42"></script>
-  <script src="js/07-input-income-payroll.js?v=37.42"></script>
-  <script src="js/08-input-asset-debt.js?v=37.42"></script>
-  <script src="js/09-input-securities.js?v=37.42"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.42"></script>
-  <script src="js/11-settings-user-data.js?v=37.42"></script>
-  <script src="js/13-cashflow.js?v=37.42"></script>
-  <script src="js/14-debt-analysis.js?v=37.42"></script>
-  <script src="js/15-fire-insights.js?v=37.42"></script>
-  <script src="js/12-app-init.js?v=37.42"></script>
+  <script src="js/01-state.js?v=37.43"></script>
+  <script src="js/02-ledger-utils.js?v=37.43"></script>
+  <script src="js/03-dashboard.js?v=37.43"></script>
+  <script src="js/04-analysis.js?v=37.43"></script>
+  <script src="js/05-invest.js?v=37.43"></script>
+  <script src="js/06-input-expense.js?v=37.43"></script>
+  <script src="js/07-input-income-payroll.js?v=37.43"></script>
+  <script src="js/08-input-asset-debt.js?v=37.43"></script>
+  <script src="js/09-input-securities.js?v=37.43"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.43"></script>
+  <script src="js/11-settings-user-data.js?v=37.43"></script>
+  <script src="js/13-cashflow.js?v=37.43"></script>
+  <script src="js/14-debt-analysis.js?v=37.43"></script>
+  <script src="js/15-fire-insights.js?v=37.43"></script>
+  <script src="js/12-app-init.js?v=37.43"></script>
 </body>
 </html>
