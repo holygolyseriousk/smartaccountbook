@@ -71,9 +71,9 @@ function renderUserFilterBarInto(elId) {
   const pillsHtml = users.map(u => {
     const isAct = !isAll && selectedUserFilter.has(u.name);
     return `
-      <button type="button" class="uf-pill ${isAct ? 'active' : ''}" data-uf-user="${u.name}" style="--uf-col:${u.color};">
+      <button type="button" class="uf-pill ${isAct ? 'active' : ''}" data-uf-user="${_escDash(u.name)}" style="--uf-col:${u.color};">
         <span class="user-dot" style="background:${u.color};"></span>
-        <span>${u.name}</span>
+        <span>${_escDash(u.name)}</span>
       </button>
     `;
   }).join('');
@@ -761,7 +761,7 @@ function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp, hasVirtual = 
         return `
           <div class="dash-top5-row">
             <div class="dash-top5-head">
-              <span>${idx + 1}. ${item.name}</span>
+              <span>${idx + 1}. ${_escDash(item.name)}</span>
               <span><strong>${fmtNum(item.total)}원</strong> <span style="color:var(--text-muted);">(${pct.toFixed(1)}%)</span></span>
             </div>
             <div class="dash-top5-track">
@@ -1873,7 +1873,7 @@ function renderCreditLineDetailSection(secKey, cat, catId) {
         slot.innerHTML = `
           <div class="cl-inline-drawer">
             <div class="card-bill-pay-drawer-head" style="margin-bottom:7px;">
-              <span>📅 만기 연장 (${loan.propertyName || `${loan.bank || ''} ${loan.account || loan.category}`.trim()})</span>
+              <span>📅 만기 연장 (${_escDash(loan.propertyName || `${loan.bank || ''} ${loan.account || loan.category}`.trim())})</span>
               <button type="button" class="btn-mini" data-reg-close>닫기 ✕</button>
             </div>
             <div class="tax-extra-editor-grid cols-4">
@@ -1904,7 +1904,7 @@ function renderCreditLineDetailSection(secKey, cat, catId) {
         slot.innerHTML = `
           <div class="cl-inline-drawer">
             <div class="card-bill-pay-drawer-head" style="margin-bottom:7px;">
-              <span>− 상환 (${loan.propertyName || `${loan.bank || ''} ${loan.account || loan.category}`.trim()})</span>
+              <span>− 상환 (${_escDash(loan.propertyName || `${loan.bank || ''} ${loan.account || loan.category}`.trim())})</span>
               <button type="button" class="btn-mini" data-reg-close>닫기 ✕</button>
             </div>
             <div class="tax-extra-editor-grid cols-4">

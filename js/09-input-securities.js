@@ -1577,6 +1577,10 @@ document.getElementById('secEntryForm').addEventListener('submit', e => {
     txObj.amount = Math.round(rawAmt * fxRate);
     txObj.memo = memo;
   }
+  if (typeof isSafeKrwAmount === 'function' && !isSafeKrwAmount(txObj.amount)) {
+    showToast('계산된 거래 금액이 안전 범위(999조 원 이하)를 초과했습니다.', { type: 'warn' });
+    return;
+  }
 
   // Handle auto-pair for securities-to-securities deposit/withdraw
   const prevTx = editingSecTxId ? (state.secTransactions || []).find(t => t.id === editingSecTxId) : null;
@@ -1652,7 +1656,7 @@ document.getElementById('secEntryForm').addEventListener('submit', e => {
 function syncInputCategories() {
   const sec = document.getElementById('inputSection').value;
   const sel = document.getElementById('inputCategory');
-  sel.innerHTML = (state.categories[sec] || []).map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+  sel.innerHTML = (state.categories[sec] || []).map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('');
 }
 
 function resetGenEditMode() {
@@ -1771,6 +1775,7 @@ document.getElementById('entryForm').addEventListener('submit', e => {
   const mode = document.getElementById('inputMode').value;
   const memo = document.getElementById('inputMemo').value.trim();
   if (!catId || isNaN(amt)) return;
+  if (typeof isSafeKrwAmount === 'function' && !isSafeKrwAmount(amt)) { showToast('입력 가능한 최대 금액(999조 원 이하 · 15자리)을 초과했습니다.', { type: 'warn' }); return; }
 
   const cat = (state.categories[sec] || []).find(c => c.id === catId);
   if (!cat) return;

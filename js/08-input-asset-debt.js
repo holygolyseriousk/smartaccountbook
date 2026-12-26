@@ -1218,6 +1218,10 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
   } else {
     if (!(amt > 0)) { showToast('금액을 입력하세요.'); return; }
   }
+  if (typeof isSafeKrwAmount === 'function' && (!isSafeKrwAmount(amt) || !isSafeKrwAmount(limitVal))) {
+    showToast('입력 가능한 최대 금액(999조 원 이하 · 15자리)을 초과했습니다.', { type: 'warn' });
+    return;
+  }
 
   const targetDebtId = (!isStart && document.getElementById('debtRepayTargetSelect'))
     ? (document.getElementById('debtRepayTargetSelect').value || '')
@@ -2284,6 +2288,7 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
   e.preventDefault();
   const amt = parseNum(document.getElementById('assetAmountInput').value);
   if (!(amt > 0)) { showToast('거래 금액을 입력하세요.'); return; }
+  if (typeof isSafeKrwAmount === 'function' && !isSafeKrwAmount(amt)) { showToast('입력 가능한 최대 금액(999조 원 이하 · 15자리)을 초과했습니다.', { type: 'warn' }); return; }
 
   const action = document.getElementById('assetActionType').value || 'acquire';
   const catSelVal = document.getElementById('assetCatSelect').value;

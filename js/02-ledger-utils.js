@@ -5553,6 +5553,11 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+function isSafeKrwAmount(val) {
+  const n = Number(val);
+  return Number.isFinite(n) && Number.isSafeInteger(Math.round(n)) && Math.abs(n) <= MAX_SAFE_KRW_INT;
+}
+
 function notifySafeIntClamp() {
   const now = Date.now();
   if (now - _lastMaxAmtToastAt > 2000 && typeof showToast === 'function') {

@@ -240,7 +240,7 @@ function buildDebtDonutSvg(groups, totalBal) {
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; padding:3px 0;">
           <span style="display:flex; align-items:center; gap:6px; font-weight:700; color:var(--text);">
             <span style="width:9px; height:9px; border-radius:2px; background:${s.col}; display:inline-block;"></span>
-            <span>${s.name}</span>
+            <span>${escapeHtml(s.name)}</span>
           </span>
           <span style="font-variant-numeric:tabular-nums; font-weight:800; color:var(--text);">
             ${s.pct.toFixed(1)}% <span style="color:var(--text-muted); font-weight:600;">${fmtCompact(s.balance)}</span>
@@ -343,7 +343,7 @@ function renderDebtAnalysisTab() {
           return `
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 0; border-top:1px dashed var(--border); flex-wrap:wrap;">
               <div style="min-width:160px; flex:1;">
-                <div style="font-size:12.5px; font-weight:800; color:var(--text);">${it.title}</div>
+                <div style="font-size:12.5px; font-weight:800; color:var(--text);">${escapeHtml(it.title)}</div>
                 <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
                   ${it.rate > 0 ? `연 ${it.rate.toFixed(2)}%` : '무이자'}${limHint}${endHint} · ${it.dsrNote}${acctBadge}
                 </div>
@@ -363,7 +363,7 @@ function renderDebtAnalysisTab() {
         return `
           <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px; border-top:3px solid var(--col-debt);">
             <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:4px;">
-              <div style="font-size:13.5px; font-weight:800; color:var(--text);">${g.name} <span style="font-size:11px; font-weight:700; color:var(--text-muted);">${g.items.length}건</span></div>
+              <div style="font-size:13.5px; font-weight:800; color:var(--text);">${escapeHtml(g.name)} <span style="font-size:11px; font-weight:700; color:var(--text-muted);">${g.items.length}건</span></div>
               <div style="font-size:11.5px; font-weight:800; color:var(--col-debt);">비중 ${share.toFixed(1)}%</div>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px;">
@@ -609,7 +609,7 @@ function renderDebtAnalysisTab() {
       if (l.dsrOn) {
         savedDsrAnnual += Math.round((pay / 5) + annualIntSave);
       }
-      steps.push(`<strong>${l.title}</strong> (${l.rate.toFixed(2)}%) ${fmtCompact(pay)} 상환 → 연 이자 <strong>-${fmtNum(annualIntSave)}원</strong>`);
+      steps.push(`<strong>${escapeHtml(l.title)}</strong> (${l.rate.toFixed(2)}%) ${fmtCompact(pay)} 상환 → 연 이자 <strong>-${fmtNum(annualIntSave)}원</strong>`);
     });
     const dsrDropPct = (savedDsrAnnual / Math.max(1, model.annualIncome)) * 100;
     payoffResEl.innerHTML = `
@@ -637,7 +637,7 @@ function renderDebtAnalysisTab() {
     if (rateLoans.length) {
       refiSel.innerHTML = rateLoans.map(l => {
         const amt = l.balance > 0 ? l.balance : l.creditLimit;
-        return `<option value="${l.id}" data-amt="${amt}" data-rate="${l.rate}">${l.title} (${fmtCompact(amt)} · 연 ${l.rate.toFixed(2)}%)</option>`;
+        return `<option value="${escapeHtml(l.id)}" data-amt="${amt}" data-rate="${l.rate}">${escapeHtml(l.title)} (${fmtCompact(amt)} · 연 ${l.rate.toFixed(2)}%)</option>`;
       }).join('');
     } else {
       refiSel.innerHTML = '<option value="">대상 대출 없음</option>';

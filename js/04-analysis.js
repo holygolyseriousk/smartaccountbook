@@ -313,7 +313,7 @@ function renderIncomeSubAnalysis() {
       if (pending.length || curMonthAll.length || ytdVatSum > 0) {
         const pendingChips = pending.slice(0, 4).map(it => {
           const vatNote = it.vat > 0 ? ` · VAT ${fmtCompact(it.vat)}` : '';
-          return `<span class="lease-pending-chip"><span>${it.propertyName} ${it.label} <strong>${fmtNum(it.totalCollect)}원</strong>${vatNote}</span><button type="button" class="btn-mini accent" data-inc-lease-confirm="${it.leaseId}" data-inc-lease-key="${it.targetKey}" style="padding:2px 7px; font-size:10.5px;">수납확인</button></span>`;
+          return `<span class="lease-pending-chip"><span>${escapeHtml(it.propertyName)} ${escapeHtml(it.label)} <strong>${fmtNum(it.totalCollect)}원</strong>${vatNote}</span><button type="button" class="btn-mini accent" data-inc-lease-confirm="${escapeHtml(it.leaseId)}" data-inc-lease-key="${escapeHtml(it.targetKey)}" style="padding:2px 7px; font-size:10.5px;">수납확인</button></span>`;
         }).join('');
         leaseStripHtml = `
           <div class="payroll-mini-strip" style="flex-direction:column; align-items:stretch; gap:6px;">
@@ -349,7 +349,7 @@ function renderIncomeSubAnalysis() {
         <div class="inc-inst-header">
           <div class="inst-title-cell">
             <span class="toggle-caret">▼</span>
-            <span>${cat.name}</span>
+            <span>${escapeHtml(cat.name)}</span>
             <span class="inst-badge" style="background:var(--col-income);">${sharePct.toFixed(1)}%</span>
           </div>
           <div class="num-cell prev">${fmtNum(cPrev)}원</div>
@@ -1684,7 +1684,7 @@ function renderExpenseSubAnalysis() {
 
           return `
             <div class="service-cat-row" style="${tierStatus.missed ? 'opacity:0.62;' : ''}">
-              <div class="scat-head"><span class="scat-type-badge ${cat.benefitType === 'point' ? 'point' : 'discount'}">${cat.benefitType === 'point' ? '적립' : '할인'}</span><span class="scat-name">${cat.name}</span><span class="scat-limit ${isMaxed ? 'maxed' : ''}" style="${tierStatus.missed ? 'color:var(--col-expense);' : ''}">(${limitText})</span></div>
+              <div class="scat-head"><span class="scat-type-badge ${cat.benefitType === 'point' ? 'point' : 'discount'}">${cat.benefitType === 'point' ? '적립' : '할인'}</span><span class="scat-name">${escapeHtml(cat.name)}</span><span class="scat-limit ${isMaxed ? 'maxed' : ''}" style="${tierStatus.missed ? 'color:var(--col-expense);' : ''}">(${limitText})</span></div>
               <div class="scat-areas">
                 ${areas.map(a => {
                   const capParts = [];
@@ -1988,7 +1988,7 @@ function renderExpenseSubAnalysis() {
   const barSegsHtml = totalUserCurAmt > 0
     ? userRows.filter(u => u.curAmt > 0).map(u => {
         const pct = (u.curAmt / totalUserCurAmt) * 100;
-        return `<div class="user-exp-bar-seg" style="width:${pct.toFixed(2)}%; background:${u.color};" title="${u.name}: ${fmtNum(u.curAmt)}원 (${pct.toFixed(1)}%)"></div>`;
+        return `<div class="user-exp-bar-seg" style="width:${pct.toFixed(2)}%; background:${u.color};" title="${escapeHtml(u.name)}: ${fmtNum(u.curAmt)}원 (${pct.toFixed(1)}%)"></div>`;
       }).join('')
     : '';
 
@@ -2007,7 +2007,7 @@ function renderExpenseSubAnalysis() {
         <td>
           <span class="user-name-cell">
             <span class="user-dot" style="background:${u.color};"></span>
-            <span>${u.name}</span>
+            <span>${escapeHtml(u.name)}</span>
           </span>
         </td>
         <td>${u.curCount}건</td>

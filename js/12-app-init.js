@@ -41,7 +41,7 @@ function syncUserDropdowns(overrides = {}) {
     const desired = preset || sel.value || userNames[0] || '본인';
     const opts = userNames.slice();
     if (desired && !opts.includes(desired)) opts.push(desired);
-    sel.innerHTML = opts.map(n => `<option value="${n}">${n}</option>`).join('');
+    sel.innerHTML = opts.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
     sel.value = desired;
   });
 }

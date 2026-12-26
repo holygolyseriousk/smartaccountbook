@@ -83,10 +83,10 @@ function renderUserSettingsModal() {
         <div class="cat-mgr-main">
           <div class="cat-mgr-name-row">
             <span class="user-dot" style="background:${u.color || '#2563eb'};"></span>
-            <span class="cat-mgr-name">${u.name}</span>
+            <span class="cat-mgr-name">${escapeHtml(u.name)}</span>
             <span class="cat-mgr-count">거래 ${txCnt}건</span>
           </div>
-          <div class="cat-mgr-sub">${u.note || '설명 없음'}</div>
+          <div class="cat-mgr-sub">${u.note ? escapeHtml(u.note) : '설명 없음'}</div>
         </div>
         <div class="cat-mgr-actions">
           ${ordBtns}
@@ -344,7 +344,7 @@ if (refreshApiModelsBtnEl) {
       populateGeminiModelSelect(models, curSel);
       msgEl.innerHTML = `<span style="color:var(--col-income);">✓ 사용 가능 모델 ${models.length}개를 불러왔습니다. (최신 권장: ${models[0]})</span>`;
     } catch (err) {
-      msgEl.innerHTML = `<span style="color:var(--col-expense);">${err.message}</span>`;
+      msgEl.innerHTML = `<span style="color:var(--col-expense);">${escapeHtml(err.message)}</span>`;
     } finally {
       refreshApiModelsBtnEl.disabled = false;
     }
@@ -421,7 +421,7 @@ if (testProxyUrlBtnEl) {
       if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-income);">✓ 정상 연결 및 저장 완료! (AAPL 현재가 $${Number(price).toFixed(2)})</span>`;
       showToast(`프록시 연결 성공! (AAPL $${Number(price).toFixed(2)})`);
     } catch (err) {
-      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${err.message}</span>`;
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${escapeHtml(err.message)}</span>`;
     } finally {
       testProxyUrlBtnEl.disabled = false;
     }
@@ -491,7 +491,7 @@ if (testDataGoKrKeyBtnEl) {
       }
       showToast('공공데이터포털 실거래가 API 연결 성공!');
     } catch (err) {
-      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${err.message}</span>`;
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${escapeHtml(err.message)}</span>`;
     } finally {
       testDataGoKrKeyBtnEl.disabled = false;
     }
@@ -535,7 +535,7 @@ document.getElementById('testApiCfgBtn').addEventListener('click', async () => {
     msgEl.innerHTML = `<span style="color:var(--col-income);">✓ 정상 연결되었습니다!${note}</span>`;
     showToast(`Gemini API 연결 성공! (${workingModel})`);
   } catch (err) {
-    msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${err.message}</span>`;
+    msgEl.innerHTML = `<span style="color:var(--col-expense);">연결 실패: ${escapeHtml(err.message)}</span>`;
   }
 });
 
@@ -1183,7 +1183,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.44',
+    appVersion: 'v37.45',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1370,7 +1370,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.44',
+    appVersion: 'v37.45',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1842,7 +1842,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.44',
+    appVersion: 'v37.45',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1917,7 +1917,7 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
         }
         pendingImportTxPayload = parsed;
         if (modeWrap) modeWrap.style.display = 'none';
-        document.getElementById('importTxFileInfo').innerHTML = `<strong>${file.name}</strong> [기본설정 백업]<br/><span style="color:var(--col-teal);">포함 항목: ${secLabels.join(' · ')}</span>`;
+        document.getElementById('importTxFileInfo').innerHTML = `<strong>${escBackupHtml(file.name)}</strong> [기본설정 백업]<br/><span style="color:var(--col-teal);">포함 항목: ${secLabels.join(' · ')}</span>`;
         document.getElementById('confirmImportTxBtn').disabled = false;
         return;
       }
@@ -1937,7 +1937,7 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
         const periodStr = (parsed.period && parsed.period.label) ? ` [${parsed.period.label}]` : '';
         const hasMetaRates = parsed.meta && ((parsed.meta.taxRates && typeof parsed.meta.taxRates === 'object') || typeof parsed.meta.rentConversionRate === 'number');
         const rateHint = hasMetaRates ? ' · 세율·기준비율 포함' : '';
-        document.getElementById('importTxFileInfo').innerHTML = `<strong>${file.name}</strong> [데이터 백업]${periodStr}<br/><span style="color:var(--col-income);">${summaryStr}${rateHint}</span>`;
+        document.getElementById('importTxFileInfo').innerHTML = `<strong>${escBackupHtml(file.name)}</strong> [데이터 백업]${periodStr}<br/><span style="color:var(--col-income);">${summaryStr}${rateHint}</span>`;
         document.getElementById('confirmImportTxBtn').disabled = false;
         return;
       }
@@ -2352,7 +2352,7 @@ function populateTaxMapCat1Dropdown() {
   if (!c1Sel) return;
   const expCats = (state.categories && state.categories.expense) || [];
   const prev = c1Sel.value;
-  c1Sel.innerHTML = expCats.map(c => `<option value="${c.name}">${c.name}</option>`).join('');
+  c1Sel.innerHTML = expCats.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
   if (prev && expCats.some(c => c.name === prev)) c1Sel.value = prev;
   populateTaxMapCat2Dropdown();
 }

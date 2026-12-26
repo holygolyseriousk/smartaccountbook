@@ -438,11 +438,11 @@ function renderAssetDetailModal() {
               ? ` <span class="lease-dday-pill overdue">수납대기 ${it._pendingRentCount}</span>`
               : '';
             const leaseSubLine = actL
-              ? `<div class="td-sub" style="margin-top:2px;">${actL.leaseType}${actL.tenantName ? ` · ${actL.tenantName}` : ''}${actL.endDate ? ` · ~${actL.endDate.slice(2)}` : ''} ${dDayPill}${pendBadge}</div>`
+              ? `<div class="td-sub" style="margin-top:2px;">${escapeHtml(actL.leaseType)}${actL.tenantName ? ` · ${escapeHtml(actL.tenantName)}` : ''}${actL.endDate ? ` · ~${escapeHtml(actL.endDate.slice(2))}` : ''} ${dDayPill}${pendBadge}</div>`
               : (Number(it._leaseCount) > 0 ? `<div class="td-sub">종료 계약 ${it._leaseCount}건</div>` : `<div class="td-sub">계약 미등록</div>`);
             return `<tr class="${isDispRe ? 'disposed-row' : ''}">
-              <td><div class="td-main">${it.name}${bizBadge}${isFutureRe ? ' <span class="future-pill">예정</span>' : ''}${isDispRe ? ' <span class="disposed-pill">처분완료</span>' : ''}</div><div class="td-sub">${it.location || ''}${molitMeta}${it.note ? ` · ${it.note}` : ''}</div></td>
-              <td>${it.propType || '부동산'}</td>
+              <td><div class="td-main">${escapeHtml(it.name)}${bizBadge}${isFutureRe ? ' <span class="future-pill">예정</span>' : ''}${isDispRe ? ' <span class="disposed-pill">처분완료</span>' : ''}</div><div class="td-sub">${escapeHtml(it.location || '')}${molitMeta}${it.note ? ` · ${escapeHtml(it.note)}` : ''}</div></td>
+              <td>${escapeHtml(it.propType || '부동산')}</td>
               <td>${fmtNum(it.buyPrice)}원</td>
               <td class="td-main">${fmtNum(it.currentValue)}원${syncTag}</td>
               <td class="${profitClass(g)}" style="font-weight:800;">${profitSign(g)}${fmtNum(Math.abs(g))}원 (${profitSign(r)}${Math.abs(r).toFixed(1)}%)</td>
@@ -1822,7 +1822,7 @@ function buildHoldingsRowsHtml(rows, groupObj) {
     return `
       <tr${canAnalyze ? ` class="stock-row-clickable" data-open-stock-idx="${gIdx}" title="클릭하여 종목 상세분석 보기"` : ''}>
         <td>
-          <div class="td-main">${it.name}${canAnalyze ? ' <span style="font-size:10px; color:var(--col-asset); font-weight:700;">분석▸</span>' : ''}</div>
+          <div class="td-main">${escapeHtml(it.name)}${canAnalyze ? ' <span style="font-size:10px; color:var(--col-asset); font-weight:700;">분석▸</span>' : ''}</div>
           <div class="td-sub">${tickerOrManualBadge}${tagsHtml}${tagBtnHtml}${evalBtnHtml}</div>
         </td>
         <td>${qtyCellTxt}</td>
@@ -1886,7 +1886,7 @@ function openInlineStockTagEditor(container, groupObj, itemIdx) {
 
     box.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-        <span style="font-size:12px; font-weight:800; color:var(--text);">'${target.name}' 태그 선택 및 풀 관리</span>
+        <span style="font-size:12px; font-weight:800; color:var(--text);">'${escapeHtml(target.name)}' 태그 선택 및 풀 관리</span>
         <span style="font-size:11px; color:var(--text-muted); font-weight:700;">태그 버튼을 눌러 토글하거나 새 태그를 풀에 추가하세요</span>
       </div>
       <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
@@ -2046,7 +2046,7 @@ function openInlineManualEvalEditor(container, groupObj, itemIdx) {
 
   box.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-      <strong style="font-size:12.5px; color:var(--text);">${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} '${target.name}' 총 평가금액 수동 입력 (${target.institution} · ${target.account})</strong>
+      <strong style="font-size:12.5px; color:var(--text);">${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} '${escapeHtml(target.name)}' 총 평가금액 수동 입력 (${escapeHtml(target.institution)} · ${escapeHtml(target.account)})</strong>
       <span style="font-size:11px; color:var(--text-muted); font-weight:700;">보유 ${fmtNum(qty)}단위 · 누적 매입원금 ${fmtNum(cost)}원</span>
     </div>
     <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
@@ -5047,7 +5047,7 @@ function buildNationalPensionCardHtml(penGroup) {
     ? recs.map(r => `
         <tr>
           <td style="text-align:left; font-weight:700; color:var(--text-muted);">${r.payDate}</td>
-          <td style="text-align:left;">${r.payYM} 급여 (${r.user})</td>
+          <td style="text-align:left;">${escapeHtml(r.payYM)} 급여 (${escapeHtml(r.user)})</td>
           <td>${fmtNum(r.empAmt)}원</td>
           <td>${fmtNum(r.companyAmt)}원</td>
           <td class="td-main" style="color:var(--col-income);">+${fmtNum(r.totalAmt)}원</td>
@@ -5193,7 +5193,7 @@ function openInlineInstallmentRoundsEditor(container, txId) {
     slot.innerHTML = `
       <div class="cat-editor-box" style="border-left:4px solid var(--col-teal); margin-bottom:10px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
-          <strong style="font-size:13px; color:var(--text);">■ ${tx.itemName || tx.account || '적금'} 월 납입 회차 체크</strong>
+          <strong style="font-size:13px; color:var(--text);">■ ${escapeHtml(tx.itemName || tx.account || '적금')} 월 납입 회차 체크</strong>
           <div style="display:flex; gap:5px; flex-wrap:wrap;">
             <button type="button" class="btn-mini" id="instCheckToTodayBtn">기준일까지 체크</button>
             <button type="button" class="btn-mini accent" id="instCheckAllBtn">전체 납입</button>

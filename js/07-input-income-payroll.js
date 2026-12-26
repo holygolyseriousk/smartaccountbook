@@ -86,7 +86,7 @@ function updateIncPreview() {
   const taxTxt = incIncludeTax ? '연말정산 포함' : '연말정산 제외';
   document.getElementById('incPreviewBox').innerHTML = `
     <span>입금 예정액: <strong style="color:var(--col-income);">+${fmtNum(amt)}원</strong></span>
-    <span>${bank} · ${acct} · ${taxTxt}</span>
+    <span>${escapeHtml(bank)} · ${escapeHtml(acct)} · ${taxTxt}</span>
   `;
 }
 
@@ -249,15 +249,15 @@ function renderIncRecentLogs() {
   el.innerHTML = visibleList.map(tx => {
     if (tx.isVirtual) {
       return `
-        <div class="log-row-item virtual-row" data-jump-debt="${tx.sourceDebtId}" title="클릭 시 연결된 임대보증금 부채로 이동">
+        <div class="log-row-item virtual-row" data-jump-debt="${escapeHtml(tx.sourceDebtId)}" title="클릭 시 연결된 임대보증금 부채로 이동">
           <div class="log-left">
             <div class="log-top-line">
               <span class="tx-badge" style="background:var(--col-purple);">가상수익</span>
-              <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>
-              <strong>${tx.propertyName} (${tx.cat1})</strong>
+              <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${escapeHtml(tx.date)}</span>
+              <strong>${escapeHtml(tx.propertyName)} (${escapeHtml(tx.cat1)})</strong>
               <span class="virtual-pill">장부상 수익 · 현금흐름 없음</span>
             </div>
-            <div class="log-sub-line">${tx.memo}</div>
+            <div class="log-sub-line">${escapeHtml(tx.memo)}</div>
           </div>
           <div class="log-right">
             <div class="log-amount" style="color:var(--col-purple);">+${fmtNum(tx.amount)}원</div>
@@ -270,14 +270,14 @@ function renderIncRecentLogs() {
       <div class="log-row-item ${editingIncTxId === tx.id ? 'editing-row' : ''}" data-edit-inctx="${tx.id}">
         <div class="log-left">
           <div class="log-top-line">
-            <span class="tx-badge" style="background:var(--col-income);">${tx.cat1}</span>
-            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>
+            <span class="tx-badge" style="background:var(--col-income);">${escapeHtml(tx.cat1)}</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${escapeHtml(tx.date)}</span>
             ${isFutureInc ? '<span class="future-pill">예정</span>' : ''}
             ${tx.linkedPayrollId ? '<span class="payroll-link-pill">급여명세서 연동</span>' : ''}
-            <strong>${tx.cat2}</strong>
-            <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>
+            <strong>${escapeHtml(tx.cat2)}</strong>
+            <span style="font-size:11px; color:var(--text-muted);">(${escapeHtml(tx.user)})</span>
           </div>
-          <div class="log-sub-line">${tx.bank} · ${tx.account}${tx.memo ? ` | ${tx.memo}` : ''}</div>
+          <div class="log-sub-line">${escapeHtml(tx.bank)} · ${escapeHtml(tx.account)}${tx.memo ? ` | ${escapeHtml(tx.memo)}` : ''}</div>
         </div>
         <div class="log-right">
           <div class="log-amount" style="color:var(--col-income);">+${fmtNum(tx.amount)}원</div>
@@ -437,6 +437,7 @@ document.getElementById('incEntryForm').addEventListener('submit', e => {
   e.preventDefault();
   const amt = parseNum(document.getElementById('incAmountInput').value);
   if (!(amt > 0)) { showToast('수입 금액을 입력하세요.'); return; }
+  if (typeof isSafeKrwAmount === 'function' && !isSafeKrwAmount(amt)) { showToast('입력 가능한 최대 금액(999조 원 이하 · 15자리)을 초과했습니다.', { type: 'warn' }); return; }
 
   const txObj = {
     id: editingIncTxId || `itx_${Date.now()}`,
@@ -1141,7 +1142,7 @@ async function handlePayrollScanFile(file) {
     statusEl.innerHTML = `<span style="color:var(--col-income); font-weight:800;">✓ 스캔 완료! (${switchNote.replace(/^ · /, '')}) 인식된 지급·공제 항목을 확인 후 저장하세요.</span>`;
     showToast(`급여명세서 스캔 완료 (${usedModel})`);
   } catch (err) {
-    statusEl.innerHTML = `<span style="color:var(--col-expense); font-weight:700;">스캔 실패: ${err.message || 'API 키 또는 네트워크 상태를 확인하세요.'}</span>`;
+    statusEl.innerHTML = `<span style="color:var(--col-expense); font-weight:700;">스캔 실패: ${escapeHtml(err.message || 'API 키 또는 네트워크 상태를 확인하세요.')}</span>`;
     showToast('명세서 스캔에 실패했습니다.');
   } finally {
     if (camBtn) { camBtn.disabled = false; camBtn.textContent = '📷 카메라 촬영'; }
@@ -1167,6 +1168,7 @@ document.getElementById('payrollEntryForm').addEventListener('submit', e => {
   e.preventDefault();
   const { grossPay, taxablePay, nonTaxablePay, deductions, totalDeductions, netPay } = computePayrollTotalsFromForm();
   if (!(grossPay > 0)) { showToast('지급 항목 금액을 1개 이상 입력하세요.'); return; }
+  if (typeof isSafeKrwAmount === 'function' && (!isSafeKrwAmount(grossPay) || !isSafeKrwAmount(netPay) || !isSafeKrwAmount(totalDeductions))) { showToast('급여 합계가 입력 가능한 최대 금액(999조 원 이하)을 초과했습니다.', { type: 'warn' }); return; }
 
   const payDate = document.getElementById('payDateVal').value || getTodayISO();
   const payYM = document.getElementById('payYMInput').value || payDate.slice(0, 7);
@@ -1279,14 +1281,14 @@ function renderPayrollRecentLogs() {
       <div class="log-row-item ${editingPayrollId === p.id ? 'editing-row' : ''}" data-edit-pay="${p.id}">
         <div class="log-left">
           <div class="log-top-line">
-            <span class="tx-badge" style="background:var(--col-purple);">${p.payYM}</span>
-            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">지급 ${p.payDate}</span>
+            <span class="tx-badge" style="background:var(--col-purple);">${escapeHtml(p.payYM)}</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">지급 ${escapeHtml(p.payDate)}</span>
             ${isFuture ? '<span class="future-pill">예정</span>' : ''}
-            <span class="cat-mgr-count">${p.cat2 || '정기급여'}</span>
+            <span class="cat-mgr-count">${escapeHtml(p.cat2 || '정기급여')}</span>
             <strong>세전 ${fmtNum(p.grossPay)}원</strong>
-            <span style="font-size:11px; color:var(--text-muted);">(${p.user || '본인'})</span>
+            <span style="font-size:11px; color:var(--text-muted);">(${escapeHtml(p.user || '본인')})</span>
           </div>
-          <div class="log-sub-line">과세 ${fmtNum(p.taxablePay)}원 · 공제 ${p.totalDeductions < 0 ? `+${fmtNum(Math.abs(p.totalDeductions))}원(환급)` : `-${fmtNum(p.totalDeductions)}원`} (기납부세 ${fmtNum(taxSum)}원) · ${p.bank} ${p.account}</div>
+          <div class="log-sub-line">과세 ${fmtNum(p.taxablePay)}원 · 공제 ${p.totalDeductions < 0 ? `+${fmtNum(Math.abs(p.totalDeductions))}원(환급)` : `-${fmtNum(p.totalDeductions)}원`} (기납부세 ${fmtNum(taxSum)}원) · ${escapeHtml(p.bank)} ${escapeHtml(p.account)}${p.memo ? ` | ${escapeHtml(p.memo)}` : ''}</div>
         </div>
         <div class="log-right">
           <div class="log-amount" style="color:var(--col-income);">+${fmtNum(p.netPay)}원</div>

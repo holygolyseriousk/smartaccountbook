@@ -125,7 +125,7 @@ function renderCategorySettingsModal() {
         <div class="cat-mgr-item clickable ${isEditing ? 'editing-row' : ''}" data-drill-id="${item.id}">
           <div class="cat-mgr-main">
             <div class="cat-mgr-name-row">
-              <span class="cat-mgr-name">${item.name}</span>
+              <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
               <span class="cat-mgr-count">중분류 ${midCnt}${smCnt > 0 ? ` · 소분류 ${smCnt}` : ''}</span>
             </div>
             <div class="cat-mgr-sub">${previewMid || '등록된 중분류 없음'}</div>
@@ -146,7 +146,7 @@ function renderCategorySettingsModal() {
         <div class="cat-mgr-item clickable ${isEditing ? 'editing-row' : ''}" data-drill-id="${item.id}">
           <div class="cat-mgr-main">
             <div class="cat-mgr-name-row">
-              <span class="cat-mgr-name">${item.name}</span>
+              <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
               <span class="cat-mgr-count">소분류 ${smCnt}</span>
             </div>
             <div class="cat-mgr-sub">${previewSm || '등록된 소분류 없음'}</div>
@@ -164,7 +164,7 @@ function renderCategorySettingsModal() {
       <div class="cat-mgr-item ${isEditing ? 'editing-row' : ''}">
         <div class="cat-mgr-main">
           <div class="cat-mgr-name-row">
-            <span class="cat-mgr-name">${item.name}</span>
+            <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
           </div>
         </div>
         <div class="cat-mgr-actions">
@@ -1439,7 +1439,7 @@ function renderAccountSettingsModal() {
           <div class="cat-mgr-item clickable ${isEditing ? 'editing-row' : ''}" data-adrill-id="${item.id}">
             <div class="cat-mgr-main">
               <div class="cat-mgr-name-row">
-                <span class="cat-mgr-name">${item.name}</span>
+                <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
                 <span class="auto-class-pill card">카드사 · ${limTxt}</span>
                 <span class="cat-mgr-count">카드 ${prodCnt}</span>
               </div>
@@ -1459,7 +1459,7 @@ function renderAccountSettingsModal() {
         <div class="cat-mgr-item clickable ${isEditing ? 'editing-row' : ''}" data-adrill-id="${item.id}">
           <div class="cat-mgr-main">
             <div class="cat-mgr-name-row">
-              <span class="cat-mgr-name">${item.name}</span>
+              <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
               <span class="cat-mgr-count">상품 ${prodCnt} · 계좌 ${accCnt}</span>
             </div>
             <div class="cat-mgr-sub">${preview || '등록된 상품 없음'}</div>
@@ -1486,7 +1486,7 @@ function renderAccountSettingsModal() {
         <div class="cat-mgr-item clickable ${isEditing ? 'editing-row' : ''}" data-adrill-id="${item.id}">
           <div class="cat-mgr-main">
             <div class="cat-mgr-name-row">
-              <span class="cat-mgr-name">${item.name}</span>
+              <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
               <span class="cat-mgr-count">계좌 ${accCnt}</span>
               ${clsBadge}
             </div>
@@ -1521,7 +1521,7 @@ function renderAccountSettingsModal() {
         <div class="cat-mgr-item clickable ${isEditing ? 'editing-row' : ''}" data-adrill-id="${item.id}">
           <div class="cat-mgr-main">
             <div class="cat-mgr-name-row">
-              <span class="cat-mgr-name">${item.name}</span>
+              <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
               <span class="auto-class-pill ${cType === '신용카드' ? 'card' : 'asset'}">${cType}</span>
               <span class="auto-class-pill ${isPointCard ? 'point' : 'card'}">${isPointCard ? '적립형' : '할인형'}</span>
               ${(isCurBillCard && (item.perfTiers || []).length) ? `<span class="auto-class-pill sec">금월회수 기준</span>` : ''}
@@ -1564,12 +1564,12 @@ function renderAccountSettingsModal() {
           : `<span class="auto-class-pill sec">ISA 일반형 · 200만</span>`)
         : '';
       const limitInfo = Number(item.taxLimit) > 0 ? ` · 세액공제 한도 ${fmtCompact(Number(item.taxLimit))}` : '';
-      const noInfo = item.accountNo ? `계좌번호 ${item.accountNo}` : '계좌번호 미입력';
+      const noInfo = item.accountNo ? `계좌번호 ${escapeHtml(item.accountNo)}` : '계좌번호 미입력';
       return `
         <div class="cat-mgr-item ${isEditing ? 'editing-row' : ''}">
           <div class="cat-mgr-main">
             <div class="cat-mgr-name-row">
-              <span class="cat-mgr-name">${item.name}</span>
+              <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
               ${isaBadge}
               ${taxCreditBadge}
               ${secBadges}
@@ -1621,7 +1621,7 @@ function renderAccountSettingsModal() {
       <div class="cat-mgr-item ${isEditing ? 'editing-row' : ''}">
         <div class="cat-mgr-main">
           <div class="cat-mgr-name-row">
-            <span class="cat-mgr-name">${item.name}</span>
+            <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
             <span class="auto-class-pill ${isPointSvc ? 'point' : 'card'}">${bWord} · ${limStr}${valStr ? ` · ${valStr}` : ''}</span>
           </div>
           <div class="cat-mgr-sub" style="display:flex; gap:4px; flex-wrap:wrap; align-items:center; margin-top:2px;">
