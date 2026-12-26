@@ -3992,3 +3992,348 @@
   padding-left: 6px;
   padding-right: 6px;
 }
+
+/* ================= v37.43: 월 구독 관리 · 3개월 연속 자동감지 · 체크리스트 일괄추가 ================= */
+.dash-insight-card-clickable {
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.dash-insight-card-clickable:hover {
+  border-color: var(--col-teal) !important;
+  box-shadow: 0 3px 12px rgba(13, 148, 136, 0.14);
+  transform: translateY(-1px);
+}
+.dash-insight-card-clickable:focus-visible {
+  outline: 2px solid var(--col-teal);
+  outline-offset: 2px;
+}
+.dash-sub-open-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--col-teal);
+  background: color-mix(in srgb, var(--col-teal) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--col-teal) 35%, var(--border));
+  white-space: nowrap;
+}
+.dash-sub-alert-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--col-debt);
+  background: color-mix(in srgb, var(--col-debt) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--col-debt) 35%, var(--border));
+  white-space: nowrap;
+}
+.modal-window.sub-modal-window {
+  max-width: 790px;
+  width: 96%;
+}
+.sub-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border);
+}
+.sub-ym-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sub-ym-label {
+  min-width: 96px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--col-teal);
+  font-variant-numeric: tabular-nums;
+}
+.sub-tab-bar {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.sub-tab-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.13s ease;
+}
+.sub-tab-btn.active {
+  background: var(--col-teal);
+  color: #fff;
+}
+.sub-summary-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--col-teal);
+  border-radius: 9px;
+  padding: 8px 11px;
+  margin-bottom: 9px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.sub-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 50vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.sub-batch-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1.45fr) 128px 118px;
+  gap: 8px;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.sub-batch-row.is-checked {
+  border-color: color-mix(in srgb, var(--col-teal) 55%, var(--border));
+  background: color-mix(in srgb, var(--col-teal) 4%, var(--surface));
+}
+.sub-batch-row.is-added {
+  opacity: 0.7;
+  background: var(--surface-2);
+}
+.sub-batch-row.is-suspect {
+  border-color: color-mix(in srgb, var(--col-debt) 55%, var(--border));
+}
+.sub-batch-chk {
+  width: 17px;
+  height: 17px;
+  cursor: pointer;
+  accent-color: var(--col-teal);
+}
+.sub-batch-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.sub-batch-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+  margin-top: 2px;
+  line-height: 1.38;
+}
+.sub-batch-fx-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--text-sub);
+  font-weight: 700;
+}
+.sub-batch-fx-row input {
+  width: 66px;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.sub-batch-field label {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+.sub-batch-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.sub-batch-field input:disabled {
+  opacity: 0.6;
+}
+.sub-status-pill {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.sub-status-pill.ready {
+  color: var(--col-teal);
+  background: color-mix(in srgb, var(--col-teal) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--col-teal) 35%, var(--border));
+}
+.sub-status-pill.added {
+  color: var(--col-income);
+  background: color-mix(in srgb, var(--col-income) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--col-income) 35%, var(--border));
+}
+.sub-status-pill.suspect {
+  color: var(--col-debt);
+  background: color-mix(in srgb, var(--col-debt) 13%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--col-debt) 40%, var(--border));
+}
+.sub-status-pill.paused {
+  color: var(--text-muted);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+}
+.sub-batch-ben {
+  grid-column: 2 / -1;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--col-asset);
+  margin-top: -3px;
+}
+.sub-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.sub-cand-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--col-purple);
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+.sub-cand-trail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.sub-trail-chip {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1.5px 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+}
+.sub-form-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--col-asset);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 11px;
+}
+.sub-form-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 7px;
+}
+.sub-form-grid .sub-span-2 {
+  grid-column: span 2;
+}
+.sub-form-grid .sub-span-4 {
+  grid-column: 1 / -1;
+}
+.sub-form-grid label {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--text-sub);
+  margin-bottom: 2px;
+}
+.sub-form-grid input,
+.sub-form-grid select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.sub-manage-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.sub-manage-row.is-paused {
+  opacity: 0.65;
+  background: var(--surface-2);
+}
+@media (max-width: 620px) {
+  .sub-batch-row {
+    grid-template-columns: 22px 1fr;
+  }
+  .sub-batch-field {
+    grid-column: 2 / -1;
+  }
+  .sub-batch-ben {
+    grid-column: 2 / -1;
+  }
+  .sub-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sub-form-grid .sub-span-2 {
+    grid-column: 1 / -1;
+  }
+}
