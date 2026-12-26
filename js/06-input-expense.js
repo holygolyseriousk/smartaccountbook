@@ -1827,8 +1827,8 @@ function startEditExpTx(txId) {
   const banTxt = document.getElementById('expEditBannerText');
   if (banTxt) {
     banTxt.textContent = cInfoEdit.isCancelled
-      ? `✎ 결제취소된 내역을 수정 중입니다. (${cInfoEdit.cancelDate} · -${fmtNum(cInfoEdit.cancelAmount)}원)`
-      : '✎ 선택한 지출 내역을 수정 중입니다.';
+      ? `결제취소된 내역을 수정 중입니다. (${cInfoEdit.cancelDate} · -${fmtNum(cInfoEdit.cancelAmount)}원)`
+      : '선택한 지출 내역을 수정 중입니다.';
   }
   const togCancelBtn = document.getElementById('expToggleCancelPanelBtn');
   if (togCancelBtn) {
@@ -2076,13 +2076,14 @@ function renderExpRecentLogs() {
   const logSt = typeof getRecentLogPanelState === 'function' ? getRecentLogPanelState('exp') : { limit: 20 };
   const visibleList = list.slice(0, logSt.limit);
   const todayIso = getTodayISO();
+  const escE = s => (typeof escapeHtml === 'function' ? escapeHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
   el.innerHTML = visibleList.map(tx => {
     const instTag = tx.installment > 1 ? ` · ${tx.installment}개월${tx.interestFree ? '(무이자)' : ''}` : '';
     const benTag = tx.benefit > 0 ? ` · 혜택 +${fmtNum(tx.benefit)}원` : '';
     const discTag = tx.discountAmt > 0 ? ` · 할인 -${fmtNum(tx.discountAmt)}원` : '';
     const marketTag = tx.isTradMarket ? ' · 전통시장(40%)' : '';
     const overseasBadge = tx.isOverseas ? '<span class="overseas-pill">해외</span>' : '';
-    const vChargeBadge = tx.isVoucherCharge ? `<span class="voucher-charge-pill">충전→${tx.voucherItem || tx.voucherGroup}</span>` : (tx.isOnnuriPay ? `<span class="voucher-charge-pill" style="background:rgba(13,148,136,0.14); color:var(--col-teal); border-color:rgba(13,148,136,0.35);">🎫 온누리차감</span>` : '');
+    const vChargeBadge = tx.isVoucherCharge ? `<span class="voucher-charge-pill">충전→${escE(tx.voucherItem || tx.voucherGroup)}</span>` : (tx.isOnnuriPay ? `<span class="voucher-charge-pill" style="background:rgba(13,148,136,0.14); color:var(--col-teal); border-color:rgba(13,148,136,0.35);">🎫 온누리차감</span>` : '');
     const vChargeSub = tx.isVoucherCharge
       ? ` · 액면 ${fmtNum(tx.voucherFaceValue || tx.netAmount)}원${(tx.voucherFaceValue || tx.netAmount) > tx.netAmount ? ` (차익 +${fmtNum((tx.voucherFaceValue || 0) - tx.netAmount)}원)` : ''}`
       : '';
@@ -2103,12 +2104,12 @@ function renderExpRecentLogs() {
       <div class="log-row-item ${editingExpTxId === tx.id ? 'editing-row' : ''} ${cInfo.isFullCancel ? 'cancelled-row' : ''}" data-edit-exptx="${tx.id}">
         <div class="log-left">
           <div class="log-top-line">
-            <span class="tx-badge" data-quick-exp-cat="${tx.cat1}" style="background:${getExpenseCatBadgeColor(tx.cat1)}; cursor:pointer;" title="클릭하여 '${tx.cat1}' 카테고리만 필터">${tx.cat1}</span>
-            <span class="${tx.date === todayIso ? 'log-date-today' : ''}" style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>
-            <strong>${tx.cat2} › ${tx.cat3}</strong>
-            <span style="font-size:11px; color:var(--text-muted);">(${tx.user})</span>${overseasBadge}${vChargeBadge}${cancelBadge}
+            <span class="tx-badge" data-quick-exp-cat="${escE(tx.cat1)}" style="background:${getExpenseCatBadgeColor(tx.cat1)}; cursor:pointer;" title="클릭하여 '${escE(tx.cat1)}' 카테고리만 필터">${escE(tx.cat1)}</span>
+            <span class="${tx.date === todayIso ? 'log-date-today' : ''}" style="font-size:11px; color:var(--text-muted); font-weight:700;">${escE(tx.date)}</span>
+            <strong>${escE(tx.cat2)} › ${escE(tx.cat3)}</strong>
+            <span style="font-size:11px; color:var(--text-muted);">(${escE(tx.user)})</span>${overseasBadge}${vChargeBadge}${cancelBadge}
           </div>
-          <div class="log-sub-line">${tx.payInst} · ${tx.payProd}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}${tx.memo ? ` | ${tx.memo}` : ''}</div>
+          <div class="log-sub-line">${escE(tx.payInst)} · ${escE(tx.payProd)}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}${tx.memo ? ` | ${escE(tx.memo)}` : ''}</div>
         </div>
         <div class="log-right">
           ${amtHtml}
@@ -2378,6 +2379,11 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
   e.preventDefault();
   const amt = parseNum(document.getElementById('expAmountInput').value);
   if (!(amt > 0)) { showToast('금액을 입력하세요.'); return; }
+  const maxSafeAmt = typeof MAX_SAFE_KRW_INT !== 'undefined' ? MAX_SAFE_KRW_INT : 999999999999999;
+  if (!Number.isSafeInteger(Math.round(amt)) || amt > maxSafeAmt) {
+    showToast('입력 가능한 최대 금액(999조 원 이하 · 15자리)을 초과했습니다.', { type: 'warn' });
+    return;
+  }
   if (expVoucherCharge) {
     const vg = (document.getElementById('expVoucherGroupSel') && document.getElementById('expVoucherGroupSel').value) || '';
     const vi = (document.getElementById('expVoucherItemSel') && document.getElementById('expVoucherItemSel').value) || '';

@@ -26,13 +26,16 @@ function buildDonutPieSVG(slices, totalVal) {
 }
 
 function build3MonthAssetChartSVG(series) {
-  const W = 310, H = 142, padL = 26, padR = 26, padT = 22, padB = 24;
+  const W = 310, H = 152, padL = 26, padR = 26, padT = 22, padB = 34;
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const allVals = series.flatMap(s => [s.asset, s.net]);
   const minV = Math.min(...allVals), maxV = Math.max(...allVals);
+  const allZero = minV === 0 && maxV === 0;
   const span = maxV - minV || Math.max(maxV * 0.2, 1);
   const yMin = Math.max(0, minV - span * 0.25), yMax = maxV + span * 0.22;
-  const mapY = v => padT + plotH - ((v - yMin) / (yMax - yMin || 1)) * plotH;
+  const mapY = allZero
+    ? () => padT + plotH * 0.56
+    : (v => padT + plotH - ((v - yMin) / (yMax - yMin || 1)) * plotH);
   const mapX = i => padL + (plotW / Math.max(1, series.length - 1)) * i;
 
   const assetPts = series.map((s, i) => ({ x: mapX(i), y: mapY(s.asset), val: s.asset, label: s.label }));
@@ -41,13 +44,19 @@ function build3MonthAssetChartSVG(series) {
   const nPath = netPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
 
   const grid = [0, 0.5, 1].map(r => `<line x1="${padL}" y1="${(padT + plotH * r).toFixed(1)}" x2="${W - padR}" y2="${(padT + plotH * r).toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>`).join('');
-  const renderPts = (pts, color, dy) => pts.map((p, i) => `
+  const maxBottomLblY = H - 22; // X축 월 라벨(H - 6)과 최소 16px 간격 확보
+  const minTopLblY = 11;
+  const renderPts = (pts, color, dy, isBottom) => pts.map((p, i) => {
+    const rawY = p.y + dy;
+    const clampedY = isBottom ? Math.min(maxBottomLblY, rawY) : Math.max(minTopLblY, rawY);
+    return `
     <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${i === pts.length - 1 ? 4.5 : 3.5}" fill="var(--surface)" stroke="${color}" stroke-width="2.5"/>
-    <text x="${p.x.toFixed(1)}" y="${(p.y + dy).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="${i === pts.length - 1 ? '800' : '700'}" fill="${color}">${fmtCompact(p.val)}</text>
-  `).join('');
-  const xLabels = assetPts.map((p, i) => `<text x="${p.x.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="11" font-weight="${i === assetPts.length - 1 ? '800' : '600'}" fill="${i === assetPts.length - 1 ? 'var(--text)' : 'var(--text-muted)'}">${p.label}</text>`).join('');
+    <text x="${p.x.toFixed(1)}" y="${clampedY.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="${i === pts.length - 1 ? '800' : '700'}" fill="${color}">${fmtCompact(p.val)}</text>
+  `;
+  }).join('');
+  const xLabels = assetPts.map((p, i) => `<text x="${p.x.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="11" font-weight="${i === assetPts.length - 1 ? '800' : '600'}" fill="${i === assetPts.length - 1 ? 'var(--text)' : 'var(--text-muted)'}">${p.label}</text>`).join('');
 
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; overflow:visible;">${grid}<path d="${aPath}" fill="none" stroke="var(--col-asset)" stroke-width="2.5"/><path d="${nPath}" fill="none" stroke="var(--col-income)" stroke-width="2.5"/>${renderPts(assetPts, 'var(--col-asset)', -9)}${renderPts(netPts, 'var(--col-income)', 15)}${xLabels}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; overflow:visible;">${grid}<path d="${aPath}" fill="none" stroke="var(--col-asset)" stroke-width="2.5"/><path d="${nPath}" fill="none" stroke="var(--col-income)" stroke-width="2.5"/>${renderPts(assetPts, 'var(--col-asset)', -10, false)}${renderPts(netPts, 'var(--col-income)', 16, true)}${xLabels}</svg>`;
 }
 
 function fmtManwon(val, withUnit = true) {
@@ -248,7 +257,7 @@ function renderInvestAnalysis() {
       <span>■ 자산 종류별 총괄 요약 (${slices.length}개 자산군)</span>
       <div class="exp-toolbar-btns">
         ${state.lastPriceSync ? `<span class="sync-status-text">최근동기화: ${state.lastPriceSync}</span>` : ''}
-        <button type="button" class="btn-mini accent" id="syncAllTickersBtn">↻ 증권·연금 웹 시세 동기화</button>
+        <button type="button" class="btn-mini accent" id="syncAllTickersBtn">${typeof UI_ICON_SYNC_SVG !== 'undefined' ? UI_ICON_SYNC_SVG : ''} 증권·연금 웹 시세 동기화</button>
       </div>
     </div>
     <div class="asset-cards-grid">${cardsHtml}</div>
@@ -391,7 +400,7 @@ function renderAssetDetailModal() {
         <span class="sync-status-text">${hasDgKey ? '국토부 실거래가 API 연동됨 · 물건별 [시세·설정]에서 시세 수정 또는 실거래가 조회' : '물건별 [시세·설정]에서 직접 시세 수정 또는 공공데이터 API 키 설정 후 실거래가 조회'}</span>
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
           <button type="button" class="btn-mini" id="reOpenApiCfgBtn">API 키 설정</button>
-          <button type="button" class="btn-mini accent" id="syncAllRePricesBtn">↻ 실거래가 일괄 동기화</button>
+          <button type="button" class="btn-mini accent" id="syncAllRePricesBtn">${typeof UI_ICON_SYNC_SVG !== 'undefined' ? UI_ICON_SYNC_SVG : ''} 실거래가 일괄 동기화</button>
         </div>
       </div>
       <div class="detail-summary-strip">
@@ -885,7 +894,7 @@ function renderAssetDetailModal() {
       <div class="etc-section-head">
         <span>■ 외화 지갑 (USD · JPY · EUR) <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">${state.fxRatesSyncedAt ? `환율 ${state.fxRatesSyncedAt}` : '매도 환차익 → 양도·기타소득 자동반영'}</span></span>
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
-          <button type="button" class="btn-mini" id="etcSyncFxRatesBtn">↻ 환율 동기화</button>
+          <button type="button" class="btn-mini" id="etcSyncFxRatesBtn">${typeof UI_ICON_SYNC_SVG !== 'undefined' ? UI_ICON_SYNC_SVG : ''} 환율 동기화</button>
           <button type="button" class="btn-mini accent" id="openNewFxTradeBtn">+ 외화 매수/매도</button>
         </div>
       </div>
@@ -1566,7 +1575,7 @@ function renderAssetDetailModal() {
       <div style="display:flex; gap:5px; flex-wrap:wrap;">
         <button type="button" class="btn-mini" id="modalExpandAcctsBtn">계좌 전체 펼치기</button>
         <button type="button" class="btn-mini" id="modalCollapseAcctsBtn">계좌 전체 접기</button>
-        <button type="button" class="btn-mini accent" id="modalSyncTickerBtn">↻ 티커 시세 웹 동기화</button>
+        <button type="button" class="btn-mini accent" id="modalSyncTickerBtn">${typeof UI_ICON_SYNC_SVG !== 'undefined' ? UI_ICON_SYNC_SVG : ''} 티커 시세 웹 동기화</button>
       </div>
     </div>
     <div id="inlineCmaSyncSlot"></div>
@@ -2037,7 +2046,7 @@ function openInlineManualEvalEditor(container, groupObj, itemIdx) {
 
   box.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-      <strong style="font-size:12.5px; color:var(--text);">✎ '${target.name}' 총 평가금액 수동 입력 (${target.institution} · ${target.account})</strong>
+      <strong style="font-size:12.5px; color:var(--text);">${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} '${target.name}' 총 평가금액 수동 입력 (${target.institution} · ${target.account})</strong>
       <span style="font-size:11px; color:var(--text-muted); font-weight:700;">보유 ${fmtNum(qty)}단위 · 누적 매입원금 ${fmtNum(cost)}원</span>
     </div>
     <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
@@ -2490,7 +2499,7 @@ function renderStockAnalysisModal() {
         ${tagsHtml ? `<span style="margin-left:6px;">${tagsHtml}</span>` : ''}
       </div>
       <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-        ${isNoTickerItem ? `<button type="button" class="btn-mini accent" id="stockModalManualEvalBtn">✎ 평가액 수정</button>` : ''}
+        ${isNoTickerItem ? `<button type="button" class="btn-mini accent" id="stockModalManualEvalBtn">${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} 평가액 수정</button>` : ''}
         <span style="font-size:11px; color:var(--text-muted);">기준일 ${data.refDateIso}</span>
       </div>
     </div>
@@ -3587,14 +3596,14 @@ function renderAccountAnalysisModal() {
     const statusPillHtml = n.anchorActive
       ? `<span class="acct-isa-est-pill anchored" title="증권사 확정 과표 기준점(${n.isaTaxAnchor.date}) + 이후 거래 자동 합산">증권사 보정 · ${anchorDateShort}</span>`
       : `<span class="acct-isa-est-pill">가계부 추정치</span>`;
-    const calibBtnLabel = n.isaTaxAnchor ? `✎ 과표 보정 (${anchorDateShort})` : '✎ 과표 보정';
+    const calibBtnLabel = n.isaTaxAnchor ? `${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} 과표 보정 (${anchorDateShort})` : `${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} 과표 보정`;
     const calibDateDef = (n.isaTaxAnchor && n.isaTaxAnchor.date) || data.refDateIso;
     const calibAmtDef = n.isaTaxAnchor ? formatSignedCommaIntStr(n.isaTaxAnchor.amount) : '';
     const calibMemoDef = n.isaTaxAnchor ? (n.isaTaxAnchor.memo || '') : '';
     const calibDrawerHtml = acctModalIsaCalibOpen ? `
       <div class="acct-isa-calib-drawer" id="acctIsaCalibDrawer">
         <div style="font-size:11.5px; font-weight:800; color:var(--col-teal); margin-bottom:7px;">
-          ✎ 증권사 확정 과표 기준점 입력 <span style="font-size:10.5px; font-weight:600; color:var(--text-muted);">(기준일까지 증권사 수치로 고정 · 이후 거래 자동 합산)</span>
+          ${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} 증권사 확정 과표 기준점 입력 <span style="font-size:10.5px; font-weight:600; color:var(--text-muted);">(기준일까지 증권사 수치로 고정 · 이후 거래 자동 합산)</span>
         </div>
         <div class="acct-isa-calib-grid">
           <div class="acct-isa-calib-field">
@@ -3663,7 +3672,7 @@ function renderAccountAnalysisModal() {
       ? `※ <strong>${n.isaTaxAnchor.date}</strong>까지 증권사 확정 과표(<strong>${n.isaTaxAnchor.amount < 0 ? '-' : ''}${fmtNum(Math.abs(n.isaTaxAnchor.amount))}원</strong>)로 고정하고, 이후 발생한 배당·이자·매매 손익만 가계부 추정치로 자동 가산합니다.`
       : (n.anchorInFuture
         ? `※ 저장된 증권사 확정 과표 기준점(${n.isaTaxAnchor.date}) 이전 시점을 조회 중이므로 가계부 추정치를 표시합니다.`
-        : `※ ETF 과표기준가·비과세 분배금으로 증권사 수치와 차이가 날 수 있습니다. 우측 상단 <strong>✎ 과표 보정</strong>에 증권사 확정 과표를 입력하면 이후 거래부터 정확히 추적됩니다.`);
+        : `※ ETF 과표기준가·비과세 분배금으로 증권사 수치와 차이가 날 수 있습니다. 우측 상단 <strong>${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} 과표 보정</strong>에 증권사 확정 과표를 입력하면 이후 거래부터 정확히 추적됩니다.`);
 
     isaNettingCardHtml = `
       <div class="acct-isa-card">
@@ -4080,7 +4089,7 @@ async function syncAllRealEstatePrices(reGroup) {
       showToast('최근 6개월 내 일치하는 실거래 내역을 찾지 못했습니다. [시세·설정]에서 단지명·면적을 확인하세요.');
     }
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '↻ 실거래가 일괄 동기화'; }
+    if (btn) { btn.disabled = false; btn.innerHTML = `${typeof UI_ICON_SYNC_SVG !== 'undefined' ? UI_ICON_SYNC_SVG : ''} 실거래가 일괄 동기화`; }
   }
 }
 
@@ -4102,7 +4111,7 @@ function openInlineRealEstateEditor(container, reGroup, itemIdx) {
   slot.innerHTML = `
     <div id="inlineReEditorBox" class="cat-editor-box" style="border-left:4px solid var(--col-teal); margin-bottom:11px;">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-        <strong style="font-size:13px; color:var(--text);">✎ '${esc(it.name)}' 시세 수정 · 실거래가 조회</strong>
+        <strong style="font-size:13px; color:var(--text);">${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} '${esc(it.name)}' 시세 수정 · 실거래가 조회</strong>
         <button type="button" class="btn-mini" id="reEditCloseBtn">닫기</button>
       </div>
 
@@ -4494,7 +4503,7 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
     formHtml = `
       <div class="lease-form-box" id="leaseFormBox">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <strong style="font-size:12.5px; color:var(--col-asset);">✎ ${formTitle}</strong>
+          <strong style="font-size:12.5px; color:var(--col-asset);">${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} ${formTitle}</strong>
           <button type="button" class="btn-mini" id="leaseFormCancelTopBtn">취소</button>
         </div>
         ${isRenew ? `<div style="font-size:11px; color:var(--col-teal); font-weight:700; margin-bottom:7px;">직전 계약은 '갱신완료' 처리되고 기존 보증금은 새 계약으로 자동 승계됩니다.</div>` : ''}
@@ -5105,7 +5114,7 @@ function bindNationalPensionEvents(container, penGroup) {
       : { amount: 0, asOfDate: '', memo: '' };
     slot.innerHTML = `
       <div class="cat-editor-box" style="margin:8px 10px; border-left:4px solid var(--col-purple);">
-        <div style="font-size:12px; font-weight:800; color:var(--col-purple); margin-bottom:7px;">✎ 국민연금 기존 적립분 일괄 입력</div>
+        <div style="font-size:12px; font-weight:800; color:var(--col-purple); margin-bottom:7px;">${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} 국민연금 기존 적립분 일괄 입력</div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:7px;">
           <div class="field">
             <label>기존 누적 적립 총액 (원 · 본인+회사 합산)</label>

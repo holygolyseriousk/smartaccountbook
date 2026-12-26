@@ -1167,16 +1167,16 @@ function renderSecRecentLogs() {
       ? `${fmtNum(tx.fundUnits || Math.round((Number(tx.qty) || 0) * 1000))}좌 × 기준가 ${Number(tx.rawPrice || tx.price || 0).toLocaleString('ko-KR', { maximumFractionDigits: 2 })}원`
       : `${fmtNum(tx.qty)}주 × ${tx.isForeign ? `$${tx.rawPrice}` : `${fmtNum(tx.price)}원`}`;
     const subStr = isTrade
-      ? `${acctPath} | ${tradeUnitStr}${fxTag}${feeNote}${sellProfitHtml}`
-      : `${acctPath}${extraCashNote}${tx.isForeign ? ` ($${tx.rawAmount})` : ''}${fxTag}${tx.memo ? ` | ${tx.memo}` : ''}`;
+      ? `${escapeHtml(acctPath)} | ${escapeHtml(tradeUnitStr)}${escapeHtml(fxTag)}${escapeHtml(feeNote)}${sellProfitHtml}`
+      : `${escapeHtml(acctPath)}${escapeHtml(extraCashNote)}${tx.isForeign ? ` ($${escapeHtml(tx.rawAmount)})` : ''}${escapeHtml(fxTag)}${tx.memo ? ` | ${escapeHtml(tx.memo)}` : ''}`;
 
     return `
       <div class="log-row-item ${editingSecTxId === tx.id ? 'editing-row' : ''}" data-edit-sectx="${tx.id}">
         <div class="log-left">
           <div class="log-top-line">
             <span class="tx-badge ${badgeCls}">${badgeLbl}</span>
-            <span class="${tx.date === todayIso ? 'log-date-today' : ''}" style="font-size:11px; color:var(--text-muted); font-weight:700;">${tx.date}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}${pairPill}
-            <strong>${titleStr}</strong>
+            <span class="${tx.date === todayIso ? 'log-date-today' : ''}" style="font-size:11px; color:var(--text-muted); font-weight:700;">${escapeHtml(tx.date)}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}${pairPill}
+            <strong>${escapeHtml(titleStr)}</strong>
           </div>
           <div class="log-sub-line">${subStr}</div>
         </div>
@@ -1674,10 +1674,10 @@ function renderLogs() {
     <div class="log-row-item ${editingGenLogId === l.id ? 'editing-row' : ''}" data-edit-glog="${l.id}">
       <div class="log-left">
         <div class="log-top-line">
-          <span style="color:var(--text-muted); font-size:11px; font-weight:700;">${l.date}</span>
-          <strong>[${SECTION_META[l.section].label.replace('현황','')}] ${l.category}</strong>
+          <span style="color:var(--text-muted); font-size:11px; font-weight:700;">${escapeHtml(l.date)}</span>
+          <strong>[${SECTION_META[l.section].label.replace('현황','')}] ${escapeHtml(l.category)}</strong>
         </div>
-        <div class="log-sub-line">${l.memo || '메모 없음'}</div>
+        <div class="log-sub-line">${l.memo ? escapeHtml(l.memo) : '메모 없음'}</div>
       </div>
       <div class="log-right">
         <div class="log-amount">${fmtNum(l.amount)}원</div>

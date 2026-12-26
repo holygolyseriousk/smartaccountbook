@@ -216,7 +216,7 @@ function renderCategorySettingsModal() {
       if (!target) return;
       catModalEditingId = id;
       document.getElementById('catModalEditBanner').style.display = 'flex';
-      document.getElementById('catModalEditBannerText').textContent = `✎ '${target.name}' (${levelNames[level]}) 수정 중`;
+      document.getElementById('catModalEditBannerText').textContent = `'${target.name}' (${levelNames[level]}) 수정 중`;
       document.getElementById('catModalCancelEditBtn').style.display = '';
       document.getElementById('catModalSubmitBtn').textContent = '수정 저장';
       document.getElementById('catModalNameInput').value = target.name || '';
@@ -1698,7 +1698,7 @@ function renderAccountSettingsModal() {
 
       acctModalEditingId = id;
       document.getElementById('acctModalEditBanner').style.display = 'flex';
-      document.getElementById('acctModalEditBannerText').textContent = `✎ '${target.name}' (${levelNames[level]}) 수정 중`;
+      document.getElementById('acctModalEditBannerText').textContent = `'${target.name}' (${levelNames[level]}) 수정 중`;
       document.getElementById('acctModalCancelEditBtn').style.display = '';
       document.getElementById('acctModalSubmitBtn').textContent = '수정 저장';
       document.getElementById('acctModalNameInput').value = target.name || '';

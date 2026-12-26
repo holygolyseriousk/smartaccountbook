@@ -2,6 +2,11 @@
 
 /* ================= MULTI-USER FILTER ENGINE (v33: 대시보드 & 소비분석 복수선택) ================= */
 let selectedUserFilter = new Set(); // empty = 전체 (모든 사용자)
+function _escDash(s) {
+  return typeof escapeHtml === 'function'
+    ? escapeHtml(s)
+    : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 
 function getAllKnownUserEntries() {
   ensureUsersList(state);
@@ -922,7 +927,7 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
     const aListHtml = assetRows.length
       ? assetRows.sort((a, b) => b.amount - a.amount).map(r => `
           <div class="dash-ann-tx-row">
-            <span class="dash-ann-tx-left"><strong>${r.name}</strong> <span class="dash-ann-tx-meta">(${aTotal > 0 ? ((r.amount / aTotal) * 100).toFixed(1) : '0.0'}%)</span></span>
+            <span class="dash-ann-tx-left"><strong>${_escDash(r.name)}</strong> <span class="dash-ann-tx-meta">(${aTotal > 0 ? ((r.amount / aTotal) * 100).toFixed(1) : '0.0'}%)</span></span>
             <span class="dash-ann-tx-amt" style="color:var(--col-asset);">${fmtNum(r.amount)}원</span>
           </div>
         `).join('')
@@ -931,7 +936,7 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
     const dListHtml = debtRows.length
       ? debtRows.sort((a, b) => b.amount - a.amount).map(r => `
           <div class="dash-ann-tx-row">
-            <span class="dash-ann-tx-left"><strong>${r.name}</strong> <span class="dash-ann-tx-meta">(${dTotal > 0 ? ((r.amount / dTotal) * 100).toFixed(1) : '0.0'}%)</span></span>
+            <span class="dash-ann-tx-left"><strong>${_escDash(r.name)}</strong> <span class="dash-ann-tx-meta">(${dTotal > 0 ? ((r.amount / dTotal) * 100).toFixed(1) : '0.0'}%)</span></span>
             <span class="dash-ann-tx-amt" style="color:var(--col-debt);">${fmtNum(r.amount)}원</span>
           </div>
         `).join('')
@@ -1072,7 +1077,7 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
     .map(c => ({ name: c.name, val: Math.max(0, getFilteredCatValue('income', c, targetYear, mo) - (virtByCat[c.name] || 0)) }))
     .filter(x => x.val > 0)
     .sort((a, b) => b.val - a.val)
-    .map(x => `<span class="dash-ann-cat-chip">${x.name} <strong style="color:var(--col-income);">${fmtCompact(x.val)}</strong></span>`)
+    .map(x => `<span class="dash-ann-cat-chip">${_escDash(x.name)} <strong style="color:var(--col-income);">${fmtCompact(x.val)}</strong></span>`)
     .join('')
     + (selRow.virtInc > 0 ? `<span class="dash-ann-cat-chip">가상수익 <strong style="color:var(--col-debt);">+${fmtCompact(selRow.virtInc)}</strong></span>` : '');
 
@@ -1080,13 +1085,13 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
     .map(c => ({ name: c.name, val: getFilteredCatValue('expense', c, targetYear, mo) }))
     .filter(x => x.val > 0)
     .sort((a, b) => b.val - a.val)
-    .map(x => `<span class="dash-ann-cat-chip">${x.name} <strong style="color:var(--col-expense);">${fmtCompact(x.val)}</strong></span>`)
+    .map(x => `<span class="dash-ann-cat-chip">${_escDash(x.name)} <strong style="color:var(--col-expense);">${fmtCompact(x.val)}</strong></span>`)
     .join('');
 
   const incListHtml = incItems.length
     ? incItems.slice(0, 6).map(it => `
         <div class="dash-ann-tx-row">
-          <span class="dash-ann-tx-left"><span class="dash-ann-tx-meta">${it.date} · ${it.cat}</span>${it.title}${it.isVirtual ? ` <span class="virtual-pill">장부상 가상</span>` : ''}</span>
+          <span class="dash-ann-tx-left"><span class="dash-ann-tx-meta">${_escDash(it.date)} · ${_escDash(it.cat)}</span>${_escDash(it.title)}${it.isVirtual ? ` <span class="virtual-pill">장부상 가상</span>` : ''}</span>
           <span class="dash-ann-tx-amt" style="color:${it.isVirtual ? 'var(--col-debt)' : 'var(--col-income)'};">+${fmtNum(it.amount)}원</span>
         </div>
       `).join('') + (incItems.length > 6 ? `<div style="font-size:11px; color:var(--text-muted); text-align:right;">외 ${incItems.length - 6}건</div>` : '')
@@ -1095,7 +1100,7 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
   const expListHtml = expItems.length
     ? expItems.slice(0, 6).map(it => `
         <div class="dash-ann-tx-row">
-          <span class="dash-ann-tx-left"><span class="dash-ann-tx-meta">${it.date} · ${it.cat}</span>${it.title}</span>
+          <span class="dash-ann-tx-left"><span class="dash-ann-tx-meta">${_escDash(it.date)} · ${_escDash(it.cat)}</span>${_escDash(it.title)}</span>
           <span class="dash-ann-tx-amt" style="color:${it.amount < 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${it.amount < 0 ? `+${fmtNum(Math.abs(it.amount))}` : `-${fmtNum(it.amount)}`}원</span>
         </div>
       `).join('') + (expItems.length > 6 ? `<div style="font-size:11px; color:var(--text-muted); text-align:right;">외 ${expItems.length - 6}건</div>` : '')
@@ -1373,7 +1378,7 @@ function createCardEl({ name, amount, delta, pctText, ref, isTotal, secKey, idx,
   card.innerHTML = `
     ${reorderBarHtml}
     <div class="card-row-1" style="${(!isTotal && reorderMode) ? 'padding-top:14px;' : ''}">
-      <div class="card-name" title="${name}">${name}</div>
+      <div class="card-name" title="${_escDash(name)}">${_escDash(name)}</div>
       <div class="card-delta-group ${delta.cls}">
         <span>${delta.amountText}</span>
         <span>${delta.pctText}</span>
@@ -1448,7 +1453,7 @@ function openDetailModal(secKey, catId) {
 
   const analysis = buildMoMAnalysis(secKey, cat, series, delta);
   document.getElementById('detailAnalysisText').textContent = analysis.summary;
-  document.getElementById('detailAnalysisBullets').innerHTML = analysis.bullets.map(b => `<li>${b}</li>`).join('');
+  document.getElementById('detailAnalysisBullets').innerHTML = analysis.bullets.map(b => `<li>${_escDash(b)}</li>`).join('');
 
   if (secKey === 'asset' && cat && (cat.id === 'ast_etc' || cat.name === '대체/기타자산')) {
     renderEtcAssetDetailSection(cat, catId);

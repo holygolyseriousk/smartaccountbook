@@ -4337,3 +4337,21 @@
     grid-column: 1 / -1;
   }
 }
+
+/* ================= v37.44: 깨짐 방지 인라인 SVG 아이콘 · 수정 배너 정렬 ================= */
+.inline-ui-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  min-width: 12px;
+  min-height: 12px;
+  vertical-align: -0.16em;
+  flex-shrink: 0;
+  margin-right: 2px;
+}
+.edit-banner-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}

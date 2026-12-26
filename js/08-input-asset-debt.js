@@ -936,13 +936,13 @@ function renderDebtRecentLogs() {
         <div class="log-left">
           <div class="log-top-line">
             <span class="tx-badge" style="background:${actBadgeCol};">${actBadgeLbl}</span>
-            <span class="tx-badge" style="background:var(--col-slate);">${tx.category}</span>${loanKindBadge}${repayModeBadge}${doneBadge}
-            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${effDateStr}</span>${((tx.startDate || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
-            <strong>${tx.propertyName || tx.creditor || tx.bank}</strong>
-            <span style="font-size:11px; color:var(--text-muted);">(${tx.debtor})</span>
+            <span class="tx-badge" style="background:var(--col-slate);">${escapeHtml(tx.category)}</span>${loanKindBadge}${repayModeBadge}${doneBadge}
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${escapeHtml(effDateStr)}</span>${((tx.startDate || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
+            <strong>${escapeHtml(tx.propertyName || tx.creditor || tx.bank)}</strong>
+            <span style="font-size:11px; color:var(--text-muted);">(${escapeHtml(tx.debtor)})</span>
           </div>
           <div class="log-sub-line">
-            ${tx.bank} · ${tx.account}${propTag}${ratePart}${startLinkNote}${remNote}${clLimNote}${cumIntNote}${virtNote}${tx.memo ? ` | ${tx.memo}` : ''}
+            ${escapeHtml(tx.bank)} · ${escapeHtml(tx.account)}${propTag}${ratePart}${startLinkNote}${remNote}${clLimNote}${cumIntNote}${virtNote}${tx.memo ? ` | ${escapeHtml(tx.memo)}` : ''}
           </div>
         </div>
         <div class="log-right">
@@ -1987,13 +1987,13 @@ function renderAssetRecentLogs() {
         <div class="log-left">
           <div class="log-top-line">
             <span class="tx-badge" style="background:${isDispose ? 'var(--col-expense)' : 'var(--col-teal)'};">${ASSET_ACTION_LABELS[act]}</span>
-            <span class="tx-badge" style="background:var(--col-slate);">${tx.category}</span>${depBadgesHtml}
-            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${(!isDispose && tx.endDate) ? `${tx.date} ~ ${tx.endDate}` : tx.date}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
-            <strong>${tx.itemName || tx.category}</strong>
-            <span style="font-size:11px; color:var(--text-muted);">(${tx.owner || '본인'})</span>
+            <span class="tx-badge" style="background:var(--col-slate);">${escapeHtml(tx.category)}</span>${depBadgesHtml}
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${escapeHtml((!isDispose && tx.endDate) ? `${tx.date} ~ ${tx.endDate}` : tx.date)}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
+            <strong>${escapeHtml(tx.itemName || tx.category)}</strong>
+            <span style="font-size:11px; color:var(--text-muted);">(${escapeHtml(tx.owner || '본인')})</span>
           </div>
           <div class="log-sub-line">
-            ${tx.bank} · ${tx.account}${ratePart}${(tx.fundingBank && tx.fundingAccount) ? ` · 출금연동 ← ${tx.fundingBank} ${tx.fundingAccount}` : ''}${tx.payoutBank && tx.payoutAccount ? ` · 입금연동 → ${tx.payoutBank} ${tx.payoutAccount}` : ''}${tx.memo ? ` | ${tx.memo}` : ''}
+            ${escapeHtml(tx.bank)} · ${escapeHtml(tx.account)}${ratePart}${(tx.fundingBank && tx.fundingAccount) ? ` · 출금연동 ← ${escapeHtml(tx.fundingBank)} ${escapeHtml(tx.fundingAccount)}` : ''}${tx.payoutBank && tx.payoutAccount ? ` · 입금연동 → ${escapeHtml(tx.payoutBank)} ${escapeHtml(tx.payoutAccount)}` : ''}${tx.memo ? ` | ${escapeHtml(tx.memo)}` : ''}
           </div>
         </div>
         <div class="log-right">

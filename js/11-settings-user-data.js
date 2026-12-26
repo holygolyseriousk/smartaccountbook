@@ -117,7 +117,7 @@ function renderUserSettingsModal() {
       if (!target) return;
       userModalEditingId = target.id;
       document.getElementById('userModalEditBanner').style.display = 'flex';
-      document.getElementById('userModalEditBannerText').textContent = `✎ '${target.name}' 사용자 수정 중`;
+      document.getElementById('userModalEditBannerText').textContent = `'${target.name}' 사용자 수정 중`;
       document.getElementById('userModalCancelEditBtn').style.display = '';
       document.getElementById('userModalSubmitBtn').textContent = '수정 저장';
       document.getElementById('userModalNameInput').value = target.name || '';
@@ -1183,7 +1183,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.43',
+    appVersion: 'v37.44',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1370,7 +1370,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.43',
+    appVersion: 'v37.44',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1842,7 +1842,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.43',
+    appVersion: 'v37.44',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },

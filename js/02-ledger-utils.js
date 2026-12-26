@@ -5538,6 +5538,29 @@ function recomputeAllDerivedLedgers() {
 }
 
 /* Helpers */
+const UI_ICON_EDIT_SVG = '<svg class="inline-ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+const UI_ICON_SYNC_SVG = '<svg class="inline-ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
+const MAX_SAFE_INPUT_DIGITS = 15;
+const MAX_SAFE_KRW_INT = 999999999999999; // 999조 원 (< Number.MAX_SAFE_INTEGER)
+let _lastMaxAmtToastAt = 0;
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function notifySafeIntClamp() {
+  const now = Date.now();
+  if (now - _lastMaxAmtToastAt > 2000 && typeof showToast === 'function') {
+    _lastMaxAmtToastAt = now;
+    showToast('최대 입력 가능 금액은 15자리(999조 원 이하)입니다.', { type: 'warn' });
+  }
+}
+
 function pad2(n) { return String(n).padStart(2, '0'); }
 function ymKey(y, m) { return `${y}-${pad2(m)}`; }
 function fmtNum(n) { return Math.round(n).toLocaleString('ko-KR'); }
@@ -5557,14 +5580,23 @@ function formatCommaInputStr(raw, allowDecimal = false, allowNegative = false) {
     s = s.replace(/[^0-9.]/g, '');
     if (!s) return isNeg ? '-' : '';
     const parts = s.split('.');
-    const intPart = parts[0].replace(/^0+(?=\d)/, '');
+    let intPart = parts[0].replace(/^0+(?=\d)/, '');
+    if (intPart.length > MAX_SAFE_INPUT_DIGITS) {
+      intPart = intPart.slice(0, MAX_SAFE_INPUT_DIGITS);
+      notifySafeIntClamp();
+    }
     const formattedInt = intPart ? Number(intPart).toLocaleString('ko-KR') : (parts.length > 1 ? '0' : '');
     const out = parts.length > 1 ? `${formattedInt}.${parts.slice(1).join('')}` : formattedInt;
     return isNeg ? `-${out}` : out;
   } else {
     s = s.replace(/[^0-9]/g, '');
     if (!s) return isNeg ? '-' : '';
-    const out = Number(s).toLocaleString('ko-KR');
+    let intPart = s.replace(/^0+(?=\d)/, '');
+    if (intPart.length > MAX_SAFE_INPUT_DIGITS) {
+      intPart = intPart.slice(0, MAX_SAFE_INPUT_DIGITS);
+      notifySafeIntClamp();
+    }
+    const out = intPart ? Number(intPart).toLocaleString('ko-KR') : '0';
     return isNeg ? `-${out}` : out;
   }
 }

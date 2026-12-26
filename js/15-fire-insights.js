@@ -5500,7 +5500,7 @@ function renderSubscriptionModal() {
     tabBodyHtml = `
       <div class="sub-form-card">
         <div style="font-size:12px; font-weight:800; color:var(--text); display:flex; justify-content:space-between; align-items:center;">
-          <span>${editSub ? `✎ '${subEsc(editSub.name)}' 구독 수정` : '+ 새 월 구독 직접 등록'}</span>
+          <span>${editSub ? `${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} '${subEsc(editSub.name)}' 구독 수정` : '+ 새 월 구독 직접 등록'}</span>
           ${editSub ? `<button type="button" class="btn-mini" id="subCancelEditBtn">수정 취소</button>` : ''}
         </div>
         <div class="sub-form-grid">
