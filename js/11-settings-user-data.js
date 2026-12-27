@@ -827,6 +827,7 @@ function zeroAllDataOnly(targetState) {
   targetState.annualSalaryOverride = 0;
   targetState.taxExtraInputs = {};
   targetState.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' };
+  targetState.nationalPensionVoluntary = [];
   targetState.logs = [];
   targetState.lastPriceSync = null;
   targetState.secPriceCache = {};
@@ -1816,7 +1817,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.49',
+    appVersion: 'v37.50',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -2000,7 +2001,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.49',
+    appVersion: 'v37.50',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -2373,6 +2374,9 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
     if (state.nationalPensionBase && typeof state.nationalPensionBase === 'object') {
       extraMeta.nationalPensionBase = JSON.parse(JSON.stringify(state.nationalPensionBase));
     }
+    if (Array.isArray(state.nationalPensionVoluntary) && state.nationalPensionVoluntary.length) {
+      extraMeta.nationalPensionVoluntary = JSON.parse(JSON.stringify(state.nationalPensionVoluntary));
+    }
   }
   if (selectedExportCats.has('asset')) {
     const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
@@ -2471,7 +2475,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.49',
+    appVersion: 'v37.50',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -2776,6 +2780,23 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
   if (meta && typeof meta === 'object') {
     if (meta.nationalPensionBase && typeof meta.nationalPensionBase === 'object') {
       state.nationalPensionBase = JSON.parse(JSON.stringify(meta.nationalPensionBase));
+    }
+    if (Array.isArray(meta.nationalPensionVoluntary)) {
+      if (mode === 'replace') {
+        state.nationalPensionVoluntary = JSON.parse(JSON.stringify(meta.nationalPensionVoluntary));
+      } else {
+        if (!Array.isArray(state.nationalPensionVoluntary)) state.nationalPensionVoluntary = [];
+        const existIds = new Set(state.nationalPensionVoluntary.map(x => x && x.id).filter(Boolean));
+        meta.nationalPensionVoluntary.forEach(item => {
+          if (!item) return;
+          if (!item.id || !existIds.has(item.id)) {
+            const clone = JSON.parse(JSON.stringify(item));
+            if (!clone.id) clone.id = `npsv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            state.nationalPensionVoluntary.push(clone);
+            existIds.add(clone.id);
+          }
+        });
+      }
     }
     if (typeof meta.annualSalaryOverride === 'number' && meta.annualSalaryOverride > 0) {
       state.annualSalaryOverride = meta.annualSalaryOverride;

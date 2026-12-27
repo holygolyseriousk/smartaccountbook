@@ -464,6 +464,7 @@ function estimateYearEndSettlement({
   salary = 0,
   monthCnt = 0,
   natPen = 0,
+  natPenVol = 0,
   healthEmp = 0,
   housingDed = 0,
   cardDed = 0,
@@ -490,7 +491,7 @@ function estimateYearEndSettlement({
 
   // 2) 소득공제 (인적공제 본인 1인 150만 + 4대보험(미달월 연환산) + 주택 + 카드 + 기타)
   const personalDed = 1500000;
-  const simNatPen = Math.round((Number(natPen) || 0) * scale);
+  const simNatPen = Math.round((Number(natPen) || 0) * scale) + Math.max(0, Math.round(Number(natPenVol) || 0));
   const simHealthEmp = Math.round((Number(healthEmp) || 0) * scale);
   const simPrepaidTax = Math.round((Number(prepaidTax) || 0) * scale);
   const cardTotalDed = Math.max(0, Math.round((Number(cardDed) || 0) + (Number(addDed) || 0)));
@@ -630,6 +631,25 @@ function renderTaxProgressSubAnalysis() {
     curDed.employmentInsurance += Number(d.employmentInsurance) || 0;
     curDed.other += oth;
   });
+
+  // v37.50: 국민연금 임의·추납·지역가입 납입액 -> 납입연도 연금보험료 공제 100% 반영
+  const ytdPayrollNps = ytdDed.nationalPension;
+  let ytdVolNps = 0;
+  let curVolNps = 0;
+  let volNpsCount = 0;
+  (state.nationalPensionVoluntary || []).forEach(v => {
+    if (!v) return;
+    const amt = Math.round(Number(v.amount) || 0);
+    if (!(amt > 0)) return;
+    const vYM = String(v.date || '').slice(0, 7);
+    if (!vYM.startsWith(yearPrefix) || vYM > curKey) return;
+    if (!isUserSelected(v.user || primaryUser)) return;
+    ytdVolNps += amt;
+    volNpsCount += 1;
+    if (vYM === curKey) curVolNps += amt;
+  });
+  ytdDed.nationalPension += ytdVolNps;
+  curDed.nationalPension += curVolNps;
 
   const ytdPrepaidTax = ytdDed.incomeTax + ytdDed.localIncomeTax;
   const ytdSocialIns = ytdDed.nationalPension + ytdDed.healthInsurance + ytdDed.longTermCare + ytdDed.employmentInsurance;
@@ -794,7 +814,8 @@ function renderTaxProgressSubAnalysis() {
   const settle = estimateYearEndSettlement({
     salary: refAnnualSalary,
     monthCnt,
-    natPen: ytdDed.nationalPension,
+    natPen: ytdPayrollNps,
+    natPenVol: ytdVolNps,
     healthEmp: ytdDed.healthInsurance + ytdDed.longTermCare + ytdDed.employmentInsurance,
     housingDed: hDed.totalDed,
     cardDed: estCardDed,
@@ -1406,7 +1427,7 @@ function renderTaxProgressSubAnalysis() {
             <tbody>
               <tr><td class="td-main">소득세</td><td><span class="payroll-link-pill">기납부세액</span></td><td>${fmtNum(curDed.incomeTax)}원</td><td class="td-main" style="color:var(--col-purple);">${fmtNum(ytdDed.incomeTax)}원</td></tr>
               <tr><td class="td-main">지방소득세</td><td><span class="payroll-link-pill">기납부세액</span></td><td>${fmtNum(curDed.localIncomeTax)}원</td><td class="td-main" style="color:var(--col-purple);">${fmtNum(ytdDed.localIncomeTax)}원</td></tr>
-              <tr><td class="td-main">국민연금</td><td><span class="cat-mgr-count">연금보험료 공제 100%</span></td><td>${fmtNum(curDed.nationalPension)}원</td><td class="td-main">${fmtNum(ytdDed.nationalPension)}원</td></tr>
+              <tr><td class="td-main">국민연금${ytdVolNps > 0 ? `<div style="font-size:10px; font-weight:600; color:var(--col-purple); margin-top:2px;">급여 ${fmtCompact(ytdPayrollNps)} + 임의·추납 ${fmtCompact(ytdVolNps)} (${volNpsCount}건)</div>` : ''}</td><td><span class="cat-mgr-count">연금보험료 공제 100%</span></td><td>${fmtNum(curDed.nationalPension)}원</td><td class="td-main">${fmtNum(ytdDed.nationalPension)}원</td></tr>
               <tr><td class="td-main">건강보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.healthInsurance)}원</td><td class="td-main">${fmtNum(ytdDed.healthInsurance)}원</td></tr>
               <tr><td class="td-main">장기요양보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.longTermCare)}원</td><td class="td-main">${fmtNum(ytdDed.longTermCare)}원</td></tr>
               <tr><td class="td-main">고용보험</td><td><span class="cat-mgr-count">특별소득공제 100%</span></td><td>${fmtNum(curDed.employmentInsurance)}원</td><td class="td-main">${fmtNum(ytdDed.employmentInsurance)}원</td></tr>

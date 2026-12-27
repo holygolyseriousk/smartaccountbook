@@ -5077,11 +5077,19 @@ function openInlineLeaseManager(container, reGroup, itemIdx, editorState = null)
   }
 }
 
-/* ================= NATIONAL PENSION (국민연금) CARD & BASE EDITOR (v36.36) ================= */
+/* ================= NATIONAL PENSION (국민연금) CARD, BASE & VOLUNTARY EDITOR (v37.50) ================= */
 function buildNationalPensionCardHtml(penGroup) {
-  const meta = (penGroup && penGroup.nationalPensionMeta) || { baseAmt: 0, baseAsOf: '', baseMemo: '', payrollTotal: 0, records: [] };
+  const meta = (penGroup && penGroup.nationalPensionMeta) || {
+    baseAmt: 0, baseAsOf: '', baseMemo: '',
+    payrollTotal: 0, payrollCount: 0,
+    voluntaryTotal: 0, voluntaryCount: 0,
+    records: []
+  };
   const total = Number(penGroup && penGroup.nationalPensionTotal) || 0;
   const recs = Array.isArray(meta.records) ? meta.records.slice().reverse() : [];
+  const payrollCount = meta.payrollCount !== undefined ? meta.payrollCount : recs.filter(r => r.source !== 'voluntary').length;
+  const voluntaryCount = meta.voluntaryCount !== undefined ? meta.voluntaryCount : recs.filter(r => r.source === 'voluntary').length;
+  const voluntaryTotal = Number(meta.voluntaryTotal) || 0;
   const stateKey = 'ast_pen|국민연금공단|국민연금';
   const isExpanded = expandedAcctKeys.has(stateKey);
   const npsCurY = Number(state.currentYear) || new Date().getFullYear();
@@ -5090,73 +5098,117 @@ function buildNationalPensionCardHtml(penGroup) {
     ? getActiveCutoffDateISO()
     : `${npsCurY}-${pad2(state.currentMonth || 12)}-${pad2(typeof daysInMonth === 'function' ? daysInMonth(npsCurY, state.currentMonth || 12) : 31)}`;
   let npsYtdTotal = 0;
+  let npsYtdPayTotal = 0;
   let npsYtdEmp = 0;
   let npsYtdComp = 0;
-  let npsYtdCnt = 0;
+  let npsYtdPayCnt = 0;
+  let npsYtdVolTotal = 0;
+  let npsYtdVolCnt = 0;
   (meta.records || []).forEach(r => {
     const rd = String(r.payDate || `${r.payYM || ''}-25`).trim();
     if (!rd || rd < npsYStartIso || rd > npsCutoffIso) return;
-    npsYtdTotal += Number(r.totalAmt) || 0;
-    npsYtdEmp += Number(r.empAmt) || 0;
-    npsYtdComp += Number(r.companyAmt) || 0;
-    npsYtdCnt += 1;
+    const tAmt = Number(r.totalAmt) || 0;
+    npsYtdTotal += tAmt;
+    if (r.source === 'voluntary') {
+      npsYtdVolTotal += tAmt;
+      npsYtdVolCnt += 1;
+    } else {
+      npsYtdPayTotal += tAmt;
+      npsYtdEmp += Number(r.empAmt) || 0;
+      npsYtdComp += Number(r.companyAmt) || 0;
+      npsYtdPayCnt += 1;
+    }
   });
   npsYtdTotal = Math.round(npsYtdTotal);
+  npsYtdPayTotal = Math.round(npsYtdPayTotal);
   npsYtdEmp = Math.round(npsYtdEmp);
   npsYtdComp = Math.round(npsYtdComp);
+  npsYtdVolTotal = Math.round(npsYtdVolTotal);
   const npsAsOfNote = (meta.baseAsOf && String(meta.baseAsOf).startsWith(`${npsCurY}-`))
     ? ` · 기준일(${meta.baseAsOf}) 이후 급여분`
     : '';
-  const npsYtdTip = `${npsCurY}.01.01 ~ ${npsCutoffIso.replace(/-/g, '.')} 급여 자동적립 ${npsYtdCnt}건 (본인 ${fmtNum(npsYtdEmp)}원 + 회사 ${fmtNum(npsYtdComp)}원)${npsAsOfNote}`;
+  const npsTipParts = [];
+  if (npsYtdPayCnt > 0) npsTipParts.push(`급여 ${npsYtdPayCnt}건(본인 ${fmtNum(npsYtdEmp)}원 + 회사 ${fmtNum(npsYtdComp)}원)`);
+  if (npsYtdVolCnt > 0) npsTipParts.push(`임의·추납 ${npsYtdVolCnt}건(${fmtNum(npsYtdVolTotal)}원 · 본인 100%)`);
+  const npsYtdTip = `${npsCurY}.01.01 ~ ${npsCutoffIso.replace(/-/g, '.')} 납입액${npsTipParts.length ? ` · ${npsTipParts.join(' / ')}` : ''}${npsAsOfNote}`;
 
   const rowsHtml = recs.length
-    ? recs.map(r => `
-        <tr>
-          <td style="text-align:left; font-weight:700; color:var(--text-muted);">${r.payDate}</td>
-          <td style="text-align:left;">${escapeHtml(r.payYM)} 급여 (${escapeHtml(r.user)})</td>
-          <td>${fmtNum(r.empAmt)}원</td>
-          <td>${fmtNum(r.companyAmt)}원</td>
-          <td class="td-main" style="color:var(--col-income);">+${fmtNum(r.totalAmt)}원</td>
-        </tr>
-      `).join('')
-    : `<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:10px;">급여명세서에서 자동 적립된 국민연금 내역이 없습니다.</td></tr>`;
+    ? recs.map(r => {
+        if (r.source === 'voluntary') {
+          const kLbl = r.kindLabel || (typeof getNpsVoluntaryKindLabel === 'function' ? getNpsVoluntaryKindLabel(r.kind) : '임의납입');
+          const acctNote = (r.payBank && r.payAccount) ? ` · ${r.payBank} ${r.payAccount}` : '';
+          const memoNote = r.memo ? ` · ${r.memo}` : '';
+          return `
+            <tr style="background:color-mix(in srgb, var(--col-teal) 5%, var(--surface));">
+              <td style="text-align:left; font-weight:700; color:var(--text-muted);">${escapeHtml(r.payDate)}</td>
+              <td style="text-align:left;">
+                <span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal); margin-right:4px;">${escapeHtml(kLbl)}</span>
+                <span>${escapeHtml(r.user)}</span>
+                ${(acctNote || memoNote) ? `<span style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(acctNote + memoNote)}</span>` : ''}
+                <span style="display:inline-flex; gap:3px; margin-left:6px; vertical-align:middle;">
+                  <button type="button" class="btn-mini" data-edit-nps-vol="${escapeHtml(r.id)}" style="padding:1px 6px; font-size:10px;">수정</button>
+                  <button type="button" class="btn-mini" data-del-nps-vol="${escapeHtml(r.id)}" style="padding:1px 6px; font-size:10px; color:var(--col-expense); border-color:color-mix(in srgb, var(--col-expense) 40%, var(--border));">삭제</button>
+                </span>
+              </td>
+              <td>${fmtNum(r.empAmt)}원</td>
+              <td style="color:var(--text-muted);">0원</td>
+              <td class="td-main" style="color:var(--col-teal);">+${fmtNum(r.totalAmt)}원</td>
+            </tr>
+          `;
+        }
+        return `
+          <tr>
+            <td style="text-align:left; font-weight:700; color:var(--text-muted);">${escapeHtml(r.payDate)}</td>
+            <td style="text-align:left;">${escapeHtml(r.payYM)} 급여 (${escapeHtml(r.user)})</td>
+            <td>${fmtNum(r.empAmt)}원</td>
+            <td>${fmtNum(r.companyAmt)}원</td>
+            <td class="td-main" style="color:var(--col-income);">+${fmtNum(r.totalAmt)}원</td>
+          </tr>
+        `;
+      }).join('')
+    : `<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:10px;">적립된 국민연금 내역이 없습니다.</td></tr>`;
+
+  const sumFormulaHtml = `기존 ${fmtCompact(meta.baseAmt)} + 급여 ${fmtCompact(meta.payrollTotal)}${voluntaryTotal > 0 ? ` + 임의 ${fmtCompact(voluntaryTotal)}` : ''} = <strong>${fmtNum(total)}원</strong>`;
 
   return `
     <div class="group-inst-card" style="border-color:color-mix(in srgb, var(--col-purple) 45%, var(--border-strong));">
       <div class="group-inst-head">
         <span>■ 국민연금 (공적연금)</span>
         <div class="group-inst-actions">
+          <button type="button" class="btn-mini accent" id="openNpsVolEditorBtn" style="background:var(--col-teal); border-color:var(--col-teal); color:#fff;">+ 임의·추납 입력</button>
           <button type="button" class="btn-mini" id="openNpsBaseEditorBtn">기존 적립분 입력/수정</button>
           <span style="color:var(--col-purple);">총 ${fmtNum(total)}원</span>
         </div>
       </div>
       <div id="npsBaseEditorSlot"></div>
+      <div id="npsVolEditorSlot"></div>
       <div class="group-acct-block ${isExpanded ? '' : 'collapsed'}" data-acct-state-key="${stateKey}">
         <div class="group-acct-head" title="클릭하여 월별 적립내역 펼치기/접기">
           <div class="acct-head-left">
             <span class="acct-caret">▼</span>
             <span>국민연금 적립금</span>
-            <span class="cat-mgr-count">급여자동 ${recs.length}건</span>
+            <span class="cat-mgr-count">급여자동 ${payrollCount}건</span>
+            ${voluntaryCount > 0 ? `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">임의·추납 ${voluntaryCount}건</span>` : ''}
             <span class="acct-tax-pill" title="${escapeHtml(npsYtdTip)}">공제 제외 · 납입 ${fmtNum(npsYtdTotal)}원</span>
           </div>
           <div class="acct-head-right">
-            <span>기존 ${fmtCompact(meta.baseAmt)} + 급여 ${fmtCompact(meta.payrollTotal)} = <strong>${fmtNum(total)}원</strong></span>
+            <span>${sumFormulaHtml}</span>
           </div>
         </div>
         <div class="group-acct-body">
           <div style="padding:6px 11px; font-size:11px; color:var(--text-muted); background:var(--surface-2); border-bottom:1px solid var(--border); display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-            <span>기존 일괄 적립분: <strong style="color:var(--text);">${fmtNum(meta.baseAmt)}원</strong>${meta.baseAsOf ? ` (${meta.baseAsOf} 기준)` : ''}${meta.baseMemo ? ` · ${meta.baseMemo}` : ''}</span>
-            <span>급여명세서 본인 공제 × 2 (회사 50% 합산) 자동 반영</span>
+            <span>기존 일괄 적립분: <strong style="color:var(--text);">${fmtNum(meta.baseAmt)}원</strong>${meta.baseAsOf ? ` (${escapeHtml(meta.baseAsOf)} 기준)` : ''}${meta.baseMemo ? ` · ${escapeHtml(meta.baseMemo)}` : ''}</span>
+            <span>급여 본인×2(회사 50% 합산) · 임의·추납 본인 100%(연말정산 소득공제 자동 반영)</span>
           </div>
           <div class="detail-table-wrap">
-            <table class="detail-table" style="min-width:440px;">
+            <table class="detail-table" style="min-width:460px;">
               <thead>
                 <tr>
-                  <th style="text-align:left;">지급일(적립일)</th>
-                  <th style="text-align:left;">귀속연월</th>
-                  <th>본인 부담(50%)</th>
-                  <th>회사 부담(50%)</th>
-                  <th>월 총 적립액</th>
+                  <th style="text-align:left;">지급일(납입일)</th>
+                  <th style="text-align:left;">구분 / 내역</th>
+                  <th>본인 부담</th>
+                  <th>회사 부담</th>
+                  <th>총 적립액</th>
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
@@ -5170,55 +5222,238 @@ function buildNationalPensionCardHtml(penGroup) {
 
 function bindNationalPensionEvents(container, penGroup) {
   const openBtn = container.querySelector('#openNpsBaseEditorBtn');
+  const openVolBtn = container.querySelector('#openNpsVolEditorBtn');
   const slot = container.querySelector('#npsBaseEditorSlot');
-  if (!openBtn || !slot) return;
+  const volSlot = container.querySelector('#npsVolEditorSlot');
 
-  openBtn.addEventListener('click', e => {
-    e.stopPropagation();
-    const base = (state.nationalPensionBase && typeof state.nationalPensionBase === 'object')
-      ? state.nationalPensionBase
-      : { amount: 0, asOfDate: '', memo: '' };
-    slot.innerHTML = `
-      <div class="cat-editor-box" style="margin:8px 10px; border-left:4px solid var(--col-purple);">
-        <div style="font-size:12px; font-weight:800; color:var(--col-purple); margin-bottom:7px;">${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} 국민연금 기존 적립분 일괄 입력</div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:7px;">
-          <div class="field">
-            <label>기존 누적 적립 총액 (원 · 본인+회사 합산)</label>
-            <input type="text" inputmode="numeric" id="npsBaseAmtInput" value="${Number(base.amount) > 0 ? fmtNum(base.amount) : ''}" placeholder="예: 35,000,000" style="text-align:right; font-weight:800;" />
+  if (openBtn && slot) {
+    openBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (volSlot) volSlot.innerHTML = '';
+      const base = (state.nationalPensionBase && typeof state.nationalPensionBase === 'object')
+        ? state.nationalPensionBase
+        : { amount: 0, asOfDate: '', memo: '' };
+      slot.innerHTML = `
+        <div class="cat-editor-box" style="margin:8px 10px; border-left:4px solid var(--col-purple);">
+          <div style="font-size:12px; font-weight:800; color:var(--col-purple); margin-bottom:7px;">${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} 국민연금 기존 적립분 일괄 입력</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:7px;">
+            <div class="field">
+              <label>기존 누적 적립 총액 (원 · 본인+회사 합산)</label>
+              <input type="text" inputmode="numeric" id="npsBaseAmtInput" value="${Number(base.amount) > 0 ? fmtNum(base.amount) : ''}" placeholder="예: 35,000,000" style="text-align:right; font-weight:800;" />
+            </div>
+            <div class="field">
+              <label>기준일 (선택 · 이 날짜 이후 급여부터 자동 합산)</label>
+              <input type="date" id="npsBaseDateInput" value="${base.asOfDate || ''}" />
+            </div>
           </div>
-          <div class="field">
-            <label>기준일 (선택 · 이 날짜 이후 급여부터 자동 합산)</label>
-            <input type="date" id="npsBaseDateInput" value="${base.asOfDate || ''}" />
+          <div class="field" style="margin-bottom:8px;">
+            <input type="text" id="npsBaseMemoInput" value="${String(base.memo || '').replace(/"/g, '&quot;')}" placeholder="메모 (예: 국민연금공단 조회 기준)" />
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:6px;">
+            <button type="button" class="btn-outline" id="npsBaseCancelBtn" style="padding:6px 11px; font-size:12px;">취소</button>
+            <button type="button" class="btn-primary" id="npsBaseSaveBtn" style="padding:6px 13px; font-size:12px; background:var(--col-purple); border-color:var(--col-purple);">저장</button>
           </div>
         </div>
-        <div class="field" style="margin-bottom:8px;">
-          <input type="text" id="npsBaseMemoInput" value="${String(base.memo || '').replace(/"/g, '&quot;')}" placeholder="메모 (예: 국민연금공단 조회 기준)" />
+      `;
+      const amtInp = slot.querySelector('#npsBaseAmtInput');
+      if (amtInp) {
+        amtInp.addEventListener('input', () => {
+          const fmt = formatCommaInputStr(amtInp.value, false);
+          if (amtInp.value !== fmt) amtInp.value = fmt;
+        });
+      }
+      slot.querySelector('#npsBaseCancelBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+      slot.querySelector('#npsBaseSaveBtn').addEventListener('click', () => {
+        const nextAmt = parseNum(amtInp.value) || 0;
+        if (typeof isSafeKrwAmount === 'function' && !isSafeKrwAmount(nextAmt)) {
+          showToast('입력 가능한 최대 금액(999조 원 이하 · 15자리)을 초과했습니다.', { type: 'warn' });
+          return;
+        }
+        state.nationalPensionBase = {
+          amount: nextAmt,
+          asOfDate: (slot.querySelector('#npsBaseDateInput').value || '').trim(),
+          memo: (slot.querySelector('#npsBaseMemoInput').value || '').trim()
+        };
+        recomputeAllDerivedLedgers();
+        saveState();
+        renderAssetDetailModal();
+        renderAll();
+        showToast('국민연금 기존 적립분이 반영되었습니다.');
+      });
+    });
+  }
+
+  const openNpsVolEditor = (editId = null) => {
+    if (!volSlot) return;
+    if (slot) slot.innerHTML = '';
+    if (!Array.isArray(state.nationalPensionVoluntary)) state.nationalPensionVoluntary = [];
+    const target = editId ? state.nationalPensionVoluntary.find(x => x && x.id === editId) : null;
+    const users = (state.users && state.users.length) ? state.users.map(u => u.name) : ['본인'];
+    const defUser = (target && target.user && users.includes(target.user)) ? target.user : users[0];
+    const defDate = (target && target.date) || (typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO());
+    const defKind = (target && target.kind) || 'voluntary';
+    const defAcctKey = (target && target.payBank && target.payAccount) ? `${target.payBank}|${target.payAccount}` : '';
+    const liquidAccts = typeof getRegisteredLiquidAccounts === 'function' ? getRegisteredLiquidAccounts(true) : [];
+    const acctOptsHtml = `<option value="">계좌 미연동 (통장 잔고 변동 없음)</option>` + liquidAccts.map(a => {
+      const k = `${a.bank}|${a.account}`;
+      return `<option value="${escapeHtml(k)}" ${k === defAcctKey ? 'selected' : ''}>${escapeHtml(a.bank)} ${escapeHtml(a.account)}${a.isSecurities ? ' (CMA)' : ''}</option>`;
+    }).join('');
+    const userOptsHtml = users.map(u => `<option value="${escapeHtml(u)}" ${u === defUser ? 'selected' : ''}>${escapeHtml(u)}</option>`).join('');
+
+    volSlot.innerHTML = `
+      <div class="cat-editor-box" style="margin:8px 10px; border-left:4px solid var(--col-teal);">
+        <div style="font-size:12px; font-weight:800; color:var(--col-teal); margin-bottom:7px;">
+          ${target ? `${typeof UI_ICON_EDIT_SVG !== 'undefined' ? UI_ICON_EDIT_SVG : ''} 국민연금 임의·추납 내역 수정` : '+ 국민연금 임의·추납 납입 입력'}
+          <span style="font-size:10.5px; font-weight:600; color:var(--text-muted); margin-left:4px;">(국민연금 잔액 1배 합산 · 납입연도 연말정산 100% 소득공제 반영)</span>
         </div>
-        <div style="display:flex; justify-content:flex-end; gap:6px;">
-          <button type="button" class="btn-outline" id="npsBaseCancelBtn" style="padding:6px 11px; font-size:12px;">취소</button>
-          <button type="button" class="btn-primary" id="npsBaseSaveBtn" style="padding:6px 13px; font-size:12px; background:var(--col-purple); border-color:var(--col-purple);">저장</button>
+        <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:7px; margin-bottom:7px;">
+          <div class="field">
+            <label for="npsVolDateInp">납입일</label>
+            <input type="date" id="npsVolDateInp" value="${escapeHtml(defDate)}" />
+          </div>
+          <div class="field">
+            <label for="npsVolKindSel">구분</label>
+            <select id="npsVolKindSel">
+              <option value="voluntary" ${defKind === 'voluntary' ? 'selected' : ''}>임의납입 (임의·임의계속가입)</option>
+              <option value="retroactive" ${defKind === 'retroactive' ? 'selected' : ''}>추납 (추후납부)</option>
+              <option value="regional" ${defKind === 'regional' ? 'selected' : ''}>지역가입 납입</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="npsVolAmtInp">납입 금액 (원 · 본인 100%)</label>
+            <input type="text" inputmode="numeric" id="npsVolAmtInp" value="${target && Number(target.amount) > 0 ? fmtNum(target.amount) : ''}" placeholder="예: 1,500,000" style="text-align:right; font-weight:800;" />
+          </div>
+          <div class="field">
+            <label for="npsVolUserSel">사용자</label>
+            <select id="npsVolUserSel">${userOptsHtml}</select>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:8px;">
+          <div class="field">
+            <label for="npsVolAcctSel">출금 계좌 연동 (선택)</label>
+            <select id="npsVolAcctSel">${acctOptsHtml}</select>
+          </div>
+          <div class="field">
+            <label for="npsVolMemoInp">메모 (선택)</label>
+            <input type="text" id="npsVolMemoInp" value="${escapeHtml((target && target.memo) || '')}" placeholder="예: 군복무·경력단절 추납, 임의납입" />
+          </div>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">과거 납입분으로 통장 잔고에 이미 반영된 건은 [계좌 미연동]으로 두세요.</span>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="btn-outline" id="npsVolCancelBtn" style="padding:6px 11px; font-size:12px;">취소</button>
+            <button type="button" class="btn-primary" id="npsVolSaveBtn" style="padding:6px 13px; font-size:12px; background:var(--col-teal); border-color:var(--col-teal);">${target ? '수정 저장' : '납입 저장'}</button>
+          </div>
         </div>
       </div>
     `;
-    const amtInp = slot.querySelector('#npsBaseAmtInput');
-    if (amtInp) {
-      amtInp.addEventListener('input', () => {
-        const fmt = formatCommaInputStr(amtInp.value, false);
-        if (amtInp.value !== fmt) amtInp.value = fmt;
+
+    const vAmtInp = volSlot.querySelector('#npsVolAmtInp');
+    if (vAmtInp) {
+      vAmtInp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(vAmtInp.value, false);
+        if (vAmtInp.value !== fmt) vAmtInp.value = fmt;
       });
+      vAmtInp.focus();
     }
-    slot.querySelector('#npsBaseCancelBtn').addEventListener('click', () => { slot.innerHTML = ''; });
-    slot.querySelector('#npsBaseSaveBtn').addEventListener('click', () => {
-      state.nationalPensionBase = {
-        amount: parseNum(amtInp.value) || 0,
-        asOfDate: (slot.querySelector('#npsBaseDateInput').value || '').trim(),
-        memo: (slot.querySelector('#npsBaseMemoInput').value || '').trim()
-      };
-      recomputeNationalPension();
+    volSlot.querySelector('#npsVolCancelBtn').addEventListener('click', () => { volSlot.innerHTML = ''; });
+    volSlot.querySelector('#npsVolSaveBtn').addEventListener('click', () => {
+      const dt = (volSlot.querySelector('#npsVolDateInp').value || '').trim();
+      const kind = volSlot.querySelector('#npsVolKindSel').value || 'voluntary';
+      const amt = Math.round(parseNum(vAmtInp.value) || 0);
+      const user = volSlot.querySelector('#npsVolUserSel').value || '본인';
+      const acctVal = volSlot.querySelector('#npsVolAcctSel').value || '';
+      const [payBank, payAccount] = acctVal ? acctVal.split('|') : ['', ''];
+      const memo = (volSlot.querySelector('#npsVolMemoInp').value || '').trim();
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+        showToast('납입일을 올바르게 선택해 주세요.');
+        return;
+      }
+      if (!(amt > 0)) {
+        showToast('납입 금액을 입력하세요.');
+        return;
+      }
+      if (typeof isSafeKrwAmount === 'function' && !isSafeKrwAmount(amt)) {
+        showToast('입력 가능한 최대 금액(999조 원 이하 · 15자리)을 초과했습니다.', { type: 'warn' });
+        return;
+      }
+
+      if (target) {
+        target.date = dt;
+        target.kind = kind;
+        target.amount = amt;
+        target.user = user;
+        target.payBank = payBank || '';
+        target.payAccount = payAccount || '';
+        target.memo = memo;
+      } else {
+        state.nationalPensionVoluntary.push({
+          id: `npsv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          date: dt,
+          kind,
+          amount: amt,
+          user,
+          payBank: payBank || '',
+          payAccount: payAccount || '',
+          memo,
+          createdAt: Date.now()
+        });
+      }
+      expandedAcctKeys.add('ast_pen|국민연금공단|국민연금');
+      recomputeAllDerivedLedgers();
       saveState();
       renderAssetDetailModal();
       renderAll();
-      showToast('국민연금 기존 적립분이 반영되었습니다.');
+      const kLbl = typeof getNpsVoluntaryKindLabel === 'function' ? getNpsVoluntaryKindLabel(kind) : '임의납입';
+      showToast(`국민연금 ${kLbl}(${fmtNum(amt)}원 · ${dt.slice(0, 4)}년 연말정산 반영)이 ${target ? '수정' : '저장'}되었습니다.`);
+    });
+  };
+
+  if (openVolBtn && volSlot) {
+    openVolBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      openNpsVolEditor(null);
+    });
+  }
+
+  container.querySelectorAll('[data-edit-nps-vol]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      openNpsVolEditor(btn.dataset.editNpsVol);
+    });
+  });
+
+  container.querySelectorAll('[data-del-nps-vol]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = btn.dataset.delNpsVol;
+      const target = (state.nationalPensionVoluntary || []).find(x => x && x.id === id);
+      if (!target) return;
+      const kLbl = typeof getNpsVoluntaryKindLabel === 'function' ? getNpsVoluntaryKindLabel(target.kind) : '임의납입';
+      const doDelete = () => {
+        state.nationalPensionVoluntary = (state.nationalPensionVoluntary || []).filter(x => x && x.id !== id);
+        recomputeAllDerivedLedgers();
+        saveState();
+        renderAssetDetailModal();
+        renderAll();
+        showToast(`국민연금 ${kLbl}(${fmtNum(target.amount)}원) 내역이 삭제되었습니다.`);
+      };
+      if (typeof openDeleteConfirmModal === 'function') {
+        openDeleteConfirmModal({
+          tag: '국민연금 삭제',
+          title: `국민연금 ${kLbl} 내역을 삭제할까요?`,
+          rows: [
+            { label: '납입일', value: target.date || '-' },
+            { label: '금액', value: `${fmtNum(target.amount)}원`, highlight: true },
+            { label: '구분 · 사용자', value: `${kLbl} (${target.user || '본인'})` },
+            { label: '출금 계좌', value: (target.payBank && target.payAccount) ? `${target.payBank} ${target.payAccount}` : '계좌 미연동' },
+            { label: '메모', value: target.memo || '-' }
+          ]
+        }, doDelete);
+      } else if (confirm(`국민연금 ${kLbl} (${target.date} · ${fmtNum(target.amount)}원) 내역을 삭제할까요?`)) {
+        doDelete();
+      }
     });
   });
 }

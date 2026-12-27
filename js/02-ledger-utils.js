@@ -1125,6 +1125,40 @@ function recomputeDepositMaturityAndInterest() {
   state.autoDepositInterestTxs = autoInterests;
 }
 
+/* ---- v37.50: 국민연금 임의·추납·지역가입 계좌 출금 수집 헬퍼 ---- */
+function getNpsVoluntaryKindLabel(kind) {
+  if (kind === 'retroactive') return '추납';
+  if (kind === 'regional') return '지역가입';
+  return '임의납입';
+}
+
+function collectNationalPensionVoluntaryCashOutflowsAsOf(cutoffIso, filterUserFn = null) {
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const out = [];
+  (state.nationalPensionVoluntary || []).forEach(v => {
+    if (!v || !passUser(v.user)) return;
+    const pBank = String(v.payBank || '').trim();
+    const pAcct = String(v.payAccount || '').trim();
+    const dt = String(v.date || '').trim();
+    const amt = Math.round(Number(v.amount) || 0);
+    if (!pBank || !pAcct || !dt || !(amt > 0)) return;
+    if (cutoffIso && dt > cutoffIso) return;
+    const kLbl = getNpsVoluntaryKindLabel(v.kind);
+    out.push({
+      id: `npsv_out_${v.id}`,
+      date: dt,
+      createdAt: Number(v.createdAt) || 0,
+      bank: pBank,
+      account: pAcct,
+      amount: amt,
+      kind: 'nps_voluntary',
+      label: `국민연금 ${kLbl}${v.memo ? ` (${v.memo})` : ''}`
+    });
+  });
+  return out;
+}
+
 /* ---- v37.48: 기준일(asOf) 기준 증권·CMA 예수금 순수 계산 (state 미변경 · 현금흐름 미래누수 방지) ---- */
 function computeSecuritiesCashByAccountAsOf(cutoffIso) {
   const secCashMap = {};
@@ -1242,6 +1276,9 @@ function computeSecuritiesCashByAccountAsOf(cutoffIso) {
   }
   if (typeof collectLoanCashFlowsAsOf === 'function') {
     collectLoanCashFlowsAsOf(cutoffIso, null).forEach(p => applyExt(p.bank, p.account, p.delta));
+  }
+  if (typeof collectNationalPensionVoluntaryCashOutflowsAsOf === 'function') {
+    collectNationalPensionVoluntaryCashOutflowsAsOf(cutoffIso, null).forEach(p => applyExt(p.bank, p.account, -p.amount));
   }
 
   return { secCashMap, penCashMap };
@@ -1480,6 +1517,11 @@ function recomputeSecuritiesFromLedger() {
   if (typeof collectLoanCashFlowsAsOf === 'function') {
     collectLoanCashFlowsAsOf(cutoffIso, null).forEach(p => {
       applyExternalFlowToSecCash(p.bank, p.account, p.delta);
+    });
+  }
+  if (typeof collectNationalPensionVoluntaryCashOutflowsAsOf === 'function') {
+    collectNationalPensionVoluntaryCashOutflowsAsOf(cutoffIso, null).forEach(p => {
+      applyExternalFlowToSecCash(p.bank, p.account, -p.amount);
     });
   }
 
@@ -3513,6 +3555,21 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
       });
     }
 
+    // F) National Pension voluntary/retroactive linked bank outflows (-) (v37.50)
+    if (typeof collectNationalPensionVoluntaryCashOutflowsAsOf === 'function') {
+      collectNationalPensionVoluntaryCashOutflowsAsOf(cutoffIso, filterUserFn).forEach(p => {
+        if (p.bank !== bank || p.account !== acct) return;
+        if (!isAfterAnchor(p.date, p.createdAt)) return;
+        events.push({
+          date: p.date,
+          createdAt: p.createdAt,
+          delta: -p.amount,
+          kind: p.kind,
+          label: p.label
+        });
+      });
+    }
+
     events.sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : a.createdAt - b.createdAt));
 
     let curBal = baseBalance;
@@ -4359,8 +4416,14 @@ function recomputeNationalPension() {
   const baseMemo = String(baseObj.memo || '').trim();
 
   const cutoffYM = ymKey(state.currentYear, state.currentMonth);
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function'
+    ? getActiveCutoffDateISO()
+    : `${state.currentYear}-${pad2(state.currentMonth)}-${pad2(typeof daysInMonth === 'function' ? daysInMonth(state.currentYear, state.currentMonth) : 31)}`;
   const npsRecords = [];
   let payrollTotal = 0;
+  let payrollCount = 0;
+  let voluntaryTotal = 0;
+  let voluntaryCount = 0;
 
   (state.payrollRecords || [])
     .slice()
@@ -4375,23 +4438,60 @@ function recomputeNationalPension() {
 
       const totalAmt = empAmt * 2; // 본인 50% + 회사 50%
       payrollTotal += totalAmt;
+      payrollCount += 1;
       npsRecords.push({
         id: p.id,
+        source: 'payroll',
         payDate: p.payDate || `${p.payYM || cutoffYM}-25`,
         payYM: p.payYM || pYM,
         user: p.user || '본인',
         empAmt,
         companyAmt: empAmt,
-        totalAmt
+        totalAmt,
+        createdAt: Number(p.createdAt) || 0
       });
     });
 
-  penGroup.nationalPensionTotal = baseAmt + payrollTotal;
+  // v37.50: 국민연금 임의납입 · 추납 · 지역가입 (본인 100% · 회사 0원 · 1배 합산)
+  (state.nationalPensionVoluntary || []).forEach(v => {
+    if (!v) return;
+    const amt = Math.round(Number(v.amount) || 0);
+    if (!(amt > 0)) return;
+    const vDate = String(v.date || '').trim();
+    if (!vDate || vDate > cutoffIso) return;
+    voluntaryTotal += amt;
+    voluntaryCount += 1;
+    npsRecords.push({
+      id: v.id,
+      source: 'voluntary',
+      kind: v.kind || 'voluntary',
+      kindLabel: getNpsVoluntaryKindLabel(v.kind),
+      payDate: vDate,
+      payYM: vDate.slice(0, 7),
+      user: v.user || '본인',
+      payBank: String(v.payBank || '').trim(),
+      payAccount: String(v.payAccount || '').trim(),
+      memo: String(v.memo || '').trim(),
+      empAmt: amt,
+      companyAmt: 0,
+      totalAmt: amt,
+      createdAt: Number(v.createdAt) || 0
+    });
+  });
+
+  npsRecords.sort((a, b) =>
+    (a.payDate !== b.payDate ? (a.payDate || '').localeCompare(b.payDate || '') : (a.createdAt || 0) - (b.createdAt || 0))
+  );
+
+  penGroup.nationalPensionTotal = baseAmt + payrollTotal + voluntaryTotal;
   penGroup.nationalPensionMeta = {
     baseAmt,
     baseAsOf,
     baseMemo,
     payrollTotal,
+    payrollCount,
+    voluntaryTotal,
+    voluntaryCount,
     records: npsRecords
   };
 
@@ -5412,7 +5512,16 @@ function computeNationalPensionTotalAsOf(cutoffYM) {
     if (baseAsOf && p.payDate && p.payDate <= baseAsOf) return;
     payrollTotal += empAmt * 2;
   });
-  return baseAmt + payrollTotal;
+  let voluntaryTotal = 0;
+  (state.nationalPensionVoluntary || []).forEach(v => {
+    if (!v) return;
+    const amt = Math.round(Number(v.amount) || 0);
+    if (!(amt > 0)) return;
+    const vYM = String(v.date || '').slice(0, 7);
+    if (!vYM || (cutoffYM && vYM > cutoffYM)) return;
+    voluntaryTotal += amt;
+  });
+  return baseAmt + payrollTotal + voluntaryTotal;
 }
 
 function computeNonSecAssetTotalsAsOf(cutoffIso) {

@@ -509,6 +509,38 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     }
   });
 
+  // 3-B) National Pension voluntary/retroactive linked account outflows (v37.50)
+  (state.nationalPensionVoluntary || []).forEach(v => {
+    if (!v || !(v.date || '').startsWith(curYM)) return;
+    const pBank = String(v.payBank || '').trim();
+    const pAcct = String(v.payAccount || '').trim();
+    if (!pBank || !pAcct) return;
+    const d = Number(v.date.slice(8, 10));
+    const amt = Math.round(Number(v.amount) || 0);
+    if (!(amt > 0) || d < 1 || d > maxD) return;
+    const isFuture = v.date > todayIso;
+    const kLbl = typeof getNpsVoluntaryKindLabel === 'function' ? getNpsVoluntaryKindLabel(v.kind) : '임의납입';
+    const memoTxt = String(v.memo || '').trim();
+    const slot = byDay(d);
+    const cfItem = {
+      id: `cf_npsv_${v.id}`,
+      date: v.date,
+      title: `${isFuture ? '(예) ' : ''}국민연금 ${kLbl}`,
+      sub: `출금계좌: ${pBank} ${pAcct}${memoTxt ? ` | ${memoTxt}` : ''}`,
+      amount: amt,
+      user: v.user || primaryUser,
+      kind: 'nps_voluntary',
+      isProjected: isFuture,
+      affectsCash: true
+    };
+    if (isFuture) {
+      if (cfLayerState.confirmed) { slot.projExpenses.push(cfItem); slot.projExpenseSum += amt; }
+    } else {
+      slot.expenses.push(cfItem);
+      slot.expenseSum += amt;
+    }
+  });
+
   const matchedIncMemos = (state.incomeTransactions || [])
     .filter(tx => tx && (tx.date || '').startsWith(curYM))
     .map(tx => String(tx.memo || tx.cat2 || '').trim().toLowerCase())

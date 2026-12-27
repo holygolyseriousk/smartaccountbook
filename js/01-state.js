@@ -231,6 +231,7 @@ function getDefaultState() {
     expenseTransactions: [],
     annualSalaryOverride: 0,
     nationalPensionBase: { amount: 0, asOfDate: '', memo: '' },
+    nationalPensionVoluntary: [],
     taxCategoryRules: getDefaultTaxCategoryRules(),
     taxExtraInputs: {},
     payrollRecords: [],
@@ -305,6 +306,7 @@ function normalizeLoadedState(parsed) {
   if (!parsed.nationalPensionBase || typeof parsed.nationalPensionBase !== 'object') {
     parsed.nationalPensionBase = { amount: 0, asOfDate: '', memo: '' };
   }
+  if (!Array.isArray(parsed.nationalPensionVoluntary)) parsed.nationalPensionVoluntary = [];
   if (typeof parsed.currentDay !== 'number' || parsed.currentDay < 1) {
     parsed.currentDay = new Date().getDate();
   }
@@ -1134,7 +1136,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.49'
+        appVersion: 'v37.50'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
