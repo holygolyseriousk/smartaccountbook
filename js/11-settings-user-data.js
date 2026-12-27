@@ -1101,6 +1101,7 @@ function setDataSubTab(tabKey) {
     if (panel) panel.classList.toggle('active', k === tabKey);
   });
   if (tabKey === 'backup') {
+    renderVaultBackupCard();
     updateFullBackupSummary();
     updateSettingsExportSummary();
     updateTxExportSummary();
@@ -1149,6 +1150,634 @@ function updateSettingsExportSummary() {
   el.innerHTML = `<span>대상: <strong style="color:var(--col-teal);">${parts.join(' · ')}</strong></span><span style="font-size:11px; color:var(--text-muted);">.txt 파일</span>`;
 }
 
+
+/* ================= 5-D. 2단 키(DEK/KEK) + 복구키 백업 암호화 금고 UI (v37.46) ================= */
+let _vaultDrawerMode = null;          // null | 'setup' | 'unlock' | 'manage'
+let _vaultManageSubTab = 'pw';        // 'pw' | 'rk' | 'reset'
+let _vaultUnlockMode = 'password';    // 'password' | 'recovery'
+let _vaultChangeCurMode = 'password'; // 'password' | 'recovery'
+let _vaultFreshRecoveryKey = '';      // 방금 발급·재발급된 복구키 (확인 전까지 1회 표시)
+let _pendingEncryptedExportJob = null;// 잠금 해제 직후 이어서 실행할 백업 작업
+let _pendingEncryptedEnvelope = null; // 복구 탭에서 선택된 암호화 봉투
+let _pendingRestoreDecryptMode = 'password'; // 'password' | 'recovery'
+let _pendingAdoptedVault = null;      // 복호화 성공 시 이 기기에 연동할 { keyringCandidate, dekKey }
+
+function resetRestoreDecryptState() {
+  _pendingEncryptedEnvelope = null;
+  _pendingAdoptedVault = null;
+  _pendingRestoreDecryptMode = 'password';
+  const box = document.getElementById('importDecryptBox');
+  if (box) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    box.classList.remove('is-decrypted');
+  }
+}
+
+function renderVaultBackupCard() {
+  const slot = document.getElementById('vaultBackupCardSlot');
+  if (!slot) return;
+
+  if (typeof isCryptoVaultSupported !== 'function' || !isCryptoVaultSupported()) {
+    slot.innerHTML = `
+      <div class="vault-card is-plain-warn">
+        <div class="vault-head">
+          <span class="vault-title-wrap"><span>🔒 백업 암호화 (2단 키 · 복구키)</span><span class="vault-status-pill unset">지원 불가 환경</span></span>
+        </div>
+        <div class="vault-sub-note">현재 브라우저 환경에서는 Web Crypto API가 비활성화되어 평문 백업만 지원됩니다. (GitHub Pages HTTPS 또는 localhost에서 사용 가능)</div>
+      </div>
+    `;
+    return;
+  }
+
+  const kr = loadVaultKeyring();
+  const hasVault = !!kr;
+  const unlocked = isVaultUnlocked();
+  const encOn = hasVault && getEncryptExportPref();
+  const rkHint = (kr && kr.slots && kr.slots.recovery && kr.slots.recovery.hint) || '';
+
+  let freshRkHtml = '';
+  if (_vaultFreshRecoveryKey) {
+    freshRkHtml = `
+      <div class="vault-recovery-box">
+        <div style="font-size:12px; font-weight:800; color:var(--col-debt);">⚠️ 비상 복구키가 발급되었습니다 (지금 반드시 보관하세요)</div>
+        <div style="font-size:11px; color:var(--text-sub); margin-top:2px; line-height:1.4;">
+          비밀번호를 잊어버렸을 때 이 복구키로 백업을 복호화하거나 비밀번호를 재설정할 수 있습니다. 창을 닫으면 다시 확인할 수 없습니다.
+        </div>
+        <div class="vault-recovery-code" id="vaultFreshRkCode">${escBackupHtml(_vaultFreshRecoveryKey)}</div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+          <button type="button" class="btn-mini" id="vaultCopyRkBtn">📋 복구키 복사</button>
+          <button type="button" class="btn-mini accent" id="vaultDownloadRkBtn">💾 복구키 .txt 저장</button>
+          <button type="button" class="btn-mini" id="vaultDismissRkBtn" style="border-color:var(--col-income); color:var(--col-income); font-weight:800;">✓ 보관 완료</button>
+        </div>
+      </div>
+    `;
+  }
+
+  let drawerHtml = '';
+  if (_vaultDrawerMode === 'setup') {
+    drawerHtml = `
+      <div class="vault-drawer">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong style="font-size:12px; color:var(--col-asset);">🔑 2단 키(DEK/KEK) · 비상 복구키 최초 설정</strong>
+          <button type="button" class="btn-mini" id="vaultCloseDrawerBtn">닫기 ✕</button>
+        </div>
+        <div style="font-size:11px; color:var(--text-muted); line-height:1.45;">
+          데이터 암호화 키(DEK)를 <strong>비밀번호</strong>와 <strong>28자리 비상 복구키</strong> 두 슬롯으로 각각 감싸 저장합니다. 비밀번호를 바꿔도 기존 DEK가 유지되어 향후 클라우드 동기화에도 그대로 호환됩니다.
+        </div>
+        <div class="vault-input-row">
+          <div class="vault-field">
+            <label for="vaultSetupPw1">백업 비밀번호 (8자 이상 · 12자+ 권장)</label>
+            <input type="password" id="vaultSetupPw1" autocomplete="new-password" placeholder="영문·숫자·기호 조합" />
+          </div>
+          <div class="vault-field">
+            <label for="vaultSetupPw2">비밀번호 확인</label>
+            <input type="password" id="vaultSetupPw2" autocomplete="new-password" placeholder="비밀번호 재입력" />
+          </div>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:10.5px; color:var(--text-muted);">평문 비밀번호·DEK는 브라우저에 저장되지 않습니다.</span>
+          <button type="button" class="btn-mini accent" id="vaultDoSetupBtn" style="padding:5px 12px; background:var(--col-income); border-color:var(--col-income); color:#fff;">2단 키 생성 & 복구키 발급</button>
+        </div>
+      </div>
+    `;
+  } else if (_vaultDrawerMode === 'unlock' && hasVault) {
+    const isRk = _vaultUnlockMode === 'recovery';
+    const pendingMsg = _pendingEncryptedExportJob
+      ? `<div style="font-size:11px; font-weight:800; color:var(--col-teal);">↳ 잠금 해제 후 '${escBackupHtml(_pendingEncryptedExportJob.toastLabel)}' 암호화 저장이 자동 실행됩니다.</div>`
+      : '';
+    drawerHtml = `
+      <div class="vault-drawer">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+          <div class="vault-seg">
+            <button type="button" class="vault-seg-btn ${!isRk ? 'active' : ''}" data-vault-umode="password">비밀번호 잠금해제</button>
+            <button type="button" class="vault-seg-btn ${isRk ? 'active' : ''}" data-vault-umode="recovery">복구키로 해제</button>
+          </div>
+          <button type="button" class="btn-mini" id="vaultCloseDrawerBtn">닫기 ✕</button>
+        </div>
+        ${pendingMsg}
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <input type="${isRk ? 'text' : 'password'}" id="vaultUnlockSecretInp" autocomplete="current-password" placeholder="${isRk ? `복구키 입력 (${rkHint || 'SVRK-XXXX-...'})` : '백업 비밀번호 입력'}" style="flex:1; min-width:180px; padding:6px 9px; font-size:12px; font-weight:700; border:1px solid var(--border-strong); border-radius:7px; background:var(--surface); color:var(--text);" />
+          <button type="button" class="btn-mini accent" id="vaultDoUnlockBtn" style="padding:6px 13px;">🔓 ${_pendingEncryptedExportJob ? '해제 & 백업 저장' : '잠금 해제'}</button>
+        </div>
+      </div>
+    `;
+  } else if (_vaultDrawerMode === 'manage' && hasVault) {
+    let subHtml = '';
+    if (_vaultManageSubTab === 'pw') {
+      const useRk = _vaultChangeCurMode === 'recovery';
+      subHtml = `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+          <span style="font-size:11px; color:var(--text-muted);">기존 데이터키(DEK)를 유지한 채 비밀번호 슬롯만 안전하게 교체합니다.</span>
+          <div class="vault-seg">
+            <button type="button" class="vault-seg-btn ${!useRk ? 'active' : ''}" data-vault-cmode="password">현재 비밀번호</button>
+            <button type="button" class="vault-seg-btn ${useRk ? 'active' : ''}" data-vault-cmode="recovery">복구키로 재설정</button>
+          </div>
+        </div>
+        <div class="vault-field">
+          <label for="vaultChgCurInp">${useRk ? `비상 복구키 입력 (${escBackupHtml(rkHint)})` : '현재 비밀번호'}</label>
+          <input type="${useRk ? 'text' : 'password'}" id="vaultChgCurInp" placeholder="${useRk ? 'SVRK-XXXX-XXXX-...' : '현재 비밀번호 입력'}" />
+        </div>
+        <div class="vault-input-row">
+          <div class="vault-field">
+            <label for="vaultChgNew1">새 비밀번호 (8자 이상)</label>
+            <input type="password" id="vaultChgNew1" autocomplete="new-password" placeholder="새 비밀번호" />
+          </div>
+          <div class="vault-field">
+            <label for="vaultChgNew2">새 비밀번호 확인</label>
+            <input type="password" id="vaultChgNew2" autocomplete="new-password" placeholder="새 비밀번호 재입력" />
+          </div>
+        </div>
+        <div style="display:flex; justify-content:flex-end;">
+          <button type="button" class="btn-mini accent" id="vaultDoChgPwBtn" style="padding:5px 12px;">비밀번호 변경 저장</button>
+        </div>
+      `;
+    } else if (_vaultManageSubTab === 'rk') {
+      subHtml = `
+        <div style="font-size:11px; color:var(--text-muted); line-height:1.45;">
+          기존 데이터키(DEK)를 유지한 채 <strong>새 비상 복구키</strong>를 발급합니다. (현재 복구키 힌트: <code>${escBackupHtml(rkHint || '-')}</code>)
+        </div>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <input type="password" id="vaultRegenRkPwInp" placeholder="현재 비밀번호 입력" style="flex:1; min-width:170px; padding:6px 9px; font-size:12px; font-weight:700; border:1px solid var(--border-strong); border-radius:7px; background:var(--surface); color:var(--text);" />
+          <button type="button" class="btn-mini accent" id="vaultDoRegenRkBtn" style="padding:6px 12px;">새 복구키 발급</button>
+        </div>
+      `;
+    } else {
+      subHtml = `
+        <div style="font-size:11px; color:var(--text-muted); line-height:1.45;">
+          이 기기에 저장된 암호화 금고 설정(<code>${escBackupHtml(kr.vaultId)}</code>)만 삭제합니다. 이미 다운로드한 암호화 백업 파일은 해당 시점의 비밀번호·복구키로 언제든 복구할 수 있습니다.
+        </div>
+        <div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;">
+          ${unlocked ? `<button type="button" class="btn-mini" id="vaultDoLockNowBtn">🔒 지금 세션 잠그기</button>` : ''}
+          <button type="button" class="btn-danger" id="vaultDoResetBtn" style="padding:5px 10px; font-size:11.5px;">금고 설정 삭제</button>
+        </div>
+      `;
+    }
+
+    drawerHtml = `
+      <div class="vault-drawer">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+          <div class="vault-seg">
+            <button type="button" class="vault-seg-btn ${_vaultManageSubTab === 'pw' ? 'active' : ''}" data-vault-mtab="pw">비밀번호 변경</button>
+            <button type="button" class="vault-seg-btn ${_vaultManageSubTab === 'rk' ? 'active' : ''}" data-vault-mtab="rk">복구키 재발급</button>
+            <button type="button" class="vault-seg-btn ${_vaultManageSubTab === 'reset' ? 'active' : ''}" data-vault-mtab="reset">잠금 · 삭제</button>
+          </div>
+          <button type="button" class="btn-mini" id="vaultCloseDrawerBtn">닫기 ✕</button>
+        </div>
+        ${subHtml}
+      </div>
+    `;
+  }
+
+  if (!hasVault) {
+    slot.innerHTML = `
+      <div class="vault-card">
+        <div class="vault-head">
+          <span class="vault-title-wrap">
+            <span>🔐 백업 암호화 금고 (2단 키 · 복구키)</span>
+            <span class="vault-status-pill unset">미설정 · 평문 저장 중</span>
+          </span>
+          <div class="vault-actions-row">
+            <button type="button" class="btn-mini accent" id="vaultOpenSetupBtn" style="padding:4px 10px;">암호화 키 설정</button>
+          </div>
+        </div>
+        <div class="vault-sub-note">
+          AES-256-GCM + gzip 압축(2단 DEK/KEK · 복구키)으로 백업 파일을 암호화합니다. 미설정 시 기존 평문 <code>.txt</code>로 저장됩니다.
+        </div>
+        ${drawerHtml}
+      </div>
+    `;
+  } else {
+    const cardCls = encOn ? 'vault-card is-active' : 'vault-card is-plain-warn';
+    const statusPill = unlocked
+      ? `<span class="vault-status-pill unlocked">세션 잠금해제</span>`
+      : `<span class="vault-status-pill locked">잠김 (저장 시 1회 입력)</span>`;
+    slot.innerHTML = `
+      <div class="${cardCls}">
+        <div class="vault-head">
+          <span class="vault-title-wrap">
+            <span>🔒 2단 키 암호화 금고</span>
+            ${statusPill}
+          </span>
+          <div class="vault-actions-row">
+            <button type="button" class="vault-enc-toggle ${encOn ? 'on' : ''}" id="vaultToggleEncPrefBtn" title="백업 저장 시 암호화 적용 여부 전환">
+              ${encOn ? '암호화 저장 ON' : '평문 저장 (암호화 OFF)'}
+            </button>
+            ${!unlocked ? `<button type="button" class="btn-mini accent" id="vaultOpenUnlockBtn">🔓 잠금해제</button>` : ''}
+            <button type="button" class="btn-mini" id="vaultOpenManageBtn">키 관리</button>
+          </div>
+        </div>
+        <div class="vault-sub-note">
+          ${encOn
+            ? `AES-256-GCM + gzip 자동 암호화 · 복구키 힌트 <code>${escBackupHtml(rkHint || '-')}</code> · 향후 클라우드 E2EE 호환`
+            : `<strong style="color:var(--col-debt);">주의:</strong> 암호화가 꺼져 있어 금융정보가 평문으로 저장됩니다. 다시 켜려면 위 버튼을 누르세요.`}
+        </div>
+        ${freshRkHtml}
+        ${drawerHtml}
+      </div>
+    `;
+  }
+
+  // Bind vault card events
+  const openSetupBtn = slot.querySelector('#vaultOpenSetupBtn');
+  if (openSetupBtn) openSetupBtn.addEventListener('click', () => {
+    _vaultDrawerMode = _vaultDrawerMode === 'setup' ? null : 'setup';
+    renderVaultBackupCard();
+    if (_vaultDrawerMode === 'setup') {
+      const i1 = document.getElementById('vaultSetupPw1');
+      if (i1) i1.focus();
+    }
+  });
+  const closeDrawerBtn = slot.querySelector('#vaultCloseDrawerBtn');
+  if (closeDrawerBtn) closeDrawerBtn.addEventListener('click', () => {
+    _vaultDrawerMode = null;
+    _pendingEncryptedExportJob = null;
+    renderVaultBackupCard();
+  });
+  const toggleEncBtn = slot.querySelector('#vaultToggleEncPrefBtn');
+  if (toggleEncBtn) toggleEncBtn.addEventListener('click', () => {
+    const next = !getEncryptExportPref();
+    setEncryptExportPref(next);
+    renderVaultBackupCard();
+    showToast(next ? '백업 암호화 저장이 켜졌습니다.' : '백업 암호화가 꺼졌습니다. (평문 저장 모드)', { type: next ? 'info' : 'warn' });
+  });
+  const openUnlockBtn = slot.querySelector('#vaultOpenUnlockBtn');
+  if (openUnlockBtn) openUnlockBtn.addEventListener('click', () => {
+    _pendingEncryptedExportJob = null;
+    _vaultDrawerMode = _vaultDrawerMode === 'unlock' ? null : 'unlock';
+    renderVaultBackupCard();
+    if (_vaultDrawerMode === 'unlock') {
+      const inp = document.getElementById('vaultUnlockSecretInp');
+      if (inp) inp.focus();
+    }
+  });
+  const openManageBtn = slot.querySelector('#vaultOpenManageBtn');
+  if (openManageBtn) openManageBtn.addEventListener('click', () => {
+    _pendingEncryptedExportJob = null;
+    _vaultDrawerMode = _vaultDrawerMode === 'manage' ? null : 'manage';
+    renderVaultBackupCard();
+  });
+
+  // Setup submit
+  const doSetupBtn = slot.querySelector('#vaultDoSetupBtn');
+  if (doSetupBtn) doSetupBtn.addEventListener('click', async () => {
+    const p1 = (document.getElementById('vaultSetupPw1') && document.getElementById('vaultSetupPw1').value) || '';
+    const p2 = (document.getElementById('vaultSetupPw2') && document.getElementById('vaultSetupPw2').value) || '';
+    if (p1.length < 8) { showToast('비밀번호는 8자 이상 입력하세요.', { type: 'warn' }); return; }
+    if (p1 !== p2) { showToast('비밀번호 확인이 일치하지 않습니다.', { type: 'warn' }); return; }
+    doSetupBtn.disabled = true;
+    doSetupBtn.textContent = '키 생성 중…';
+    try {
+      const res = await setupNewCryptoVault(p1);
+      _vaultFreshRecoveryKey = res.recoveryKey;
+      _vaultDrawerMode = null;
+      renderVaultBackupCard();
+      showToast('2단 암호화 키가 생성되었습니다. 화면의 비상 복구키를 꼭 보관하세요!', { duration: 4800 });
+    } catch (err) {
+      showToast(err.message || '암호화 키 생성 실패', { type: 'error', duration: 4800 });
+      renderVaultBackupCard();
+    }
+  });
+
+  // Fresh recovery key actions
+  const copyRkBtn = slot.querySelector('#vaultCopyRkBtn');
+  if (copyRkBtn) copyRkBtn.addEventListener('click', () => {
+    if (typeof copyTextWithFallback === 'function') copyTextWithFallback(_vaultFreshRecoveryKey);
+    showToast('비상 복구키가 클립보드에 복사되었습니다.');
+  });
+  const dlRkBtn = slot.querySelector('#vaultDownloadRkBtn');
+  if (dlRkBtn) dlRkBtn.addEventListener('click', () => {
+    const stamp = getBackupDateTimeStamp();
+    const fname = `smartview_복구키_${stamp}.txt`;
+    downloadTextFile(fname, buildRecoveryKeyDocumentText(_vaultFreshRecoveryKey, loadVaultKeyring()));
+    showToast(`비상 복구키가 '${fname}' 파일로 저장되었습니다.`);
+  });
+  const disRkBtn = slot.querySelector('#vaultDismissRkBtn');
+  if (disRkBtn) disRkBtn.addEventListener('click', () => {
+    if (!confirm('비상 복구키를 안전한 곳에 보관하셨나요? 닫으면 다시 표시되지 않습니다.')) return;
+    _vaultFreshRecoveryKey = '';
+    renderVaultBackupCard();
+  });
+
+  // Unlock submit
+  slot.querySelectorAll('[data-vault-umode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _vaultUnlockMode = btn.dataset.vaultUmode === 'recovery' ? 'recovery' : 'password';
+      renderVaultBackupCard();
+      const inp = document.getElementById('vaultUnlockSecretInp');
+      if (inp) inp.focus();
+    });
+  });
+  const doUnlock = async () => {
+    const inp = document.getElementById('vaultUnlockSecretInp');
+    const btn = document.getElementById('vaultDoUnlockBtn');
+    const secret = inp ? inp.value : '';
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
+    try {
+      await unlockCryptoVaultSession(secret, _vaultUnlockMode);
+      const pendingJob = _pendingEncryptedExportJob;
+      _pendingEncryptedExportJob = null;
+      _vaultDrawerMode = null;
+      renderVaultBackupCard();
+      if (pendingJob) {
+        await finalizeAndDownloadBackup(pendingJob.payload, pendingJob.baseFilename, pendingJob.metaType, pendingJob.toastLabel, pendingJob.metaPreview);
+      } else {
+        showToast('암호화 금고가 잠금 해제되었습니다.');
+      }
+    } catch (err) {
+      showToast(err.message || '잠금 해제 실패', { type: 'error', duration: 4200 });
+      if (btn) { btn.disabled = false; btn.textContent = _pendingEncryptedExportJob ? '🔓 해제 & 백업 저장' : '🔓 잠금 해제'; }
+      if (inp) inp.focus();
+    }
+  };
+  const doUnlockBtn = slot.querySelector('#vaultDoUnlockBtn');
+  if (doUnlockBtn) doUnlockBtn.addEventListener('click', doUnlock);
+  const unlockInpEl = slot.querySelector('#vaultUnlockSecretInp');
+  if (unlockInpEl) unlockInpEl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doUnlock(); } });
+
+  // Manage sub-tabs
+  slot.querySelectorAll('[data-vault-mtab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _vaultManageSubTab = btn.dataset.vaultMtab || 'pw';
+      renderVaultBackupCard();
+    });
+  });
+  slot.querySelectorAll('[data-vault-cmode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _vaultChangeCurMode = btn.dataset.vaultCmode === 'recovery' ? 'recovery' : 'password';
+      renderVaultBackupCard();
+    });
+  });
+  const doChgPwBtn = slot.querySelector('#vaultDoChgPwBtn');
+  if (doChgPwBtn) doChgPwBtn.addEventListener('click', async () => {
+    const curVal = (document.getElementById('vaultChgCurInp') && document.getElementById('vaultChgCurInp').value) || '';
+    const n1 = (document.getElementById('vaultChgNew1') && document.getElementById('vaultChgNew1').value) || '';
+    const n2 = (document.getElementById('vaultChgNew2') && document.getElementById('vaultChgNew2').value) || '';
+    if (n1.length < 8) { showToast('새 비밀번호는 8자 이상 입력하세요.', { type: 'warn' }); return; }
+    if (n1 !== n2) { showToast('새 비밀번호 확인이 일치하지 않습니다.', { type: 'warn' }); return; }
+    doChgPwBtn.disabled = true;
+    doChgPwBtn.textContent = '변경 중…';
+    try {
+      await changeCryptoVaultPassword(curVal, _vaultChangeCurMode, n1);
+      _vaultDrawerMode = null;
+      renderVaultBackupCard();
+      showToast('백업 비밀번호가 변경되었습니다. (기존 데이터키 DEK 유지됨)');
+    } catch (err) {
+      showToast(err.message || '비밀번호 변경 실패', { type: 'error', duration: 4200 });
+      renderVaultBackupCard();
+    }
+  });
+  const doRegenRkBtn = slot.querySelector('#vaultDoRegenRkBtn');
+  if (doRegenRkBtn) doRegenRkBtn.addEventListener('click', async () => {
+    const pw = (document.getElementById('vaultRegenRkPwInp') && document.getElementById('vaultRegenRkPwInp').value) || '';
+    if (!pw) { showToast('현재 비밀번호를 입력하세요.', { type: 'warn' }); return; }
+    doRegenRkBtn.disabled = true;
+    doRegenRkBtn.textContent = '발급 중…';
+    try {
+      const res = await regenerateCryptoRecoveryKey(pw);
+      _vaultFreshRecoveryKey = res.recoveryKey;
+      _vaultDrawerMode = null;
+      renderVaultBackupCard();
+      showToast('새 비상 복구키가 발급되었습니다. 꼭 안전하게 보관하세요!', { duration: 4800 });
+    } catch (err) {
+      showToast(err.message || '복구키 재발급 실패', { type: 'error', duration: 4200 });
+      renderVaultBackupCard();
+    }
+  });
+  const doLockNowBtn = slot.querySelector('#vaultDoLockNowBtn');
+  if (doLockNowBtn) doLockNowBtn.addEventListener('click', () => {
+    lockVaultSession();
+    _vaultDrawerMode = null;
+    renderVaultBackupCard();
+    showToast('암호화 금고 세션이 잠겼습니다.');
+  });
+  const doResetBtn = slot.querySelector('#vaultDoResetBtn');
+  if (doResetBtn) doResetBtn.addEventListener('click', () => {
+    if (!confirm('이 기기의 암호화 금고 설정을 삭제할까요?\n(이미 저장한 암호화 백업 파일은 해당 비밀번호·복구키로 계속 복구할 수 있습니다.)')) return;
+    clearVaultKeyring();
+    _vaultFreshRecoveryKey = '';
+    _vaultDrawerMode = null;
+    _pendingEncryptedExportJob = null;
+    renderVaultBackupCard();
+    showToast('이 기기의 암호화 금고 설정이 삭제되었습니다.');
+  });
+}
+
+async function finalizeAndDownloadBackup(payload, baseFilename, metaType, toastLabel, metaPreview = {}) {
+  const canCrypto = typeof isCryptoVaultSupported === 'function' && isCryptoVaultSupported();
+  const hasVault = canCrypto && !!loadVaultKeyring();
+  const wantEncrypt = hasVault && getEncryptExportPref();
+
+  if (wantEncrypt) {
+    if (!isVaultUnlocked()) {
+      _pendingEncryptedExportJob = { payload, baseFilename, metaType, toastLabel, metaPreview };
+      _vaultDrawerMode = 'unlock';
+      _vaultUnlockMode = 'password';
+      renderVaultBackupCard();
+      const inp = document.getElementById('vaultUnlockSecretInp');
+      if (inp) {
+        inp.focus();
+        inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      showToast('암호화 백업을 위해 비밀번호(또는 복구키)로 금고를 잠금 해제해 주세요.');
+      return false;
+    }
+    try {
+      const envelope = await encryptBackupPayloadWithVault(payload, metaPreview);
+      const encFilename = baseFilename.replace(/\.txt$/i, '_암호화.txt');
+      const outStr = JSON.stringify(envelope);
+      downloadTextFile(encFilename, outStr);
+      saveBackupMeta({
+        lastExportedAt: payload.exportedAt,
+        lastExportFileName: encFilename,
+        lastExportType: metaType
+      });
+      refreshStorageStatusUI(false);
+      const kbStr = typeof formatStorageBytes === 'function' ? ` · ${formatStorageBytes(measureUtf8Bytes(outStr))}` : '';
+      showToast(`🔒 암호화 ${toastLabel}${kbStr}이 '${encFilename}' 파일로 저장되었습니다.`);
+      return true;
+    } catch (err) {
+      showToast(`암호화 백업 실패: ${err.message || '오류 발생'}`, { type: 'error', duration: 4800 });
+      return false;
+    }
+  }
+
+  if (hasVault && !wantEncrypt) {
+    if (!confirm('암호화가 꺼져 있습니다. 금융정보가 평문 .txt로 저장됩니다. 계속할까요?')) return false;
+  }
+  const plainStr = metaType === 'full' ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
+  downloadTextFile(baseFilename, plainStr);
+  saveBackupMeta({
+    lastExportedAt: payload.exportedAt,
+    lastExportFileName: baseFilename,
+    lastExportType: metaType
+  });
+  refreshStorageStatusUI(false);
+  showToast(`${toastLabel}이 '${baseFilename}' 파일로 저장되었습니다.`);
+  return true;
+}
+
+function renderEncryptedImportDecryptBox(envelope, fileName, fStamp) {
+  const box = document.getElementById('importDecryptBox');
+  if (!box) return;
+  const bTypeMap = {
+    smartview_full_v1: '통합 전체 백업',
+    smartview_settings_v1: '기본설정 백업',
+    smartview_transactions_v1: '데이터 백업'
+  };
+  const bLbl = bTypeMap[envelope.backupType] || (envelope.metaPreview && envelope.metaPreview.label) || '백업';
+  const rkHint = (envelope.slots && envelope.slots.recovery && envelope.slots.recovery.hint) || '';
+  const isRk = _pendingRestoreDecryptMode === 'recovery';
+  const curKr = typeof loadVaultKeyring === 'function' ? loadVaultKeyring() : null;
+  const showAdoptOpt = !curKr || curKr.vaultId !== envelope.vaultId;
+
+  document.getElementById('importTxFileInfo').innerHTML =
+    `<strong>🔒 ${escBackupHtml(fileName)}</strong> [암호화 ${escBackupHtml(bLbl)}]<br/>` +
+    `<span style="color:var(--col-asset);">${fStamp ? `백업 시점: ${escBackupHtml(fStamp)} · ` : ''}AES-256-GCM 2단 키${rkHint ? ` · 복구키 지원` : ''}</span>`;
+
+  box.classList.remove('is-decrypted');
+  box.style.display = '';
+  box.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:7px;">
+      <strong style="font-size:12px; color:var(--col-asset);">🔑 암호화 파일 복호화</strong>
+      <div class="vault-seg">
+        <button type="button" class="vault-seg-btn ${!isRk ? 'active' : ''}" data-imp-dmode="password">비밀번호로 풀기</button>
+        <button type="button" class="vault-seg-btn ${isRk ? 'active' : ''}" data-imp-dmode="recovery">복구키로 풀기</button>
+      </div>
+    </div>
+    ${isRk && rkHint ? `<div style="font-size:11px; color:var(--text-muted); margin-bottom:5px;">복구키 힌트: <code>${escBackupHtml(rkHint)}</code> (하이픈 생략·소문자 입력 가능)</div>` : ''}
+    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+      <input type="${isRk ? 'text' : 'password'}" id="importDecryptSecretInp" placeholder="${isRk ? '비상 복구키 입력 (SVRK-XXXX-...)' : '백업 비밀번호 입력'}" style="flex:1; min-width:180px; padding:6px 9px; font-size:12px; font-weight:700; border:1px solid var(--border-strong); border-radius:7px; background:var(--surface); color:var(--text);" />
+      <button type="button" class="btn-mini accent" id="importDoDecryptBtn" style="padding:6px 12px;">🔓 복호화 & 미리보기</button>
+    </div>
+    ${showAdoptOpt ? `
+      <label style="display:flex; align-items:center; gap:6px; margin-top:7px; font-size:11px; font-weight:700; color:var(--text-sub); cursor:pointer;">
+        <input type="checkbox" id="importAdoptVaultChk" checked style="width:auto;" />
+        <span>복구 시 이 백업의 암호화 금고(비밀번호·복구키)를 이 기기에도 자동 적용</span>
+      </label>
+    ` : ''}
+    <div id="importDecryptErrMsg" style="display:none; margin-top:6px; font-size:11.5px; font-weight:700; color:var(--col-expense);"></div>
+  `;
+
+  box.querySelectorAll('[data-imp-dmode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _pendingRestoreDecryptMode = btn.dataset.impDmode === 'recovery' ? 'recovery' : 'password';
+      renderEncryptedImportDecryptBox(envelope, fileName, fStamp);
+      const inp = document.getElementById('importDecryptSecretInp');
+      if (inp) inp.focus();
+    });
+  });
+
+  const runDecrypt = async () => {
+    const inp = document.getElementById('importDecryptSecretInp');
+    const btn = document.getElementById('importDoDecryptBtn');
+    const errEl = document.getElementById('importDecryptErrMsg');
+    const adoptChk = document.getElementById('importAdoptVaultChk');
+    const secret = inp ? inp.value : '';
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    if (btn) { btn.disabled = true; btn.textContent = '복호화 중…'; }
+    try {
+      const dec = await decryptBackupEnvelope(envelope, secret, _pendingRestoreDecryptMode);
+      const shouldAdopt = !!(adoptChk && adoptChk.checked);
+      _pendingAdoptedVault = shouldAdopt ? { keyringCandidate: dec.vaultKeyringCandidate, dekKey: dec.dekKey } : null;
+      const ok = previewParsedBackupPayload(dec.payload, fileName, fStamp, '🔓 복호화 완료');
+      if (ok) {
+        box.classList.add('is-decrypted');
+        box.innerHTML = `<div style="font-size:11.5px; font-weight:800; color:var(--col-income);">🔓 복호화 및 무결성(AES-GCM) 검증 완료${shouldAdopt ? ' · 복구 시 이 기기에 암호화 금고 자동 적용' : ''} — 아래 복구 버튼을 누르면 적용됩니다.</div>`;
+      }
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message || '복호화에 실패했습니다.';
+        errEl.style.display = '';
+      }
+      if (btn) { btn.disabled = false; btn.textContent = '🔓 복호화 & 미리보기'; }
+      if (inp) inp.focus();
+    }
+  };
+  const decBtn = box.querySelector('#importDoDecryptBtn');
+  if (decBtn) decBtn.addEventListener('click', runDecrypt);
+  const decInp = box.querySelector('#importDecryptSecretInp');
+  if (decInp) decInp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runDecrypt(); } });
+}
+
+function previewParsedBackupPayload(parsed, fileName, fStamp, badgePrefix = '') {
+  const modeWrap = document.getElementById('dataImportModeWrap');
+  const tagPref = badgePrefix ? `${badgePrefix} · ` : '';
+
+  if (parsed && parsed.type === 'smartview_full_v1' && parsed.state && typeof parsed.state === 'object') {
+    const testNorm = typeof normalizeLoadedState === 'function'
+      ? normalizeLoadedState(JSON.parse(JSON.stringify(parsed.state)))
+      : parsed.state;
+    if (!testNorm) {
+      pendingImportTxPayload = null;
+      pendingImportFileName = '';
+      if (modeWrap) modeWrap.style.display = 'none';
+      document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">통합 백업 데이터 구조가 올바르지 않습니다.</span>`;
+      document.getElementById('confirmImportTxBtn').disabled = true;
+      return false;
+    }
+    const txCnt = ALL_TX_TYPES.reduce((s, k) => s + ((testNorm[DATA_TX_META[k].key] || []).length), 0);
+    pendingImportTxPayload = parsed;
+    if (modeWrap) modeWrap.style.display = 'none';
+    document.getElementById('importTxFileInfo').innerHTML =
+      `<strong>${escBackupHtml(fileName)}</strong> [${tagPref}통합 전체 백업]<br/>` +
+      `<span style="color:var(--col-teal);">${fStamp ? `백업 시점: ${escBackupHtml(fStamp)} · ` : ''}거래 ${txCnt.toLocaleString('ko-KR')}건 · 금융사 ${(testNorm.accountHierarchy || []).length}개</span>`;
+    document.getElementById('confirmImportTxBtn').disabled = false;
+    return true;
+  }
+
+  if (parsed && parsed.type === 'smartview_settings_v1' && parsed.settings) {
+    const cfg = parsed.settings;
+    const secLabels = [];
+    if (cfg.categories) secLabels.push('분류');
+    if (Array.isArray(cfg.accountHierarchy) || Array.isArray(cfg.paymentHierarchy)) secLabels.push('계좌');
+    if (typeof cfg.rentConversionRate === 'number' && cfg.rentConversionRate >= 0) secLabels.push(`전환율 ${cfg.rentConversionRate}%`);
+    if (Array.isArray(cfg.users)) secLabels.push(`사용자 ${cfg.users.length}명`);
+    if (Array.isArray(cfg.subscriptions) && cfg.subscriptions.length) secLabels.push(`구독 ${cfg.subscriptions.length}건`);
+    if (cfg.taxCategoryRules || typeof cfg.annualSalaryOverride === 'number' || cfg.taxExtraInputs || (cfg.taxRates && typeof cfg.taxRates === 'object')) {
+      secLabels.push(cfg.taxRates && typeof cfg.taxRates === 'object' ? '연말정산·세율' : '연말정산');
+    }
+    if (!secLabels.length) {
+      pendingImportTxPayload = null;
+      if (modeWrap) modeWrap.style.display = 'none';
+      document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">복구할 기본설정 항목이 비어 있습니다.</span>`;
+      document.getElementById('confirmImportTxBtn').disabled = true;
+      return false;
+    }
+    pendingImportTxPayload = parsed;
+    if (modeWrap) modeWrap.style.display = 'none';
+    document.getElementById('importTxFileInfo').innerHTML = `<strong>${escBackupHtml(fileName)}</strong> [${tagPref}기본설정 백업]<br/><span style="color:var(--col-teal);">포함 항목: ${secLabels.join(' · ')}</span>`;
+    document.getElementById('confirmImportTxBtn').disabled = false;
+    return true;
+  }
+
+  if (parsed && parsed.type === 'smartview_transactions_v1' && parsed.data && typeof parsed.data === 'object') {
+    const includedTypes = ALL_TX_TYPES.filter(k => Array.isArray(parsed.data[k]));
+    if (!includedTypes.length) {
+      pendingImportTxPayload = null;
+      if (modeWrap) modeWrap.style.display = 'none';
+      document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">복구할 데이터 항목이 비어 있습니다.</span>`;
+      document.getElementById('confirmImportTxBtn').disabled = true;
+      return false;
+    }
+    pendingImportTxPayload = parsed;
+    if (modeWrap) modeWrap.style.display = '';
+    const summaryStr = includedTypes.map(k => `${DATA_TX_META[k].label} ${parsed.data[k].length}건`).join(' · ');
+    const periodStr = (parsed.period && parsed.period.label) ? ` [${escBackupHtml(parsed.period.label)}]` : '';
+    const hasMetaRates = parsed.meta && ((parsed.meta.taxRates && typeof parsed.meta.taxRates === 'object') || typeof parsed.meta.rentConversionRate === 'number');
+    const rateHint = hasMetaRates ? ' · 세율·기준비율 포함' : '';
+    document.getElementById('importTxFileInfo').innerHTML = `<strong>${escBackupHtml(fileName)}</strong> [${tagPref}데이터 백업]${periodStr}<br/><span style="color:var(--col-income);">${summaryStr}${rateHint}</span>`;
+    document.getElementById('confirmImportTxBtn').disabled = false;
+    return true;
+  }
+
+  pendingImportTxPayload = null;
+  if (modeWrap) modeWrap.style.display = 'none';
+  document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">오류: 올바른 가계자산관리앱 .txt 백업 파일이 아닙니다.</span>`;
+  document.getElementById('confirmImportTxBtn').disabled = true;
+  return false;
+}
+
 function initDataManagementModal() {
   const y = state.currentYear, m = state.currentMonth;
   if (!dataExpStartIso) dataExpStartIso = `${y}-${pad2(m)}-01`;
@@ -1157,6 +1786,10 @@ function initDataManagementModal() {
   document.getElementById('dataExpEndDisp').textContent = formatCompactDateDisplay(dataExpEndIso);
   pendingImportTxPayload = null;
   pendingImportFileName = '';
+  _vaultDrawerMode = null;
+  _pendingEncryptedExportJob = null;
+  resetRestoreDecryptState();
+  renderVaultBackupCard();
   document.getElementById('importTxFileInput').value = '';
   document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
   document.getElementById('confirmImportTxBtn').disabled = true;
@@ -1183,7 +1816,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.45',
+    appVersion: 'v37.46',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1206,18 +1839,15 @@ function updateFullBackupSummary() {
 
 const exportFullTxtBtnEl = document.getElementById('exportFullTxtBtn');
 if (exportFullTxtBtnEl) {
-  exportFullTxtBtnEl.addEventListener('click', () => {
+  exportFullTxtBtnEl.addEventListener('click', async () => {
     const payload = buildFullBackupPayload();
     const stamp = getBackupDateTimeStamp();
     const filename = `smartview_통합백업_${stamp}.txt`;
-    downloadTextFile(filename, JSON.stringify(payload));
-    saveBackupMeta({
-      lastExportedAt: payload.exportedAt,
-      lastExportFileName: filename,
-      lastExportType: 'full'
+    await finalizeAndDownloadBackup(payload, filename, 'full', `통합 백업(${payload.summary.txCount}건)`, {
+      label: '통합 전체 백업',
+      txCount: payload.summary.txCount,
+      acctCount: payload.summary.acctCount
     });
-    refreshStorageStatusUI(false);
-    showToast(`통합 백업(${payload.summary.txCount}건)이 '${filename}' 파일로 저장되었습니다.`);
   });
 }
 
@@ -1370,7 +2000,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.45',
+    appVersion: 'v37.46',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -1603,7 +2233,7 @@ document.querySelectorAll('#dataExportSetPills .data-cat-pill').forEach(btn => {
   });
 });
 
-document.getElementById('exportSettingsTxtBtn').addEventListener('click', () => {
+document.getElementById('exportSettingsTxtBtn').addEventListener('click', async () => {
   if (!selectedSettingsCats.size) { showToast('백업할 기본설정 항목을 1개 이상 선택하세요.'); return; }
   const payload = buildSettingsBackupPayload(selectedSettingsCats);
   const secs = payload.includedSections || [];
@@ -1612,10 +2242,9 @@ document.getElementById('exportSettingsTxtBtn').addEventListener('click', () => 
     : secs.map(k => SETTINGS_SECTION_LABELS[k] || k).join('_');
   const stamp = getBackupDateTimeStamp();
   const filename = `smartview_기본설정_${tag}_${stamp}.txt`;
-  downloadTextFile(filename, JSON.stringify(payload, null, 2));
-  saveBackupMeta({ lastExportedAt: payload.exportedAt, lastExportFileName: filename, lastExportType: 'settings' });
-  refreshStorageStatusUI(false);
-  showToast(`기본설정(${tag})이 '${filename}' 파일로 백업되었습니다.`);
+  await finalizeAndDownloadBackup(payload, filename, 'settings', `기본설정(${tag})`, {
+    label: `기본설정(${tag})`
+  });
 });
 
 /* ---- 2) 입력데이터값 입력분류별·기간별 .txt 내보내기 / 복원 ---- */
@@ -1731,7 +2360,7 @@ document.getElementById('dataExpEndBtn').addEventListener('click', () => {
   });
 });
 
-document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
+document.getElementById('exportTxTxtBtn').addEventListener('click', async () => {
   if (!selectedExportCats.size) { showToast('내보낼 입력분류를 1개 이상 선택하세요.'); return; }
   const { range, data, counts, total } = collectFilteredExportData();
   const catsArr = ALL_TX_TYPES.filter(k => selectedExportCats.has(k));
@@ -1842,7 +2471,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.45',
+    appVersion: 'v37.46',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -1854,10 +2483,10 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', () => {
 
   const nowStamp = getBackupDateTimeStamp();
   const filename = `smartview_입력데이터_${catTag}_${range.tag}_${nowStamp}.txt`;
-  downloadTextFile(filename, JSON.stringify(payload, null, 2));
-  saveBackupMeta({ lastExportedAt: payload.exportedAt, lastExportFileName: filename, lastExportType: 'data' });
-  refreshStorageStatusUI(false);
-  showToast(`입력데이터 ${total}건이 '${filename}' 파일로 저장되었습니다.`);
+  await finalizeAndDownloadBackup(payload, filename, 'data', `입력데이터 ${total}건`, {
+    label: `입력데이터(${catTag})`,
+    txCount: total
+  });
 });
 
 document.getElementById('pickImportTxFileBtn').addEventListener('click', () => {
@@ -1868,6 +2497,8 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
   pendingImportFileName = file.name || '';
+  pendingImportTxPayload = null;
+  resetRestoreDecryptState();
   const modeWrap = document.getElementById('dataImportModeWrap');
   const reader = new FileReader();
   reader.onload = () => {
@@ -1875,79 +2506,20 @@ document.getElementById('importTxFileInput').addEventListener('change', e => {
       const parsed = JSON.parse(String(reader.result || ''));
       const fStamp = parseBackupTimestampFromFilename(file.name) || formatLocalDateTime(parsed && parsed.exportedAt, true) || '';
 
-      if (parsed && parsed.type === 'smartview_full_v1' && parsed.state && typeof parsed.state === 'object') {
-        const testNorm = typeof normalizeLoadedState === 'function'
-          ? normalizeLoadedState(JSON.parse(JSON.stringify(parsed.state)))
-          : parsed.state;
-        if (!testNorm) {
-          pendingImportTxPayload = null;
-          pendingImportFileName = '';
-          if (modeWrap) modeWrap.style.display = 'none';
-          document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">통합 백업 데이터 구조가 올바르지 않습니다.</span>`;
-          document.getElementById('confirmImportTxBtn').disabled = true;
-          return;
-        }
-        const txCnt = ALL_TX_TYPES.reduce((s, k) => s + ((testNorm[DATA_TX_META[k].key] || []).length), 0);
-        pendingImportTxPayload = parsed;
+      if (typeof isEncryptedBackupEnvelope === 'function' && isEncryptedBackupEnvelope(parsed)) {
+        _pendingEncryptedEnvelope = parsed;
         if (modeWrap) modeWrap.style.display = 'none';
-        document.getElementById('importTxFileInfo').innerHTML =
-          `<strong>${escBackupHtml(file.name)}</strong> [통합 전체 백업]<br/>` +
-          `<span style="color:var(--col-teal);">${fStamp ? `백업 시점: ${fStamp} · ` : ''}거래 ${txCnt.toLocaleString('ko-KR')}건 · 금융사 ${(testNorm.accountHierarchy || []).length}개</span>`;
-        document.getElementById('confirmImportTxBtn').disabled = false;
+        document.getElementById('confirmImportTxBtn').disabled = true;
+        renderEncryptedImportDecryptBox(parsed, file.name, fStamp);
+        const inp = document.getElementById('importDecryptSecretInp');
+        if (inp) inp.focus();
         return;
       }
 
-      if (parsed && parsed.type === 'smartview_settings_v1' && parsed.settings) {
-        const cfg = parsed.settings;
-        const secLabels = [];
-        if (cfg.categories) secLabels.push('분류');
-        if (Array.isArray(cfg.accountHierarchy) || Array.isArray(cfg.paymentHierarchy)) secLabels.push('계좌');
-        if (typeof cfg.rentConversionRate === 'number' && cfg.rentConversionRate >= 0) secLabels.push(`전환율 ${cfg.rentConversionRate}%`);
-        if (Array.isArray(cfg.users)) secLabels.push(`사용자 ${cfg.users.length}명`);
-        if (Array.isArray(cfg.subscriptions) && cfg.subscriptions.length) secLabels.push(`구독 ${cfg.subscriptions.length}건`);
-        if (cfg.taxCategoryRules || typeof cfg.annualSalaryOverride === 'number' || cfg.taxExtraInputs || (cfg.taxRates && typeof cfg.taxRates === 'object')) {
-          secLabels.push(cfg.taxRates && typeof cfg.taxRates === 'object' ? '연말정산·세율' : '연말정산');
-        }
-        if (!secLabels.length) {
-          pendingImportTxPayload = null;
-          if (modeWrap) modeWrap.style.display = 'none';
-          document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">복구할 기본설정 항목이 비어 있습니다.</span>`;
-          document.getElementById('confirmImportTxBtn').disabled = true;
-          return;
-        }
-        pendingImportTxPayload = parsed;
-        if (modeWrap) modeWrap.style.display = 'none';
-        document.getElementById('importTxFileInfo').innerHTML = `<strong>${escBackupHtml(file.name)}</strong> [기본설정 백업]<br/><span style="color:var(--col-teal);">포함 항목: ${secLabels.join(' · ')}</span>`;
-        document.getElementById('confirmImportTxBtn').disabled = false;
-        return;
-      }
-
-      if (parsed && parsed.type === 'smartview_transactions_v1' && parsed.data && typeof parsed.data === 'object') {
-        const includedTypes = ALL_TX_TYPES.filter(k => Array.isArray(parsed.data[k]));
-        if (!includedTypes.length) {
-          pendingImportTxPayload = null;
-          if (modeWrap) modeWrap.style.display = 'none';
-          document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">복구할 데이터 항목이 비어 있습니다.</span>`;
-          document.getElementById('confirmImportTxBtn').disabled = true;
-          return;
-        }
-        pendingImportTxPayload = parsed;
-        if (modeWrap) modeWrap.style.display = '';
-        const summaryStr = includedTypes.map(k => `${DATA_TX_META[k].label} ${parsed.data[k].length}건`).join(' · ');
-        const periodStr = (parsed.period && parsed.period.label) ? ` [${parsed.period.label}]` : '';
-        const hasMetaRates = parsed.meta && ((parsed.meta.taxRates && typeof parsed.meta.taxRates === 'object') || typeof parsed.meta.rentConversionRate === 'number');
-        const rateHint = hasMetaRates ? ' · 세율·기준비율 포함' : '';
-        document.getElementById('importTxFileInfo').innerHTML = `<strong>${escBackupHtml(file.name)}</strong> [데이터 백업]${periodStr}<br/><span style="color:var(--col-income);">${summaryStr}${rateHint}</span>`;
-        document.getElementById('confirmImportTxBtn').disabled = false;
-        return;
-      }
-
-      pendingImportTxPayload = null;
-      if (modeWrap) modeWrap.style.display = 'none';
-      document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">오류: 올바른 가계자산관리앱 .txt 백업 파일이 아닙니다.</span>`;
-      document.getElementById('confirmImportTxBtn').disabled = true;
+      previewParsedBackupPayload(parsed, file.name, fStamp, '');
     } catch (err) {
       pendingImportTxPayload = null;
+      resetRestoreDecryptState();
       if (modeWrap) modeWrap.style.display = 'none';
       document.getElementById('importTxFileInfo').innerHTML = `<span style="color:var(--col-expense);">파일 읽기 오류: 올바른 .txt 백업 파일인지 확인하세요.</span>`;
       document.getElementById('confirmImportTxBtn').disabled = true;
@@ -2009,8 +2581,13 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     if (typeof resetGenEditMode === 'function') resetGenEditMode();
     renderAll();
 
+    if (_pendingAdoptedVault && typeof adoptVaultKeyringAndSession === 'function') {
+      adoptVaultKeyringAndSession(_pendingAdoptedVault.keyringCandidate, _pendingAdoptedVault.dekKey);
+    }
     pendingImportTxPayload = null;
     pendingImportFileName = '';
+    resetRestoreDecryptState();
+    renderVaultBackupCard();
     document.getElementById('importTxFileInput').value = '';
     document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
     document.getElementById('confirmImportTxBtn').disabled = true;
@@ -2051,8 +2628,13 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
         restoredAppVersion: setVer
       });
     }
+    if (_pendingAdoptedVault && typeof adoptVaultKeyringAndSession === 'function') {
+      adoptVaultKeyringAndSession(_pendingAdoptedVault.keyringCandidate, _pendingAdoptedVault.dekKey);
+    }
     pendingImportTxPayload = null;
     pendingImportFileName = '';
+    resetRestoreDecryptState();
+    renderVaultBackupCard();
     document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
     document.getElementById('confirmImportTxBtn').disabled = true;
     updateFullBackupSummary();
@@ -2328,8 +2910,13 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
       restoredAppVersion: (pendingImportTxPayload && pendingImportTxPayload.appVersion) || ''
     });
   }
+  if (_pendingAdoptedVault && typeof adoptVaultKeyringAndSession === 'function') {
+    adoptVaultKeyringAndSession(_pendingAdoptedVault.keyringCandidate, _pendingAdoptedVault.dekKey);
+  }
   pendingImportTxPayload = null;
   pendingImportFileName = '';
+  resetRestoreDecryptState();
+  renderVaultBackupCard();
   document.getElementById('importTxFileInfo').textContent = '선택된 파일 없음 (.txt 백업 파일을 선택하세요)';
   document.getElementById('confirmImportTxBtn').disabled = true;
   const modeWrap = document.getElementById('dataImportModeWrap');

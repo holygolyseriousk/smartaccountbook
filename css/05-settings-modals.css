@@ -4355,3 +4355,182 @@
   gap: 5px;
   min-width: 0;
 }
+
+/* ================= v37.46: 2단 키(DEK/KEK) + 복구키 백업 암호화 금고 UI ================= */
+.vault-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--col-asset);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.vault-card.is-active {
+  border-left-color: var(--col-income);
+}
+.vault-card.is-plain-warn {
+  border-left-color: var(--col-debt);
+}
+.vault-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.vault-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text);
+}
+.vault-status-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.vault-status-pill.unlocked {
+  color: var(--col-income);
+  background: color-mix(in srgb, var(--col-income) 13%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--col-income) 40%, var(--border));
+}
+.vault-status-pill.locked {
+  color: var(--col-debt);
+  background: color-mix(in srgb, var(--col-debt) 13%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--col-debt) 40%, var(--border));
+}
+.vault-status-pill.unset {
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.vault-actions-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.vault-enc-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vault-enc-toggle.on {
+  background: var(--col-income);
+  border-color: var(--col-income);
+  color: #fff;
+}
+.vault-sub-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 5px;
+  line-height: 1.45;
+}
+.vault-drawer {
+  margin-top: 9px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vault-input-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+@media (max-width: 560px) {
+  .vault-input-row {
+    grid-template-columns: 1fr;
+  }
+}
+.vault-field label {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--text-sub);
+  margin-bottom: 3px;
+}
+.vault-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+}
+.vault-recovery-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--col-debt) 8%, var(--surface));
+  border: 1.5px solid color-mix(in srgb, var(--col-debt) 55%, var(--border));
+}
+.vault-recovery-code {
+  margin: 7px 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text);
+  letter-spacing: 0.04em;
+  word-break: break-all;
+  text-align: center;
+  user-select: all;
+}
+.vault-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.vault-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 800;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vault-seg-btn.active {
+  background: var(--col-asset);
+  color: #fff;
+}
+.vault-decrypt-box {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--col-asset) 45%, var(--border));
+  border-left: 3.5px solid var(--col-asset);
+}
+.vault-decrypt-box.is-decrypted {
+  border-color: color-mix(in srgb, var(--col-income) 45%, var(--border));
+  border-left-color: var(--col-income);
+}

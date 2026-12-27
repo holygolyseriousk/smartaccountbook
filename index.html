@@ -7,15 +7,15 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="자산관리" />
-  <title>가계자산관리앱 v37.45</title>
+  <title>가계자산관리앱 v37.46</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.45" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.45" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.45" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.45" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.45" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.45" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.46" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.46" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.46" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.46" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.46" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.46" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.45</span>
+      <span class="version-text">v37.46</span>
     </div>
   </header>
 
@@ -2183,8 +2183,11 @@
           <button type="button" class="data-sub-tab" data-dsub="reset">초기화</button>
         </div>
 
-        <!-- 4-1. 백업 (통합 전체 .txt 백업 + 구형 분할 백업 접이식) (v37.14) -->
+        <!-- 4-1. 백업 (2단 키·복구키 암호화 금고 + 통합 전체 .txt 백업 + 구형 분할 백업) (v37.46) -->
         <div id="data-sub-backup" class="data-subpanel active">
+          <!-- 2단 키(DEK/KEK) + 복구키 암호화 금고 패널 (v37.46) -->
+          <div id="vaultBackupCardSlot"></div>
+
           <!-- 통합 전체 백업 (v37.14) -->
           <div class="cat-editor-box" style="margin-bottom:10px; border-left:3px solid var(--col-teal);">
             <div style="font-size:13.5px; font-weight:800; margin-bottom:4px;">통합 전체 .txt 백업 (설정 + 데이터)</div>
@@ -2279,6 +2282,8 @@
               <div id="importTxFileInfo" class="data-file-info">선택된 파일 없음 (.txt 백업 파일을 선택하세요)</div>
               <button type="button" id="pickImportTxFileBtn" class="btn-mini accent">.txt 파일 선택</button>
             </div>
+
+            <div id="importDecryptBox" class="vault-decrypt-box" style="display:none;"></div>
 
             <div class="field" id="dataImportModeWrap" style="margin-bottom:9px; display:none;">
               <label>데이터 복구 방식</label>
@@ -2550,20 +2555,21 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.45"></script>
-  <script src="js/02-ledger-utils.js?v=37.45"></script>
-  <script src="js/03-dashboard.js?v=37.45"></script>
-  <script src="js/04-analysis.js?v=37.45"></script>
-  <script src="js/05-invest.js?v=37.45"></script>
-  <script src="js/06-input-expense.js?v=37.45"></script>
-  <script src="js/07-input-income-payroll.js?v=37.45"></script>
-  <script src="js/08-input-asset-debt.js?v=37.45"></script>
-  <script src="js/09-input-securities.js?v=37.45"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.45"></script>
-  <script src="js/11-settings-user-data.js?v=37.45"></script>
-  <script src="js/13-cashflow.js?v=37.45"></script>
-  <script src="js/14-debt-analysis.js?v=37.45"></script>
-  <script src="js/15-fire-insights.js?v=37.45"></script>
-  <script src="js/12-app-init.js?v=37.45"></script>
+  <script src="js/01-state.js?v=37.46"></script>
+  <script src="js/02-ledger-utils.js?v=37.46"></script>
+  <script src="js/03-dashboard.js?v=37.46"></script>
+  <script src="js/04-analysis.js?v=37.46"></script>
+  <script src="js/05-invest.js?v=37.46"></script>
+  <script src="js/06-input-expense.js?v=37.46"></script>
+  <script src="js/07-input-income-payroll.js?v=37.46"></script>
+  <script src="js/08-input-asset-debt.js?v=37.46"></script>
+  <script src="js/09-input-securities.js?v=37.46"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.46"></script>
+  <script src="js/16-crypto-vault.js?v=37.46"></script>
+  <script src="js/11-settings-user-data.js?v=37.46"></script>
+  <script src="js/13-cashflow.js?v=37.46"></script>
+  <script src="js/14-debt-analysis.js?v=37.46"></script>
+  <script src="js/15-fire-insights.js?v=37.46"></script>
+  <script src="js/12-app-init.js?v=37.46"></script>
 </body>
 </html>
