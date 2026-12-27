@@ -40,22 +40,36 @@ function getCashflowBasePool(asOfIso) {
   const cutoff = asOfIso || (typeof getTodayISO === 'function' ? getTodayISO() : '2026-12-20');
   const cmaAccounts = [];
 
-  // 1) Securities CMA cash from assetDetails (ast_sec)
-  (state.assetDetails || []).forEach(grp => {
-    if (grp.catId !== 'ast_sec' && grp.type !== 'securities') return;
-    const meta = grp.accountMeta || {};
-    Object.entries(meta).forEach(([k, m]) => {
+  // 1) Securities CMA cash strictly as of `cutoff` (v37.48: 미래 월 조회 시 미래 거래가 기준 잔고에 미리 섞이는 버그 수정)
+  if (typeof computeSecuritiesCashByAccountAsOf === 'function') {
+    const { secCashMap } = computeSecuritiesCashByAccountAsOf(cutoff);
+    Object.entries(secCashMap || {}).forEach(([k, entry]) => {
       if (/CMA/i.test(k)) {
-        const [inst, acct] = k.split('|');
         cmaAccounts.push({
           key: k,
-          label: `${inst || ''} ${acct || ''}`.trim(),
-          balance: Math.round(Number(m && m.cash) || 0),
+          label: `${entry.institution || ''} ${entry.account || ''}`.trim(),
+          balance: Math.round(Number(entry.cash) || 0),
           source: 'sec_cma'
         });
       }
     });
-  });
+  } else {
+    (state.assetDetails || []).forEach(grp => {
+      if (grp.catId !== 'ast_sec' && grp.type !== 'securities') return;
+      const meta = grp.accountMeta || {};
+      Object.entries(meta).forEach(([k, m]) => {
+        if (/CMA/i.test(k)) {
+          const [inst, acct] = k.split('|');
+          cmaAccounts.push({
+            key: k,
+            label: `${inst || ''} ${acct || ''}`.trim(),
+            balance: Math.round(Number(m && m.cash) || 0),
+            source: 'sec_cma'
+          });
+        }
+      });
+    });
+  }
 
   // 2) Linked liquid accounts (입출금/CMA)
   if (typeof computeLinkedCashAccountsAsOf === 'function') {
@@ -323,6 +337,97 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     } else {
       slot.incomes.push(item);
       slot.incomeSum += amt;
+    }
+  });
+
+  // 1-B) Securities deposit/withdraw transfers (v37.48 방식 A: ISA·증권 계좌 입출금 상세 표시 및 예상 잔고 반영)
+  (state.secTransactions || []).forEach(tx => {
+    if (!tx || !(tx.date || '').startsWith(curYM)) return;
+    if (tx.txType !== 'deposit' && tx.txType !== 'withdraw') return;
+    if (tx.isAutoPair) return; // 증권↔증권 내부 이체 자동 페어 중복 방지
+    if (typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx)) return; // 연금수령은 위 1)에서 이미 집계
+    const d = Number(tx.date.slice(8, 10));
+    const amt = Math.round(Number(tx.amount) || 0);
+    if (!(amt > 0) || d < 1 || d > maxD) return;
+
+    const instStr = String(tx.institution || '').trim();
+    const acctStr = String(tx.account || '').trim();
+    const cBank = String(tx.counterBank || '').trim();
+    const cAcct = String(tx.counterAccount || '').trim();
+    const hasCounter = !!(cBank && cAcct);
+    const isTargetCma = /CMA/i.test(`${instStr}|${acctStr}`);
+    const isCounterCma = hasCounter && /CMA/i.test(`${cBank}|${cAcct}`);
+    const isFuture = tx.date > todayIso;
+    const pref = isFuture ? '(예) ' : '';
+    const memoTxt = String(tx.memo || '').trim();
+    const slot = byDay(d);
+
+    // 방향 결정: CMA↔CMA 내부이체는 잔고 영향 없음, 비CMA(ISA·연금·주식) 입금은 출금(-), 출금은 입금(+)
+    let dir = tx.txType === 'deposit' ? 'out' : 'in';
+    let affectsCash = hasCounter;
+    let title = '';
+    let sub = '';
+
+    if (isTargetCma && isCounterCma) {
+      dir = tx.txType === 'deposit' ? 'in' : 'out';
+      affectsCash = false;
+      title = `${pref}CMA 내부이체 (${instStr} ${acctStr})`.trim();
+      sub = `${cBank} ${cAcct} ↔ ${instStr} ${acctStr} · 잔고 미변동${memoTxt ? ` | ${memoTxt}` : ''}`;
+    } else if (isTargetCma && !isCounterCma) {
+      // 증권 CMA 기준 직접 입출금 (외부 은행 ↔ CMA)
+      if (tx.txType === 'deposit') {
+        dir = 'in';
+        title = `${pref}증권이체 입금 → ${instStr} ${acctStr}`.trim();
+        sub = (hasCounter ? `출금계좌: ${cBank} ${cAcct}` : '출처 계좌 미지정') + (memoTxt ? ` | ${memoTxt}` : '');
+      } else {
+        dir = 'out';
+        title = `${pref}증권이체 출금 ← ${instStr} ${acctStr}`.trim();
+        sub = (hasCounter ? `입금계좌: ${cBank} ${cAcct}` : '입금 계좌 미지정') + (memoTxt ? ` | ${memoTxt}` : '');
+      }
+      if (!hasCounter) {
+        affectsCash = false;
+        sub += ' · 잔고 미반영';
+      }
+    } else {
+      // ISA · 연금 · 일반 주식계좌 입출금
+      if (tx.txType === 'deposit') {
+        dir = 'out';
+        title = `${pref}증권이체 출금 → ${instStr} ${acctStr}`.trim();
+        sub = (hasCounter ? `출금계좌: ${cBank} ${cAcct}` : '출처 계좌 미지정 · 잔고 미반영') + (memoTxt ? ` | ${memoTxt}` : '');
+      } else {
+        dir = 'in';
+        title = `${pref}증권이체 입금 ← ${instStr} ${acctStr}`.trim();
+        sub = (hasCounter ? `입금계좌: ${cBank} ${cAcct}` : '입금 계좌 미지정 · 잔고 미반영') + (memoTxt ? ` | ${memoTxt}` : '');
+      }
+      if (!hasCounter) affectsCash = false;
+    }
+
+    const cfItem = {
+      id: tx.id,
+      date: tx.date,
+      title,
+      sub,
+      amount: amt,
+      user: tx.user || primaryUser,
+      kind: dir === 'out' ? 'sec_transfer_out' : 'sec_transfer_in',
+      isProjected: isFuture,
+      affectsCash
+    };
+
+    if (dir === 'out') {
+      if (isFuture) {
+        if (cfLayerState.confirmed) { slot.projExpenses.push(cfItem); slot.projExpenseSum += amt; }
+      } else {
+        slot.expenses.push(cfItem);
+        slot.expenseSum += amt;
+      }
+    } else {
+      if (isFuture) {
+        if (cfLayerState.incomeProj) { slot.projIncomes.push(cfItem); slot.projIncomeSum += amt; }
+      } else {
+        slot.incomes.push(cfItem);
+        slot.incomeSum += amt;
+      }
     }
   });
 
@@ -1166,7 +1271,7 @@ function renderCashflowCalendarTab() {
       <div class="cf-kpi-grid">
         <div class="cf-kpi-card" style="--cf-col: var(--col-teal);">
           <div class="cf-kpi-lbl" style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
-            <span>기준 CMA 잔고 (${pool.cmaAccounts.length}개)</span>
+            <span title="${cfEsc(pool.cmaAccounts.map(a => `${a.label}: ${fmtNum(a.balance)}원`).join(' / ') + ` (기준일 ${model.todayIso})`)}">기준 CMA 잔고 (${pool.cmaAccounts.length}개)</span>
             <span style="font-size:10px; color:var(--text-muted); font-weight:700;">비상금 버퍼</span>
           </div>
           <div class="cf-kpi-val" style="color:var(--col-teal);">${fmtNum(pool.cmaTotal)}원</div>

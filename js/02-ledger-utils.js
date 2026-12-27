@@ -1125,6 +1125,128 @@ function recomputeDepositMaturityAndInterest() {
   state.autoDepositInterestTxs = autoInterests;
 }
 
+/* ---- v37.48: 기준일(asOf) 기준 증권·CMA 예수금 순수 계산 (state 미변경 · 현금흐름 미래누수 방지) ---- */
+function computeSecuritiesCashByAccountAsOf(cutoffIso) {
+  const secCashMap = {};
+  const penCashMap = {};
+  const invAccts = Array.isArray(state.investAccounts) ? state.investAccounts : [];
+  invAccts.forEach(acc => {
+    if (!acc) return;
+    const k = `${acc.institution}|${acc.account}`;
+    const entry = {
+      institution: acc.institution || '',
+      account: acc.account || '',
+      cash: Number(acc.baseCash) || 0,
+      groupCatId: acc.groupCatId || 'ast_sec'
+    };
+    if (entry.groupCatId === 'ast_pen') penCashMap[k] = entry;
+    else secCashMap[k] = entry;
+  });
+
+  const sortedTxs = (state.secTransactions || []).slice().sort((a, b) => {
+    const ad = (a && a.date) || '';
+    const bd = (b && b.date) || '';
+    if (ad !== bd) return ad.localeCompare(bd);
+    return ((a && a.createdAt) || 0) - ((b && b.createdAt) || 0);
+  });
+
+  sortedTxs.forEach(tx => {
+    if (!tx) return;
+    if (cutoffIso && tx.date && tx.date > cutoffIso) return;
+    const acctKey = `${tx.institution}|${tx.account}`;
+    const accInfo = invAccts.find(a => a && a.institution === tx.institution && a.account === tx.account);
+    const groupCatId = tx.groupCatId || (accInfo ? accInfo.groupCatId : 'ast_sec');
+    const targetMap = groupCatId === 'ast_pen' ? penCashMap : secCashMap;
+    if (!targetMap[acctKey]) {
+      targetMap[acctKey] = {
+        institution: tx.institution || '',
+        account: tx.account || '',
+        cash: 0,
+        groupCatId
+      };
+    }
+    const entry = targetMap[acctKey];
+
+    if (tx.txType === 'deposit') {
+      entry.cash += Number(tx.amount) || 0;
+      return;
+    }
+    if (tx.txType === 'withdraw') {
+      entry.cash -= Number(tx.amount) || 0;
+      return;
+    }
+    if (tx.txType === 'dividend') {
+      entry.cash += Number(tx.amount) || 0;
+      return;
+    }
+    const qty = Number(tx.qty) || 0;
+    const price = Number(tx.price) || 0;
+    const tradeAmt = Number(tx.amount) || Math.round(qty * price);
+    const feeKrw = Number(tx.fee) || 0;
+    const taxKrw = Number(tx.tax) || 0;
+    if (tx.txType === 'buy') {
+      entry.cash -= (tradeAmt + feeKrw);
+    } else if (tx.txType === 'sell') {
+      entry.cash += Math.max(0, tradeAmt - feeKrw - taxKrw);
+    }
+  });
+
+  const applyExt = (inst, acct, delta) => {
+    if (!inst || !acct || !delta) return;
+    const acctKey = `${inst}|${acct}`;
+    const accInfo = invAccts.find(a => a && a.institution === inst && a.account === acct);
+    if (!accInfo) return;
+    const targetMap = accInfo.groupCatId === 'ast_pen' ? penCashMap : secCashMap;
+    if (!targetMap[acctKey]) return;
+    targetMap[acctKey].cash += delta;
+  };
+
+  (state.incomeTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || (cutoffIso && tx.date > cutoffIso)) return;
+    applyExt((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
+  });
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
+    if (tx.syncAccountBalance === false) return;
+    const inst = (tx.payInst || '').trim();
+    const acct = (tx.payProd || '').trim();
+    if (!cutoffIso || tx.date <= cutoffIso) {
+      applyExt(inst, acct, -(Number(tx.netAmount) || 0));
+    }
+    if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
+      const cInfo = getExpenseCancellationInfo(tx);
+      if (cInfo.isCancelled && cInfo.cancelDate && (!cutoffIso || cInfo.cancelDate <= cutoffIso) && cInfo.cancelAmount > 0) {
+        applyExt(inst, acct, cInfo.cancelAmount);
+      }
+    }
+  });
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || !tx.isCardBillPayment || !tx.date || (cutoffIso && tx.date > cutoffIso)) return;
+    applyExt((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+  });
+  (state.fxTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || (cutoffIso && tx.date > cutoffIso) || tx.action === 'snapshot') return;
+    if (!tx.counterBank || !tx.counterAccount) return;
+    const krw = Math.max(0, Number(tx.krwAmt) || 0);
+    if (krw <= 0) return;
+    applyExt(tx.counterBank.trim(), tx.counterAccount.trim(), tx.action === 'sell' ? krw : -krw);
+  });
+  if (typeof collectDepositCashPayoutsAsOf === 'function') {
+    collectDepositCashPayoutsAsOf(cutoffIso, null).forEach(p => applyExt(p.bank, p.account, p.amount));
+  }
+  if (typeof collectVoucherRedeemCashInflowsAsOf === 'function') {
+    collectVoucherRedeemCashInflowsAsOf(cutoffIso, null).forEach(p => applyExt(p.bank, p.account, p.amount));
+  }
+  if (typeof collectDepositAndInstallmentCashOutflowsAsOf === 'function') {
+    collectDepositAndInstallmentCashOutflowsAsOf(cutoffIso, null).forEach(p => applyExt(p.bank, p.account, -p.amount));
+  }
+  if (typeof collectLoanCashFlowsAsOf === 'function') {
+    collectLoanCashFlowsAsOf(cutoffIso, null).forEach(p => applyExt(p.bank, p.account, p.delta));
+  }
+
+  return { secCashMap, penCashMap };
+}
+
 function recomputeSecuritiesFromLedger() {
   const secGroup = (state.assetDetails || []).find(g => g.catId === 'ast_sec');
   const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
