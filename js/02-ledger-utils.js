@@ -5568,7 +5568,7 @@ function notifySafeIntClamp() {
 
 function pad2(n) { return String(n).padStart(2, '0'); }
 function ymKey(y, m) { return `${y}-${pad2(m)}`; }
-function fmtNum(n) { return Math.round(n).toLocaleString('ko-KR'); }
+function fmtNum(n) { const v = Number(n); return Number.isFinite(v) ? Math.round(v).toLocaleString('ko-KR') : '0'; }
 
 function parseNum(val) {
   const cleaned = String(val ?? '').replace(/,/g, '').trim();
@@ -5638,8 +5638,10 @@ function bindCommaInputs() {
   });
 }
 function fmtCompact(v) {
-  const abs = Math.abs(v);
-  const sign = v < 0 ? '-' : '';
+  const num = Number(v);
+  if (!Number.isFinite(num)) return '0';
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
   if (abs >= 100000000) return `${sign}${(abs / 100000000).toFixed(2)}억`;
   if (abs >= 10000) return `${sign}${Math.round(abs / 10000).toLocaleString('ko-KR')}만`;
   return `${sign}${fmtNum(abs)}`;

@@ -1856,13 +1856,46 @@ function simulateReLinkedPureFin(cfg, reSnap, liqAssets, autoBuckets, dcNps, buc
     });
   }
 
+  // v37.47: runFullRetirementSimulation()과 동일한 계좌별 출금·배당 요약 필드 포함 (NaN 및 정액출금 크래시 방지)
+  const { projAtRetire, totalAnnualBucketAdd, divAtRetire } = bucketProj || { projAtRetire: {}, totalAnnualBucketAdd: 0, divAtRetire: {} };
+  const drawAtRetire = {};
+  FIRE_BUCKET_KEYS.forEach(k => {
+    const bCfg = (cfg.buckets && cfg.buckets[k]) || { rate: 5, drawRate: 4, startAge: cfg.retireAge };
+    const dr = (Number(bCfg.drawRate) || 0) / 100;
+    drawAtRetire[k] = Math.round((projAtRetire[k] || 0) * dr);
+  });
+  const privateTaxableAnnual = ((cfg.buckets && cfg.buckets.genIrp && cfg.buckets.genIrp.startAge <= cfg.retireAge) ? drawAtRetire.genIrp : 0)
+    + ((cfg.buckets && cfg.buckets.penSav && cfg.buckets.penSav.startAge <= cfg.retireAge) ? drawAtRetire.penSav : 0);
+  const taxFreeOrReducedAnnual = ((cfg.buckets && cfg.buckets.penSavNonTax && cfg.buckets.penSavNonTax.startAge <= cfg.retireAge) ? drawAtRetire.penSavNonTax : 0)
+    + ((cfg.buckets && cfg.buckets.dcSeed && cfg.buckets.dcSeed.startAge <= cfg.retireAge) ? drawAtRetire.dcSeed : 0)
+    + ((cfg.buckets && cfg.buckets.sevIrp && cfg.buckets.sevIrp.startAge <= cfg.retireAge) ? drawAtRetire.sevIrp : 0)
+    + ((cfg.buckets && cfg.buckets.isa && cfg.buckets.isa.startAge <= cfg.retireAge) ? drawAtRetire.isa : 0);
+  const bridgeActiveDivAnnual = FIRE_BUCKET_KEYS.reduce((s, k) => {
+    return s + ((cfg.buckets && cfg.buckets[k] && cfg.buckets[k].startAge <= cfg.retireAge) ? (divAtRetire[k] || 0) : 0);
+  }, 0);
+  const effRentPost = (reEvent && reEvent.mode === 'rental') ? (Number(reEvent.netMonthlyRentPost) || 0) : 0;
+  const bridgeMonthlyIn = Math.round((privateTaxableAnnual + taxFreeOrReducedAnnual) / 12) + effRentPost + effExtraOther + effDivManual;
+  const post65PrivateAnnual = drawAtRetire.genIrp + drawAtRetire.penSav;
+  const post65MonthlyIn = Math.round((post65PrivateAnnual + drawAtRetire.penSavNonTax + drawAtRetire.dcSeed + drawAtRetire.sevIrp + drawAtRetire.isa) / 12) + effRentPost + effExtraOther + effDivManual + effNpsMonthly;
+
   return {
     pts,
     retireNetWorth,
     endNetWorth: pts[pts.length - 1].val,
     finalRawNet: pts[pts.length - 1].rawEnd !== undefined ? pts[pts.length - 1].rawEnd : pts[pts.length - 1].val,
     depletedAge,
-    reEvent
+    reEvent,
+    projAtRetire,
+    totalAnnualBucketAdd,
+    divAtRetire,
+    bridgeActiveDivMonthly: Math.round(bridgeActiveDivAnnual / 12),
+    drawAtRetire,
+    privateTaxableAnnual,
+    taxFreeOrReducedAnnual,
+    bridgeMonthlyIn,
+    post65MonthlyIn,
+    isPrivateOver15M: privateTaxableAnnual > 15000000,
+    isDivOver20M: !cfg.useAutoDiv && (effDivManual * 12) > 20000000
   };
 }
 
@@ -2122,20 +2155,23 @@ function ensureFireResizeListener() {
   if (_fireResizeBound || typeof window === 'undefined') return;
   _fireResizeBound = true;
   let timer = null;
-  window.addEventListener('resize', () => {
+  const onFireViewportChange = () => {
     if (_fireViewModeOverride !== 'auto') return;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
-      const nextIsSimple = isFireMobileViewport();
-      if (_fireLastAutoIsSimple !== null && nextIsSimple === _fireLastAutoIsSimple) return;
       const el = document.getElementById('goalAnalysisContainer');
+      const nextIsSimple = isFireMobileViewport();
       if (!el || el.style.display === 'none' || el.offsetParent === null) {
-        _fireLastAutoIsSimple = nextIsSimple;
+        _fireLastAutoIsSimple = null;
         return;
       }
+      const isEmpty = !el.innerHTML || !el.innerHTML.trim();
+      if (!isEmpty && _fireLastAutoIsSimple !== null && nextIsSimple === _fireLastAutoIsSimple) return;
       renderGoalRetirementTab();
     }, 180);
-  });
+  };
+  window.addEventListener('resize', onFireViewportChange);
+  window.addEventListener('orientationchange', onFireViewportChange);
 }
 
 function closeFireBucketTrendModal() {
@@ -2855,6 +2891,36 @@ async function runFireGeminiDeepAnalysis(aiPayloadSummary) {
 function renderGoalRetirementTab() {
   const container = document.getElementById('goalAnalysisContainer');
   if (!container) return;
+  try {
+    renderGoalRetirementTabInner(container);
+  } catch (err) {
+    console.error('[renderGoalRetirementTab error]', err);
+    const errMsg = typeof escapeFireAiHtml === 'function' ? escapeFireAiHtml(err && err.message ? err.message : String(err)) : String(err);
+    container.innerHTML = `
+      <div style="background:var(--surface); border:1px solid var(--col-expense); border-left:4px solid var(--col-expense); border-radius:12px; padding:14px 16px;">
+        <div style="font-size:13px; font-weight:800; color:var(--col-expense); margin-bottom:5px;">⚠ 목표 · 은퇴 화면을 표시하는 중 오류가 발생했습니다.</div>
+        <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px; word-break:break-all;">${errMsg}</div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn-mini accent" id="fireErrRetryBtn">다시 시도</button>
+          <button type="button" class="btn-mini" id="fireErrResetModeBtn">출금모드 기본값(우선순위)으로 복구</button>
+        </div>
+      </div>
+    `;
+    const rBtn = container.querySelector('#fireErrRetryBtn');
+    if (rBtn) rBtn.addEventListener('click', () => renderGoalRetirementTab());
+    const mBtn = container.querySelector('#fireErrResetModeBtn');
+    if (mBtn) mBtn.addEventListener('click', () => {
+      if (state && state.fireSimConfig) {
+        state.fireSimConfig.drawMode = 'priority';
+        if (typeof saveState === 'function') saveState();
+      }
+      _fireViewModeOverride = 'auto';
+      renderGoalRetirementTab();
+    });
+  }
+}
+
+function renderGoalRetirementTabInner(container) {
   ensureFireResizeListener();
   const isSimpleView = isFireSimpleView();
   if (_fireViewModeOverride === 'auto') _fireLastAutoIsSimple = isSimpleView;
@@ -3315,7 +3381,7 @@ function renderGoalRetirementTab() {
     const bStat = traj.stats[b.key] || {};
     const annDrawDisp = cfg.drawMode === 'priority'
       ? (bStat.firstActiveDraw || 0)
-      : (simReq.drawAtRetire[b.key] || 0);
+      : ((simReq && simReq.drawAtRetire && simReq.drawAtRetire[b.key]) || 0);
 
     const prioOpts = [1, 2, 3, 4, 5, 6].map(n => `<option value="${n}" ${bCfg.priority === n ? 'selected' : ''}>${n}순위</option>`).join('');
     const addCell = b.isDcAuto
@@ -3406,7 +3472,7 @@ function renderGoalRetirementTab() {
     const divSum = groupKeys.reduce((s, k) => s + (bucketProj.divAtRetire[k] || 0), 0);
     const drawSum = cfg.drawMode === 'priority'
       ? groupKeys.reduce((s, k) => s + ((traj.stats[k] && traj.stats[k].firstRetireYearDraw) || 0), 0)
-      : groupKeys.reduce((s, k) => s + (simReq.drawAtRetire[k] || 0), 0);
+      : groupKeys.reduce((s, k) => s + ((simReq && simReq.drawAtRetire && simReq.drawAtRetire[k]) || 0), 0);
     const wRate = curSum > 0
       ? groupKeys.reduce((s, k) => s + (autoBuckets[k] || 0) * (Number(cfg.buckets[k].rate) || 0), 0) / curSum
       : (groupKeys.reduce((s, k) => s + (Number(cfg.buckets[k].rate) || 0), 0) / Math.max(1, groupKeys.length));
@@ -3972,7 +4038,7 @@ function renderGoalRetirementTab() {
           <div class="kpi-label">${cfg.retireAge}~${cfg.npsStartAge - 1}세 크레바스 월 흐름</div>
           <div class="kpi-val-row">
             <div class="kpi-val" style="color:${bridgeGap >= 0 ? 'var(--col-income)' : '#d97706'};">${fmtCompact(effBridgeMonthlyIn)}원/월</div>
-            <div class="kpi-sub">65세+ 월 ${fmtCompact(effPost65MonthlyIn)} · 배당 월 ${fmtCompact(cfg.useAutoDiv ? simReq.bridgeActiveDivMonthly : effDivMonthly)}</div>
+            <div class="kpi-sub">65세+ 월 ${fmtCompact(effPost65MonthlyIn)} · 배당 월 ${fmtCompact(cfg.useAutoDiv ? (simReq.bridgeActiveDivMonthly !== undefined ? simReq.bridgeActiveDivMonthly : bucketProj.autoRetireMonthlyDiv) : effDivMonthly)}</div>
           </div>
         </div>
       </div>

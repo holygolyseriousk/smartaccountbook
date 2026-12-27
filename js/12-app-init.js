@@ -14,6 +14,12 @@ document.querySelectorAll('.nav-btn').forEach(btn => {
       refreshDebtFormDropdowns();
       refreshAssetFormDropdowns();
       refreshSecuritiesFormDropdowns();
+    } else if (target === 'invest') {
+      if (typeof activeInvestSubTab !== 'undefined' && activeInvestSubTab === 'goal' && typeof renderGoalRetirementTab === 'function') {
+        renderGoalRetirementTab();
+      } else if (typeof activeInvestSubTab !== 'undefined' && activeInvestSubTab === 'debt' && typeof renderDebtAnalysisTab === 'function') {
+        renderDebtAnalysisTab();
+      }
     }
   });
 });
