@@ -790,7 +790,7 @@ function updateSecPreview() {
       const rem = limit > 0 ? Math.max(0, limit - nextYtd) : 0;
       box.innerHTML = `
         <span>예수금: <strong>${fmtNum(curCash)}원</strong> → <strong style="color:var(--col-asset);">${fmtNum(nextCash)}원</strong></span>
-        <span>${limit > 0 ? `당해년도 납입: <strong>${fmtNum(nextYtd)}원</strong> (세액공제 잔여 <strong style="color:var(--col-purple);">${fmtNum(rem)}원</strong>)` : `${acctMeta.taxType || '연금계좌'}`}</span>
+        <span>${limit > 0 ? `당해년도 납입: <strong>${fmtNum(nextYtd)}원</strong> (세액공제 잔여 <strong style="color:var(--col-purple);">${fmtNum(rem)}원</strong>)` : `${acctMeta.includeTaxCredit === false ? '공제 제외' : (acctMeta.taxType || '연금계좌')} · 당해년도 납입: <strong>${fmtNum(nextYtd)}원</strong>`}</span>
       `;
     } else {
       box.innerHTML = `

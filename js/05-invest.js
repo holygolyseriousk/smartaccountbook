@@ -66,6 +66,40 @@ function fmtManwon(val, withUnit = true) {
   return withUnit ? `${str}만원` : str;
 }
 
+function getPensionYtdDepositBreakdown(instName, acctName) {
+  const curY = Number(state.currentYear) || new Date().getFullYear();
+  const yStartIso = `${curY}-01-01`;
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function'
+    ? getActiveCutoffDateISO()
+    : `${curY}-${pad2(state.currentMonth || 12)}-${pad2(typeof daysInMonth === 'function' ? daysInMonth(curY, state.currentMonth || 12) : 31)}`;
+  let grossDeposit = 0;
+  let withdraw = 0;
+  let depositCount = 0;
+  (state.secTransactions || []).forEach(tx => {
+    if (!tx || tx.institution !== instName || tx.account !== acctName) return;
+    if (tx.txType !== 'deposit' && tx.txType !== 'withdraw') return;
+    const dt = String(tx.date || '').trim();
+    if (!dt || dt < yStartIso || dt > cutoffIso) return;
+    const amt = Number(tx.amount) || 0;
+    if (!(amt > 0)) return;
+    if (tx.txType === 'deposit') {
+      grossDeposit += amt;
+      depositCount += 1;
+    } else if (!(typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx))) {
+      withdraw += amt;
+    }
+  });
+  return {
+    year: curY,
+    startIso: yStartIso,
+    cutoffIso,
+    grossDeposit: Math.round(grossDeposit),
+    withdraw: Math.round(withdraw),
+    netDeposit: Math.max(0, Math.round(grossDeposit - withdraw)),
+    depositCount
+  };
+}
+
 function calcPensionTaxSummary(group) {
   const metaMap = (group && group.accountMeta) || {};
   let totalTaxLimit = 9000000, totalYtd = 0, savYtd = 0, irpYtd = 0;
@@ -1488,7 +1522,13 @@ function renderAssetDetailModal() {
       let acctTaxBadge = '';
       if (group.type === 'pension' && mInfo) {
         if (mInfo.includeTaxCredit === false) {
-          acctTaxBadge = `<span class="acct-tax-pill">세액공제 한도 제외</span>`;
+          const ytdAmt = Math.round(Number(mInfo.ytdDeposit) || 0);
+          const bd = getPensionYtdDepositBreakdown(instName, acctName);
+          const detailTip = bd.withdraw > 0
+            ? ` (총 입금 ${fmtNum(bd.grossDeposit)}원 − 출금 ${fmtNum(bd.withdraw)}원)`
+            : (bd.depositCount > 0 ? ` (입금 ${bd.depositCount}건)` : '');
+          const tipStr = `${bd.year}.01.01 ~ ${bd.cutoffIso.replace(/-/g, '.')} 납입액${detailTip}`;
+          acctTaxBadge = `<span class="acct-tax-pill" title="${escapeHtml(tipStr)}">공제 제외 · 납입 ${fmtNum(ytdAmt)}원</span>`;
         } else if (mInfo.taxLimit > 0) {
           const rem = Math.max(0, mInfo.taxLimit - mInfo.ytdDeposit);
           acctTaxBadge = `<span class="acct-tax-pill ${rem === 0 ? 'done' : ''}">납입 ${fmtManwon(mInfo.ytdDeposit, false)} / 한도 ${fmtManwon(mInfo.taxLimit)} · <strong>잔여 ${fmtManwon(rem)}</strong></span>`;
@@ -3565,7 +3605,9 @@ function renderAccountAnalysisModal() {
 
   const taxLimitNote = (data.isPensionAcct && data.taxLimit > 0 && data.includeTaxCredit)
     ? ` · 연말정산 납입 ${fmtManwon(data.ytdDeposit, false)} / 한도 ${fmtManwon(data.taxLimit)}`
-    : '';
+    : (data.isPensionAcct && !data.includeTaxCredit
+      ? ` · 공제 제외 · ${state.currentYear}년 납입 ${fmtNum(data.ytdDeposit)}원`
+      : '');
 
   // v37.41: ISA 손익통산 · 비과세 한도 추정 카드 HTML
   let isaNettingCardHtml = '';
@@ -5042,6 +5084,30 @@ function buildNationalPensionCardHtml(penGroup) {
   const recs = Array.isArray(meta.records) ? meta.records.slice().reverse() : [];
   const stateKey = 'ast_pen|국민연금공단|국민연금';
   const isExpanded = expandedAcctKeys.has(stateKey);
+  const npsCurY = Number(state.currentYear) || new Date().getFullYear();
+  const npsYStartIso = `${npsCurY}-01-01`;
+  const npsCutoffIso = typeof getActiveCutoffDateISO === 'function'
+    ? getActiveCutoffDateISO()
+    : `${npsCurY}-${pad2(state.currentMonth || 12)}-${pad2(typeof daysInMonth === 'function' ? daysInMonth(npsCurY, state.currentMonth || 12) : 31)}`;
+  let npsYtdTotal = 0;
+  let npsYtdEmp = 0;
+  let npsYtdComp = 0;
+  let npsYtdCnt = 0;
+  (meta.records || []).forEach(r => {
+    const rd = String(r.payDate || `${r.payYM || ''}-25`).trim();
+    if (!rd || rd < npsYStartIso || rd > npsCutoffIso) return;
+    npsYtdTotal += Number(r.totalAmt) || 0;
+    npsYtdEmp += Number(r.empAmt) || 0;
+    npsYtdComp += Number(r.companyAmt) || 0;
+    npsYtdCnt += 1;
+  });
+  npsYtdTotal = Math.round(npsYtdTotal);
+  npsYtdEmp = Math.round(npsYtdEmp);
+  npsYtdComp = Math.round(npsYtdComp);
+  const npsAsOfNote = (meta.baseAsOf && String(meta.baseAsOf).startsWith(`${npsCurY}-`))
+    ? ` · 기준일(${meta.baseAsOf}) 이후 급여분`
+    : '';
+  const npsYtdTip = `${npsCurY}.01.01 ~ ${npsCutoffIso.replace(/-/g, '.')} 급여 자동적립 ${npsYtdCnt}건 (본인 ${fmtNum(npsYtdEmp)}원 + 회사 ${fmtNum(npsYtdComp)}원)${npsAsOfNote}`;
 
   const rowsHtml = recs.length
     ? recs.map(r => `
@@ -5071,7 +5137,7 @@ function buildNationalPensionCardHtml(penGroup) {
             <span class="acct-caret">▼</span>
             <span>국민연금 적립금</span>
             <span class="cat-mgr-count">급여자동 ${recs.length}건</span>
-            <span class="acct-tax-pill">세액공제 한도 제외</span>
+            <span class="acct-tax-pill" title="${escapeHtml(npsYtdTip)}">공제 제외 · 납입 ${fmtNum(npsYtdTotal)}원</span>
           </div>
           <div class="acct-head-right">
             <span>기존 ${fmtCompact(meta.baseAmt)} + 급여 ${fmtCompact(meta.payrollTotal)} = <strong>${fmtNum(total)}원</strong></span>
