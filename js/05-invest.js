@@ -1613,6 +1613,7 @@ function renderAssetDetailModal() {
     <div class="modal-toolbar-row">
       <span class="sync-status-text">${state.lastPriceSync ? `최근 시세 동기화: ${state.lastPriceSync}` : '계좌를 눌러 종목을 펼치거나 접을 수 있습니다.'}</span>
       <div style="display:flex; gap:5px; flex-wrap:wrap;">
+        <button type="button" class="btn-mini acct-analysis-trigger" id="modalGroupAnalysisBtn" title="${group.type === 'pension' ? '연금 전체 계좌 통합 분석 (국민연금 포함/제외 토글 지원)' : '증권 전체 계좌 통합 분석'}">📊 ${group.type === 'pension' ? '연금 전체 분석' : '증권 전체 분석'}</button>
         <button type="button" class="btn-mini" id="modalExpandAcctsBtn">계좌 전체 펼치기</button>
         <button type="button" class="btn-mini" id="modalCollapseAcctsBtn">계좌 전체 접기</button>
         <button type="button" class="btn-mini accent" id="modalSyncTickerBtn">${typeof UI_ICON_SYNC_SVG !== 'undefined' ? UI_ICON_SYNC_SVG : ''} 티커 시세 웹 동기화</button>
@@ -1651,6 +1652,12 @@ function renderAssetDetailModal() {
       }
     });
   });
+  const grpAnalysisBtn = document.getElementById('modalGroupAnalysisBtn');
+  if (grpAnalysisBtn) {
+    grpAnalysisBtn.addEventListener('click', () => {
+      openGroupAnalysisModal(group.catId);
+    });
+  }
   const expAcctsBtn = document.getElementById('modalExpandAcctsBtn');
   if (expAcctsBtn) {
     expAcctsBtn.addEventListener('click', () => {
@@ -2647,8 +2654,27 @@ let acctModalSortDir = 'desc';
 let acctModalExcludeSoldOut = false;
 let acctModalIsaCalibOpen = false;
 let acctModalExpandedThemeKeys = new Set();
+let acctModalIncludeNps = true;
+let acctModalReturnGroupCatId = null;
 
 const ACCT_THEME_SEL_STORAGE_KEY = 'smartview_acct_theme_sel_v1';
+const ACCT_MODAL_NPS_PREF_KEY = 'smartview_acct_modal_inc_nps_v1';
+
+function loadAcctModalIncludeNpsPref() {
+  try {
+    const v = localStorage.getItem(ACCT_MODAL_NPS_PREF_KEY);
+    if (v === '0' || v === 'false') return false;
+    return true;
+  } catch (e) {
+    return true;
+  }
+}
+
+function saveAcctModalIncludeNpsPref(val) {
+  try {
+    localStorage.setItem(ACCT_MODAL_NPS_PREF_KEY, val ? '1' : '0');
+  } catch (e) {}
+}
 const ACCT_THEME_COLORS = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#e11d48', '#16a34a', '#0284c7', '#c026d3', '#ea580c', '#4f46e5'];
 
 function loadAcctThemePref(acctKey) {
@@ -2679,7 +2705,7 @@ function saveAcctThemePref(acctKey, pref) {
   } catch (e) {}
 }
 
-function computeAccountThemeAllocation(activeHoldings, selectedTags, cashAmt = 0, includeCash = false) {
+function computeAccountThemeAllocation(activeHoldings, selectedTags, cashAmt = 0, includeCash = false, npsAmt = 0) {
   const holdings = Array.isArray(activeHoldings) ? activeHoldings : [];
   const selTags = Array.isArray(selectedTags) ? selectedTags : [];
   const buckets = new Map();
@@ -2731,7 +2757,8 @@ function computeAccountThemeAllocation(activeHoldings, selectedTags, cashAmt = 0
   });
 
   const cashIncludedAmt = (includeCash && Number(cashAmt) > 0) ? Math.round(Number(cashAmt)) : 0;
-  const totalBase = stockEvalSum + cashIncludedAmt;
+  const npsIncludedAmt = Number(npsAmt) > 0 ? Math.round(Number(npsAmt)) : 0;
+  const totalBase = stockEvalSum + cashIncludedAmt + npsIncludedAmt;
 
   const slices = [];
   selTags.forEach(tag => {
@@ -2758,6 +2785,22 @@ function computeAccountThemeAllocation(activeHoldings, selectedTags, cashAmt = 0
     });
   }
 
+  if (npsIncludedAmt > 0) {
+    slices.push({
+      key: '__nps__',
+      label: '국민연금 (공적연금)',
+      shortLabel: '국민연금',
+      priority: null,
+      color: '#7c3aed',
+      amount: npsIncludedAmt,
+      items: [],
+      pct: totalBase > 0 ? (npsIncludedAmt / totalBase) * 100 : 0,
+      isOther: false,
+      isCash: false,
+      isNps: true
+    });
+  }
+
   if (cashIncludedAmt > 0) {
     slices.push({
       key: '__cash__',
@@ -2769,7 +2812,8 @@ function computeAccountThemeAllocation(activeHoldings, selectedTags, cashAmt = 0
       items: [],
       pct: totalBase > 0 ? (cashIncludedAmt / totalBase) * 100 : 0,
       isOther: false,
-      isCash: true
+      isCash: true,
+      isNps: false
     });
   }
 
@@ -2777,6 +2821,7 @@ function computeAccountThemeAllocation(activeHoldings, selectedTags, cashAmt = 0
     totalBase,
     stockEvalSum,
     cashIncludedAmt,
+    npsIncludedAmt,
     slices,
     overlaps,
     overlapEvalSum
@@ -3403,6 +3448,569 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
   };
 }
 
+
+/* ---- v37.52: 연금 / 증권 전체 통합 분석 엔진 (국민연금 포함/제외 토글 지원) ---- */
+function computeGroupAnalysis(groupObj, includeNps = true) {
+  const cutoffYM = ymKey(state.currentYear, state.currentMonth);
+  const todayIso = getTodayISO();
+  const monthEndIso = `${state.currentYear}-${pad2(state.currentMonth)}-${pad2(daysInMonth(state.currentYear, state.currentMonth))}`;
+  const refDateIso = todayIso.slice(0, 7) === cutoffYM ? todayIso : monthEndIso;
+  const curYearStr = String(state.currentYear);
+
+  const isPensionAcct = !!(groupObj && (groupObj.type === 'pension' || groupObj.catId === 'ast_pen'));
+  const targetCatId = (groupObj && groupObj.catId) || (isPensionAcct ? 'ast_pen' : 'ast_sec');
+  const invAccts = (state.investAccounts || []).filter(a => a && (a.groupCatId === targetCatId || (isPensionAcct && a.isPension)));
+  const invAcctMap = new Map(invAccts.map(a => [`${a.institution}|${a.account}`, a]));
+
+  const metaMap = (groupObj && groupObj.accountMeta) || {};
+  const grpItems = (groupObj && Array.isArray(groupObj.items)) ? groupObj.items : [];
+
+  const allGroupTxs = (state.secTransactions || [])
+    .filter(tx => {
+      if (!tx) return false;
+      if ((tx.date || '') && (tx.date || '').slice(0, 7) > cutoffYM) return false;
+      const k = `${tx.institution}|${tx.account}`;
+      const accInfo = (state.investAccounts || []).find(a => a && a.institution === tx.institution && a.account === tx.account);
+      const txGrpId = tx.groupCatId || (accInfo ? accInfo.groupCatId : 'ast_sec');
+      return txGrpId === targetCatId || (isPensionAcct && !tx.groupCatId && invAcctMap.has(k));
+    })
+    .slice()
+    .sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)));
+
+  const groupTxIdSet = new Set(allGroupTxs.map(t => t.id).filter(Boolean));
+
+  const yearMap = new Map();
+  const ensureYear = (yr) => {
+    const key = yr || curYearStr;
+    if (!yearMap.has(key)) {
+      yearMap.set(key, {
+        year: key,
+        deposit: 0, withdraw: 0, npsDeposit: 0,
+        buyAmt: 0, buyCount: 0,
+        sellAmt: 0, sellCount: 0,
+        realizedGain: 0, realizedCost: 0,
+        dividend: 0, divCount: 0,
+        interest: 0, intCount: 0,
+        divTax: 0, fee: 0, sellTax: 0
+      });
+    }
+    return yearMap.get(key);
+  };
+
+  const curYearQuarters = [
+    { q: 1, label: '1분기 (1~3월)', dividend: 0, interest: 0, realizedGain: 0, divCount: 0, sellCount: 0 },
+    { q: 2, label: '2분기 (4~6월)', dividend: 0, interest: 0, realizedGain: 0, divCount: 0, sellCount: 0 },
+    { q: 3, label: '3분기 (7~9월)', dividend: 0, interest: 0, realizedGain: 0, divCount: 0, sellCount: 0 },
+    { q: 4, label: '4분기 (10~12월)', dividend: 0, interest: 0, realizedGain: 0, divCount: 0, sellCount: 0 }
+  ];
+
+  const stockMap = new Map();
+  const ensureStock = (name) => {
+    const k = name || '__ACCT_COMMON__';
+    if (!stockMap.has(k)) {
+      stockMap.set(k, {
+        name: name || '(계좌 공통 이자·배당)',
+        isCommon: !name,
+        ticker: '',
+        isFund: false,
+        holdingIdx: -1,
+        maxHoldingEval: -1,
+        curQty: 0,
+        curCost: 0,
+        curEval: 0,
+        unrealizedGain: 0,
+        realizedGain: 0,
+        dividend: 0,
+        interest: 0,
+        buyAmt: 0,
+        sellCount: 0,
+        divCount: 0,
+        acctSet: new Set()
+      });
+    }
+    return stockMap.get(k);
+  };
+
+  const acctBreakMap = new Map();
+  const ensureAcctRow = (inst, acct) => {
+    const k = `${inst}|${acct}`;
+    if (!acctBreakMap.has(k)) {
+      const m = metaMap[k];
+      acctBreakMap.set(k, {
+        key: k,
+        instName: inst,
+        acctName: acct,
+        evalAmt: 0,
+        costAmt: 0,
+        cash: m ? Math.round(Number(m.cash) || 0) : 0,
+        itemCount: 0,
+        isNps: false
+      });
+    }
+    return acctBreakMap.get(k);
+  };
+
+  Object.keys(metaMap).forEach(k => {
+    const [inst, acct] = k.split('|');
+    if (inst && acct) ensureAcctRow(inst, acct);
+  });
+
+  let curStockEval = 0;
+  let curStockCost = 0;
+  let activeCount = 0;
+  const activeHoldings = [];
+  const tagCatalogMap = new Map();
+
+  grpItems.forEach((it, idx) => {
+    if (!it) return;
+    const qty = Number(it.qty) || 0;
+    const avg = Number(it.avgPrice) || 0;
+    const cur = Number(it.curPrice) || 0;
+    const cost = Math.round(qty * avg);
+    const ev = Math.round(qty * cur);
+    curStockEval += ev;
+    curStockCost += cost;
+    activeCount += 1;
+
+    const aRow = ensureAcctRow(it.institution || '', it.account || '');
+    aRow.evalAmt += ev;
+    aRow.costAmt += cost;
+    aRow.itemCount += 1;
+
+    const normTags = typeof normalizeHashtags === 'function'
+      ? normalizeHashtags(it.tags)
+      : (Array.isArray(it.tags) ? [...new Set(it.tags.map(t => String(t || '').trim()).filter(Boolean))] : []);
+    activeHoldings.push({
+      name: it.name || '',
+      ticker: it.ticker || '',
+      instName: it.institution || '',
+      acctName: it.account || '',
+      evalAmt: ev,
+      costAmt: cost,
+      gainAmt: ev - cost,
+      tags: normTags,
+      holdingIdx: idx
+    });
+    normTags.forEach(t => {
+      if (!tagCatalogMap.has(t)) tagCatalogMap.set(t, { tag: t, totalEval: 0, count: 0 });
+      const entry = tagCatalogMap.get(t);
+      entry.totalEval += Math.max(0, ev);
+      entry.count += 1;
+    });
+
+    const st = ensureStock(it.name);
+    st.ticker = it.ticker || st.ticker;
+    st.isFund = st.isFund || !!it.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(it.ticker));
+    if (ev >= st.maxHoldingEval) {
+      st.holdingIdx = idx;
+      st.maxHoldingEval = ev;
+    }
+    st.curQty += qty;
+    st.curCost += cost;
+    st.curEval += ev;
+    st.unrealizedGain += (ev - cost);
+    if (it.account) st.acctSet.add(it.account);
+  });
+
+  const acctTagCatalog = [...tagCatalogMap.values()].sort((a, b) =>
+    (b.totalEval - a.totalEval) || (b.count - a.count) || a.tag.localeCompare(b.tag, 'ko')
+  );
+
+  let baseCostSum = 0;
+  ((groupObj && groupObj.baseItems) || []).forEach(b => {
+    if (!b) return;
+    const bq = Number(b.qty) || 0;
+    const ba = Number(b.avgPrice) || 0;
+    if (bq > 0 && ba > 0) baseCostSum += Math.round(bq * ba);
+  });
+
+  let firstDate = '';
+  let totalDeposit = 0;
+  let totalWithdraw = 0;
+  let totalBuyAmt = 0;
+  let totalBuyFee = 0;
+  let totalBuyCount = 0;
+  let totalSellAmt = 0;
+  let totalSellFee = 0;
+  let totalSellTax = 0;
+  let totalSellCount = 0;
+  let totalRealizedGain = 0;
+  let totalRealizedCost = 0;
+  let totalDividend = 0;
+  let totalDivCount = 0;
+  let totalInterest = 0;
+  let totalIntCount = 0;
+  let totalDivTax = 0;
+  let totalDivGross = 0;
+
+  allGroupTxs.forEach(tx => {
+    const d = String(tx.date || '').trim();
+    if (d && (!firstDate || d < firstDate)) firstDate = d;
+    const yr = d.slice(0, 4) || curYearStr;
+    const mo = Number(d.slice(5, 7)) || 1;
+    const qIdx = Math.min(3, Math.max(0, Math.floor((mo - 1) / 3)));
+    const yRow = ensureYear(yr);
+
+    const isInternalPair = (tx.txType === 'deposit' || tx.txType === 'withdraw')
+      && tx.linkedPairId && groupTxIdSet.has(tx.linkedPairId);
+
+    if (tx.txType === 'deposit') {
+      if (!isInternalPair) {
+        const amt = Number(tx.amount) || 0;
+        totalDeposit += amt;
+        yRow.deposit += amt;
+      }
+      return;
+    }
+    if (tx.txType === 'withdraw') {
+      if (!isInternalPair) {
+        const amt = Number(tx.amount) || 0;
+        totalWithdraw += amt;
+        yRow.withdraw += amt;
+      }
+      return;
+    }
+    if (tx.txType === 'buy') {
+      const tradeAmt = Number(tx.amount) || Math.round((Number(tx.qty) || 0) * (Number(tx.price) || 0));
+      const fee = Number(tx.fee) || 0;
+      totalBuyAmt += tradeAmt;
+      totalBuyFee += fee;
+      totalBuyCount += 1;
+      yRow.buyAmt += tradeAmt;
+      yRow.buyCount += 1;
+      yRow.fee += fee;
+      if (tx.itemName) {
+        const st = ensureStock(tx.itemName);
+        st.buyAmt += tradeAmt + fee;
+        if (tx.ticker && !st.ticker) st.ticker = tx.ticker;
+        if (tx.account) st.acctSet.add(tx.account);
+      }
+      return;
+    }
+    if (tx.txType === 'sell') {
+      const tradeAmt = Number(tx.amount) || Math.round((Number(tx.qty) || 0) * (Number(tx.price) || 0));
+      const fee = Number(tx.fee) || 0;
+      const tax = Number(tx.tax) || 0;
+      const rg = Number(tx._realizedGain) || 0;
+      const rc = Number(tx._costBasis) || 0;
+      totalSellAmt += tradeAmt;
+      totalSellFee += fee;
+      totalSellTax += tax;
+      totalSellCount += 1;
+      totalRealizedGain += rg;
+      totalRealizedCost += rc;
+      yRow.sellAmt += tradeAmt;
+      yRow.sellCount += 1;
+      yRow.fee += fee;
+      yRow.sellTax += tax;
+      yRow.realizedGain += rg;
+      yRow.realizedCost += rc;
+      if (yr === curYearStr) {
+        curYearQuarters[qIdx].realizedGain += rg;
+        curYearQuarters[qIdx].sellCount += 1;
+      }
+      if (tx.itemName) {
+        const st = ensureStock(tx.itemName);
+        st.realizedGain += rg;
+        st.sellCount += 1;
+        if (tx.ticker && !st.ticker) st.ticker = tx.ticker;
+        if (tx.account) st.acctSet.add(tx.account);
+      }
+      return;
+    }
+    if (tx.txType === 'dividend') {
+      const amt = Number(tx.amount) || 0;
+      const dTax = Math.max(0, Number(tx.tax) || 0);
+      const dGross = Number(tx.grossAmount) > 0 ? Number(tx.grossAmount) : (amt + dTax);
+      const isPureDiv = typeof isPureStockDividendTx === 'function' ? isPureStockDividendTx(tx) : true;
+      if (amt > 0 || dTax > 0) {
+        totalDivTax += dTax;
+        totalDivGross += dGross;
+        yRow.divTax += dTax;
+      }
+      if (amt > 0) {
+        if (isPureDiv) {
+          totalDividend += amt;
+          totalDivCount += 1;
+          yRow.dividend += amt;
+          yRow.divCount += 1;
+          if (yr === curYearStr) {
+            curYearQuarters[qIdx].dividend += amt;
+            curYearQuarters[qIdx].divCount += 1;
+          }
+          const st = ensureStock(tx.itemName || '');
+          st.dividend += amt;
+          st.divCount += 1;
+          if (tx.ticker && !st.ticker) st.ticker = tx.ticker;
+          if (tx.account) st.acctSet.add(tx.account);
+        } else {
+          totalInterest += amt;
+          totalIntCount += 1;
+          yRow.interest += amt;
+          yRow.intCount += 1;
+          if (yr === curYearStr) {
+            curYearQuarters[qIdx].interest += amt;
+          }
+          const st = ensureStock(tx.itemName || '');
+          st.interest += amt;
+          if (tx.account) st.acctSet.add(tx.account);
+        }
+      }
+    }
+  });
+
+  const cash = Math.round(Object.values(metaMap).reduce((s, m) => s + (Number(m && m.cash) || 0), 0));
+  const npsMeta = (isPensionAcct && groupObj && groupObj.nationalPensionMeta)
+    ? groupObj.nationalPensionMeta
+    : { baseAmt: 0, baseAsOf: '', baseMemo: '', payrollTotal: 0, voluntaryTotal: 0, records: [] };
+  const npsTotalRaw = isPensionAcct ? Math.round(Number(groupObj && groupObj.nationalPensionTotal) || 0) : 0;
+  const npsApplied = (isPensionAcct && includeNps && npsTotalRaw > 0) ? npsTotalRaw : 0;
+  const npsSummary = {
+    total: npsTotalRaw,
+    applied: npsApplied,
+    included: !!(isPensionAcct && includeNps),
+    baseAmt: Math.round(Number(npsMeta.baseAmt) || 0),
+    payrollTotal: Math.round(Number(npsMeta.payrollTotal) || 0),
+    voluntaryTotal: Math.round(Number(npsMeta.voluntaryTotal) || 0),
+    recordCount: Array.isArray(npsMeta.records) ? npsMeta.records.length : 0
+  };
+
+  const privateDeposit = Math.round(totalDeposit);
+  const privateWithdraw = Math.round(totalWithdraw);
+  const privateNetDeposit = privateDeposit - privateWithdraw;
+
+  if (npsApplied > 0) {
+    totalDeposit += npsApplied;
+    (npsMeta.records || []).forEach(r => {
+      const rd = String(r.payDate || `${r.payYM || curYearStr}-25`).trim();
+      const amt = Math.round(Number(r.totalAmt) || 0);
+      if (!rd || !(amt > 0)) return;
+      if (!firstDate || rd < firstDate) firstDate = rd;
+      const yr = rd.slice(0, 4) || curYearStr;
+      const yRow = ensureYear(yr);
+      yRow.deposit += amt;
+      yRow.npsDeposit += amt;
+    });
+  }
+
+  const totalBalance = curStockEval + cash + npsApplied;
+  const unrealizedGain = curStockEval - curStockCost;
+  const unrealizedRate = curStockCost > 0 ? (unrealizedGain / curStockCost) * 100 : 0;
+  const netDeposit = Math.round(totalDeposit - totalWithdraw);
+  const totalBuyCost = totalBuyAmt + totalBuyFee + baseCostSum;
+  const totalFeesAndTaxes = totalBuyFee + totalSellFee + totalSellTax + totalDivTax;
+  const realizedRate = totalRealizedCost > 0 ? (totalRealizedGain / totalRealizedCost) * 100 : 0;
+  const totalConfirmedProfit = Math.round(totalRealizedGain + totalDividend + totalInterest);
+  const totalCumulativeGain = Math.round(unrealizedGain + totalConfirmedProfit);
+
+  let privateRoiBase = 0;
+  let privateRoiBaseLabel = '투입원금 대비';
+  if (privateNetDeposit > 0) {
+    privateRoiBase = privateNetDeposit;
+    privateRoiBaseLabel = '순입금 대비';
+  } else if (totalBuyCost > 0) {
+    privateRoiBase = totalBuyCost;
+    privateRoiBaseLabel = '매입누계 대비';
+  } else if (curStockCost > 0) {
+    privateRoiBase = curStockCost;
+    privateRoiBaseLabel = '보유원가 대비';
+  }
+  const privateCumulativeRate = privateRoiBase > 0 ? (totalCumulativeGain / privateRoiBase) * 100 : 0;
+
+  const roiBase = npsApplied > 0 ? (privateRoiBase + npsApplied) : privateRoiBase;
+  const roiBaseLabel = npsApplied > 0 ? '국민연금 포함 원금 대비' : privateRoiBaseLabel;
+  const totalCumulativeRate = roiBase > 0 ? (totalCumulativeGain / roiBase) * 100 : 0;
+  const elapsedDays = firstDate ? diffDaysSafe(firstDate, refDateIso) : 0;
+
+  const yearlyAsc = [...yearMap.values()]
+    .map(r => ({
+      ...r,
+      dividend: Math.round(r.dividend),
+      interest: Math.round(r.interest),
+      netDeposit: Math.round(r.deposit - r.withdraw),
+      divIntTotal: Math.round(r.dividend + r.interest),
+      realizedGain: Math.round(r.realizedGain),
+      realizedRate: r.realizedCost > 0 ? (r.realizedGain / r.realizedCost) * 100 : 0,
+      confirmedProfit: Math.round(r.dividend + r.interest + r.realizedGain)
+    }))
+    .sort((a, b) => a.year.localeCompare(b.year));
+
+  const yearlyByKey = new Map(yearlyAsc.map(r => [r.year, r]));
+  let seenAnyPrevDiv = false;
+  yearlyAsc.forEach((r, idx) => {
+    const prevYrKey = String(Number(r.year) - 1);
+    const prevRow = yearlyByKey.get(prevYrKey) || null;
+    const prevDiv = prevRow ? prevRow.dividend : 0;
+    r.prevYearKey = prevYrKey;
+    r.prevYearDividend = prevDiv;
+    if (prevDiv > 0 && r.dividend > 0) {
+      r.divGrowthPct = ((r.dividend - prevDiv) / prevDiv) * 100;
+      r.divGrowthStatus = 'yoy';
+    } else if (prevDiv > 0 && r.dividend === 0) {
+      if (r.year < curYearStr) {
+        r.divGrowthPct = -100;
+        r.divGrowthStatus = 'yoy';
+      } else {
+        r.divGrowthPct = null;
+        r.divGrowthStatus = 'none';
+      }
+    } else if (r.dividend > 0 && (idx > 0 || seenAnyPrevDiv)) {
+      r.divGrowthPct = null;
+      r.divGrowthStatus = 'new';
+    } else {
+      r.divGrowthPct = null;
+      r.divGrowthStatus = 'none';
+    }
+    if (r.dividend > 0) seenAnyPrevDiv = true;
+  });
+
+  const posDivYears = yearlyAsc.filter(r => r.dividend > 0);
+  let divCagrMeta = null;
+  if (posDivYears.length >= 2) {
+    const firstD = posDivYears[0];
+    const lastD = posDivYears[posDivYears.length - 1];
+    const spanYears = Number(lastD.year) - Number(firstD.year);
+    if (spanYears > 0 && firstD.dividend > 0 && lastD.dividend > 0) {
+      divCagrMeta = {
+        pct: (Math.pow(lastD.dividend / firstD.dividend, 1 / spanYears) - 1) * 100,
+        fromYear: firstD.year,
+        toYear: lastD.year,
+        fromDiv: firstD.dividend,
+        toDiv: lastD.dividend,
+        spanYears
+      };
+    }
+  }
+
+  const yearlyRows = yearlyAsc.slice().reverse();
+
+  const stockContribs = [...stockMap.values()]
+    .map(s => ({
+      ...s,
+      acctCount: s.acctSet ? s.acctSet.size : 0,
+      divInt: Math.round(s.dividend + s.interest),
+      totalGain: Math.round(s.unrealizedGain + s.realizedGain + s.dividend + s.interest)
+    }))
+    .sort((a, b) => (b.totalGain !== a.totalGain ? b.totalGain - a.totalGain : b.curEval - a.curEval));
+
+  const recentPool = allGroupTxs
+    .filter(tx => !(tx.isAutoPair && tx.linkedPairId && groupTxIdSet.has(tx.linkedPairId)))
+    .map(tx => ({ ...tx, _isNpsRec: false }));
+  if (npsApplied > 0 && Array.isArray(npsMeta.records)) {
+    npsMeta.records.forEach(r => {
+      recentPool.push({
+        id: r.id,
+        txType: 'deposit',
+        date: r.payDate || `${r.payYM || curYearStr}-25`,
+        institution: '국민연금공단',
+        account: '국민연금',
+        amount: Math.round(Number(r.totalAmt) || 0),
+        memo: r.source === 'voluntary'
+          ? `국민연금 ${r.kindLabel || '임의납입'}${r.memo ? ` · ${r.memo}` : ''}`
+          : `국민연금 급여자동 (${r.payYM || ''})`,
+        createdAt: Number(r.createdAt) || 0,
+        _isNpsRec: true,
+        _npsSource: r.source || 'payroll',
+        _npsKindLabel: r.kindLabel || ''
+      });
+    });
+  }
+  recentPool.sort((a, b) => (b.date !== a.date ? (b.date || '').localeCompare(a.date || '') : (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)));
+  const recent10 = recentPool.slice(0, 10);
+
+  const acctBreakdown = [...acctBreakMap.values()]
+    .map(a => {
+      const tot = a.evalAmt + a.cash;
+      const gain = a.evalAmt - a.costAmt;
+      const rate = a.costAmt > 0 ? (gain / a.costAmt) * 100 : 0;
+      return { ...a, totalBalance: tot, gain, rate };
+    })
+    .filter(a => a.totalBalance > 0 || a.itemCount > 0)
+    .sort((a, b) => b.totalBalance - a.totalBalance);
+
+  if (npsApplied > 0) {
+    acctBreakdown.unshift({
+      key: '__NPS__',
+      instName: '국민연금공단',
+      acctName: '국민연금 (공적연금)',
+      evalAmt: npsApplied,
+      costAmt: npsApplied,
+      cash: 0,
+      totalBalance: npsApplied,
+      gain: 0,
+      rate: 0,
+      itemCount: npsSummary.recordCount,
+      isNps: true
+    });
+  }
+
+  const taxSummary = isPensionAcct ? calcPensionTaxSummary(groupObj) : null;
+
+  return {
+    isGroupAggregate: true,
+    groupName: (groupObj && groupObj.name) || (isPensionAcct ? '연금 (연금저축/IRP)' : '증권 (주식/ETF)'),
+    instName: '__ALL__',
+    acctName: '__ALL__',
+    accountCount: acctBreakMap.size,
+    productName: '',
+    isForeignAcct: false,
+    isPensionAcct,
+    isGoldSpotAcct: false,
+    isTaxExemptAcct: isPensionAcct,
+    isIsaAcct: false,
+    isaType: 'general',
+    isaNetting: null,
+    taxLimit: taxSummary ? taxSummary.totalTaxLimit : 0,
+    ytdDeposit: taxSummary ? taxSummary.totalYtd : 0,
+    taxSummary,
+    includeTaxCredit: isPensionAcct,
+    taxType: '',
+    npsSummary,
+    acctBreakdown,
+    refDateIso, firstDate, elapsedDays,
+    txCount: allGroupTxs.length + (npsApplied > 0 ? npsSummary.recordCount : 0),
+    activeCount, cash, totalBalance,
+    curStockEval: Math.round(curStockEval),
+    curStockCost: Math.round(curStockCost),
+    unrealizedGain: Math.round(unrealizedGain),
+    unrealizedRate,
+    totalDeposit: Math.round(totalDeposit),
+    totalWithdraw: Math.round(totalWithdraw),
+    netDeposit,
+    privateNetDeposit,
+    privateCumulativeRate,
+    totalBuyAmt: Math.round(totalBuyAmt),
+    totalBuyCount,
+    totalSellAmt: Math.round(totalSellAmt),
+    totalSellCount,
+    totalRealizedGain: Math.round(totalRealizedGain),
+    totalRealizedCost: Math.round(totalRealizedCost),
+    realizedRate,
+    totalDividend: Math.round(totalDividend),
+    totalDivCount,
+    totalInterest: Math.round(totalInterest),
+    totalIntCount,
+    totalDivTax: Math.round(totalDivTax),
+    totalDivGross: Math.round(totalDivGross),
+    totalBuyFee: Math.round(totalBuyFee),
+    totalSellFee: Math.round(totalSellFee),
+    totalSellTax: Math.round(totalSellTax),
+    totalFeesAndTaxes: Math.round(totalFeesAndTaxes),
+    totalConfirmedProfit,
+    totalCumulativeGain,
+    roiBase: Math.round(roiBase),
+    roiBaseLabel,
+    totalCumulativeRate,
+    yearlyRows,
+    divCagrMeta,
+    curYearQuarters,
+    stockContribs,
+    recent10,
+    activeHoldings,
+    acctTagCatalog
+  };
+}
+
 function buildAccountYearlyChartSVG(yearlyRows) {
   if (!yearlyRows || !yearlyRows.length) return '';
   const rows = yearlyRows.slice().reverse(); // oldest -> newest
@@ -3549,9 +4157,26 @@ function parseSignedIntVal(raw) {
   return neg ? -num : num;
 }
 
-function openAccountAnalysisModal(catId, instName, acctName) {
+function openAccountAnalysisModal(catId, instName, acctName, fromGroupCatId = null) {
   if (!instName || !acctName) return;
-  activeAcctModalTarget = { catId, instName, acctName };
+  activeAcctModalTarget = { catId, instName, acctName, isGroupAggregate: false };
+  acctModalReturnGroupCatId = fromGroupCatId || null;
+  acctModalShowAllStocks = false;
+  acctModalSortKey = 'totalGain';
+  acctModalSortDir = 'desc';
+  acctModalExcludeSoldOut = false;
+  acctModalIsaCalibOpen = false;
+  acctModalExpandedThemeKeys.clear();
+  renderAccountAnalysisModal();
+  const modal = document.getElementById('acctAnalysisModal');
+  if (modal) modal.classList.add('open');
+}
+
+function openGroupAnalysisModal(catId) {
+  if (!catId) return;
+  activeAcctModalTarget = { catId, instName: '__ALL__', acctName: '__ALL__', isGroupAggregate: true };
+  acctModalReturnGroupCatId = null;
+  acctModalIncludeNps = loadAcctModalIncludeNpsPref();
   acctModalShowAllStocks = false;
   acctModalSortKey = 'totalGain';
   acctModalSortDir = 'desc';
@@ -3565,31 +4190,48 @@ function openAccountAnalysisModal(catId, instName, acctName) {
 
 function renderAccountAnalysisModal() {
   if (!activeAcctModalTarget) return;
-  const { catId, instName, acctName } = activeAcctModalTarget;
+  const { catId, instName, acctName, isGroupAggregate } = activeAcctModalTarget;
   const group = (state.assetDetails || []).find(d => d.catId === catId) || null;
   if (!group) return;
 
-  const data = computeAccountAnalysis(instName, acctName, group);
+  const data = isGroupAggregate
+    ? computeGroupAnalysis(group, acctModalIncludeNps)
+    : computeAccountAnalysis(instName, acctName, group);
   const accent = (group && group.color) || 'var(--col-asset)';
   const win = document.getElementById('acctAnalysisModalWindow');
   if (win) win.style.setProperty('--modal-accent', accent);
   const tagEl = document.getElementById('acctModalTag');
-  if (tagEl) tagEl.textContent = data.isPensionAcct ? '연금 계좌분석' : '증권 계좌분석';
+  if (tagEl) {
+    tagEl.textContent = isGroupAggregate
+      ? (data.isPensionAcct ? '연금 전체분석' : '증권 전체분석')
+      : (data.isPensionAcct ? '연금 계좌분석' : '증권 계좌분석');
+  }
   const titleEl = document.getElementById('acctModalTitle');
-  if (titleEl) titleEl.textContent = `${instName} · ${acctName}`;
+  if (titleEl) {
+    titleEl.textContent = isGroupAggregate
+      ? `${data.groupName} 전체`
+      : `${instName} · ${acctName}`;
+  }
 
   const body = document.getElementById('acctAnalysisModalBody');
   if (!body) return;
   const prevScrollTop = body.scrollTop || 0;
 
   const badgeChips = [];
-  if (data.isForeignAcct) badgeChips.push(`<span class="inline-htag">해외/USD</span>`);
-  if (data.isGoldSpotAcct) badgeChips.push(`<span class="inline-htag">금현물 · 비과세</span>`);
-  else if (data.isPensionAcct) badgeChips.push(`<span class="inline-htag">${data.includeTaxCredit ? '세액공제 포함' : '세액공제 제외'}</span>`);
-  else if (data.isIsaAcct) badgeChips.push(`<span class="inline-htag">ISA ${data.isaType === 'seomin' ? '서민형 (400만)' : '일반형 (200만)'}</span>`);
-  else if (data.isTaxExemptAcct) badgeChips.push(`<span class="inline-htag">비과세</span>`);
-  if (data.productName && data.productName !== data.acctName) {
-    badgeChips.push(`<span class="acct-badge">${escAcctHtml(data.productName)}</span>`);
+  if (isGroupAggregate) {
+    badgeChips.push(`<span class="inline-htag">사적 ${data.accountCount}개 계좌</span>`);
+    if (data.isPensionAcct && data.npsSummary && data.npsSummary.applied > 0) {
+      badgeChips.push(`<span class="inline-htag" style="border-color:var(--col-purple); color:var(--col-purple);">+ 국민연금 포함</span>`);
+    }
+  } else {
+    if (data.isForeignAcct) badgeChips.push(`<span class="inline-htag">해외/USD</span>`);
+    if (data.isGoldSpotAcct) badgeChips.push(`<span class="inline-htag">금현물 · 비과세</span>`);
+    else if (data.isPensionAcct) badgeChips.push(`<span class="inline-htag">${data.includeTaxCredit ? '세액공제 포함' : '세액공제 제외'}</span>`);
+    else if (data.isIsaAcct) badgeChips.push(`<span class="inline-htag">ISA ${data.isaType === 'seomin' ? '서민형 (400만)' : '일반형 (200만)'}</span>`);
+    else if (data.isTaxExemptAcct) badgeChips.push(`<span class="inline-htag">비과세</span>`);
+    if (data.productName && data.productName !== data.acctName) {
+      badgeChips.push(`<span class="acct-badge">${escAcctHtml(data.productName)}</span>`);
+    }
   }
 
   const cumTone = pnlToneClass(data.totalCumulativeGain);
@@ -3720,7 +4362,7 @@ function renderAccountAnalysisModal() {
           : '-';
         return `
           <tr ${clickable ? `class="acct-row-clickable" data-acct-open-stock-idx="${s.holdingIdx}" title="클릭하여 '${escAcctHtml(s.name)}' 개별 종목분석 열기"` : ''}>
-            <td class="td-main" style="text-align:left;">${escAcctHtml(s.name)}${pillHtml}${s.ticker ? ` <span class="ticker-badge">${escAcctHtml(s.ticker)}</span>` : ''}</td>
+            <td class="td-main" style="text-align:left;">${escAcctHtml(s.name)}${pillHtml}${(isGroupAggregate && s.acctCount > 1) ? ` <span class="cat-mgr-count" style="font-size:9.5px;">${s.acctCount}계좌</span>` : ''}${s.ticker ? ` <span class="ticker-badge">${escAcctHtml(s.ticker)}</span>` : ''}</td>
             <td style="color:${s.holdingIdx >= 0 ? 'var(--text)' : 'var(--text-muted)'};">${statusTxt}</td>
             <td>${evalCell}</td>
             <td>${rgCell}</td>
@@ -3735,14 +4377,23 @@ function renderAccountAnalysisModal() {
   const recentRowsHtml = data.recent10.length
     ? data.recent10.map(tx => {
         const isTrade = tx.txType === 'buy' || tx.txType === 'sell';
-        const bCls = typeof getSecTxBadgeClass === 'function' ? getSecTxBadgeClass(tx) : tx.txType;
-        const bLbl = typeof getSecTxBadgeLabel === 'function' ? getSecTxBadgeLabel(tx) : (TX_LABELS[tx.txType] || tx.txType);
+        const bCls = tx._isNpsRec
+          ? (tx._npsSource === 'voluntary' ? 'deposit' : 'dividend')
+          : (typeof getSecTxBadgeClass === 'function' ? getSecTxBadgeClass(tx) : tx.txType);
+        const bLbl = tx._isNpsRec
+          ? (tx._npsSource === 'voluntary' ? (tx._npsKindLabel || '임의납입') : '국민연금')
+          : (typeof getSecTxBadgeLabel === 'function' ? getSecTxBadgeLabel(tx) : (TX_LABELS[tx.txType] || tx.txType));
+        const acctPrefix = (isGroupAggregate && !tx._isNpsRec && tx.account)
+          ? `<span style="font-size:10px; color:var(--text-muted); font-weight:700; margin-right:4px;">[${escAcctHtml(tx.account)}]</span>`
+          : '';
         let detailTxt = '';
-        if (isTrade) {
+        if (tx._isNpsRec) {
+          detailTxt = escAcctHtml(tx.memo || '국민연금 적립');
+        } else if (isTrade) {
           const unitTxt = tx.isFund
             ? `${fmtNum(tx.fundUnits || Math.round((Number(tx.qty) || 0) * 1000))}좌`
             : `${fmtNum(tx.qty)}주 × ${tx.isForeign ? `$${tx.rawPrice}` : `${fmtNum(tx.price)}원`}`;
-          detailTxt = `<strong>${escAcctHtml(tx.itemName || '-')}</strong> · ${unitTxt}`;
+          detailTxt = `${acctPrefix}<strong>${escAcctHtml(tx.itemName || '-')}</strong> · ${unitTxt}`;
           if (tx.txType === 'sell' && typeof tx._realizedGain === 'number') {
             const g = tx._realizedGain;
             detailTxt += ` <span class="${pnlToneClass(g)}">(${profitSign(g)}${fmtCompact(Math.abs(g))})</span>`;
@@ -3750,11 +4401,11 @@ function renderAccountAnalysisModal() {
         } else if (tx.txType === 'dividend') {
           const kMeta = typeof getSecIncomeKindMeta === 'function' ? getSecIncomeKindMeta(tx) : { label: '주식배당' };
           const dTax = tx.isForeign ? (Number(tx.rawTax) || 0) : (Number(tx.tax) || 0);
-          detailTxt = `${escAcctHtml(tx.itemName || kMeta.label)}${tx.isForeign && tx.rawAmount ? ` ($${tx.rawAmount})` : ''}${dTax > 0 ? ` · <span style="color:var(--col-expense);">세금 -${tx.isForeign ? `$${dTax}` : `${fmtNum(dTax)}원`}</span>` : ''}`;
+          detailTxt = `${acctPrefix}${escAcctHtml(tx.itemName || kMeta.label)}${tx.isForeign && tx.rawAmount ? ` ($${tx.rawAmount})` : ''}${dTax > 0 ? ` · <span style="color:var(--col-expense);">세금 -${tx.isForeign ? `$${dTax}` : `${fmtNum(dTax)}원`}</span>` : ''}`;
         } else {
           const dir = tx.txType === 'deposit' ? '←' : '→';
           const cp = (tx.counterBank || tx.counterAccount) ? ` ${dir} ${escAcctHtml(tx.counterBank || '')} ${escAcctHtml(tx.counterAccount || '')}` : '';
-          detailTxt = `${escAcctHtml(tx.memo || (tx.txType === 'deposit' ? '입금' : '출금'))}${cp}`;
+          detailTxt = `${acctPrefix}${escAcctHtml(tx.memo || (tx.txType === 'deposit' ? '입금' : '출금'))}${cp}`;
         }
         return `
           <tr>
@@ -3767,11 +4418,15 @@ function renderAccountAnalysisModal() {
       }).join('')
     : `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:12px;">기록된 거래 내역이 없습니다.</td></tr>`;
 
-  const taxLimitNote = (data.isPensionAcct && data.taxLimit > 0 && data.includeTaxCredit)
-    ? ` · 연말정산 납입 ${fmtManwon(data.ytdDeposit, false)} / 한도 ${fmtManwon(data.taxLimit)}`
-    : (data.isPensionAcct && !data.includeTaxCredit
-      ? ` · 공제 제외 · ${state.currentYear}년 납입 ${fmtNum(data.ytdDeposit)}원`
-      : '');
+  const taxLimitNote = isGroupAggregate
+    ? (data.isPensionAcct && data.taxSummary
+      ? ` · ${state.currentYear}년 세액공제 납입 ${fmtManwon(data.taxSummary.totalYtd, false)} / ${fmtManwon(data.taxSummary.totalTaxLimit)} (잔여 ${fmtManwon(data.taxSummary.totalRem)})`
+      : '')
+    : ((data.isPensionAcct && data.taxLimit > 0 && data.includeTaxCredit)
+      ? ` · 연말정산 납입 ${fmtManwon(data.ytdDeposit, false)} / 한도 ${fmtManwon(data.taxLimit)}`
+      : (data.isPensionAcct && !data.includeTaxCredit
+        ? ` · 공제 제외 · ${state.currentYear}년 납입 ${fmtNum(data.ytdDeposit)}원`
+        : ''));
 
   // v37.41: ISA 손익통산 · 비과세 한도 추정 카드 HTML
   let isaNettingCardHtml = '';
@@ -3987,15 +4642,16 @@ function renderAccountAnalysisModal() {
     `;
   }
 
-  // v37.51: 계좌 해시태그 테마별 구성비 카드 (방안 1: 선택 순서 우선 · 합계 100%)
-  const acctThemeKey = `${instName}|${acctName}`;
+  // v37.51~v37.52: 계좌(및 연금/증권 전체) 해시태그 테마별 구성비 카드 (방안 1: 선택 순서 우선 · 합계 100%)
+  const acctThemeKey = isGroupAggregate ? `__GROUP__|${catId}` : `${instName}|${acctName}`;
   const themePref = loadAcctThemePref(acctThemeKey);
   const availTagSet = new Set((data.acctTagCatalog || []).map(x => x.tag));
   const selectedThemeTags = (themePref.tags || []).filter(t => availTagSet.has(t));
   const includeThemeCash = !!themePref.includeCash && Number(data.cash) > 0;
+  const themeNpsAmt = (isGroupAggregate && data.isPensionAcct && data.npsSummary) ? (Number(data.npsSummary.applied) || 0) : 0;
   let themeAllocCardHtml = '';
 
-  if (data.activeCount > 0) {
+  if (data.activeCount > 0 || themeNpsAmt > 0) {
     const chipsHtml = (data.acctTagCatalog || []).map(entry => {
       const selIdx = selectedThemeTags.indexOf(entry.tag);
       const isActive = selIdx >= 0;
@@ -4015,7 +4671,7 @@ function renderAccountAnalysisModal() {
     } else if (!selectedThemeTags.length) {
       themeBodyHtml = `<div class="acct-theme-empty">위 해시태그를 원하는 순서대로 선택하면 <strong>선택 순서 우선(합계 100%)</strong>으로 테마별 구성비와 <strong>기타</strong> 비중을 보여줍니다.</div>`;
     } else {
-      const alloc = computeAccountThemeAllocation(data.activeHoldings, selectedThemeTags, data.cash, includeThemeCash);
+      const alloc = computeAccountThemeAllocation(data.activeHoldings, selectedThemeTags, data.cash, includeThemeCash, themeNpsAmt);
       const barSegsHtml = alloc.slices
         .filter(sl => sl.pct > 0)
         .map(sl => {
@@ -4040,7 +4696,7 @@ function renderAccountAnalysisModal() {
               const tagsStr = it.tags && it.tags.length ? it.tags.join(' ') : '';
               return `
                 <div class="acct-theme-subitem ${it.holdingIdx >= 0 ? 'is-clickable' : ''}"${it.holdingIdx >= 0 ? ` data-acct-open-stock-idx="${it.holdingIdx}"` : ''}>
-                  <span class="acct-theme-sub-name">${escAcctHtml(it.name)}${tagsStr ? `<span class="acct-theme-sub-tags">${escAcctHtml(tagsStr)}</span>` : ''}</span>
+                  <span class="acct-theme-sub-name">${escAcctHtml(it.name)}${(isGroupAggregate && it.acctName) ? `<span class="acct-theme-sub-tags">[${escAcctHtml(it.acctName)}]</span>` : ''}${tagsStr ? `<span class="acct-theme-sub-tags">${escAcctHtml(tagsStr)}</span>` : ''}</span>
                   <span style="white-space:nowrap; font-weight:700; color:var(--text-sub);">${fmtNum(it.evalAmt)}원 <span style="color:var(--text-muted); font-weight:600;">(${itemPct.toFixed(1)}%)</span></span>
                 </div>
               `;
@@ -4052,7 +4708,7 @@ function renderAccountAnalysisModal() {
               <div class="acct-theme-row-left">
                 ${sl.priority ? `<span class="acct-theme-prio" style="--chip-col:${sl.color};">${sl.priority}</span>` : `<span class="acct-theme-dot" style="background:${sl.color};"></span>`}
                 <span class="acct-theme-row-name">${escAcctHtml(sl.label)}</span>
-                ${sl.isCash ? '' : `<span class="acct-theme-row-cnt">${sl.items.length}종목</span>`}
+                ${(sl.isCash || sl.isNps) ? '' : `<span class="acct-theme-row-cnt">${sl.items.length}종목</span>`}
               </div>
               <div class="acct-theme-row-right">
                 <span class="acct-theme-row-pct" style="color:${sl.isOther || sl.isCash ? 'var(--text-sub)' : sl.color};">${sl.pct.toFixed(1)}%</span>
@@ -4072,13 +4728,16 @@ function renderAccountAnalysisModal() {
       `;
     }
 
-    const baseDispAmt = includeThemeCash ? (data.curStockEval + data.cash) : data.curStockEval;
+    const baseDispAmt = data.curStockEval + themeNpsAmt + (includeThemeCash ? data.cash : 0);
+    const baseParts = ['보유종목'];
+    if (themeNpsAmt > 0) baseParts.push('국민연금');
+    if (includeThemeCash) baseParts.push('예수금');
     themeAllocCardHtml = `
       <div class="acct-theme-card">
         <div class="acct-theme-head">
           <span class="acct-theme-title">
             <span>■ 해시태그 테마별 구성비</span>
-            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">(${includeThemeCash ? '종목+예수금' : '보유종목'} ${fmtCompact(baseDispAmt)}원 기준)</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">(${baseParts.join('+')} ${fmtCompact(baseDispAmt)}원 기준)</span>
           </span>
           <div class="acct-theme-controls">
             ${data.cash > 0 ? `<button type="button" id="toggleAcctThemeCashBtn" class="btn-mini ${includeThemeCash ? 'accent' : ''}" style="padding:2.5px 8px; font-size:10.5px;">예수금 포함</button>` : ''}
@@ -4092,14 +4751,60 @@ function renderAccountAnalysisModal() {
     `;
   }
 
+  // v37.52: 전체 분석 전용 계좌별 구성 요약 카드 (클릭 시 개별 계좌 분석 이동)
+  let groupAcctsCardHtml = '';
+  if (isGroupAggregate && Array.isArray(data.acctBreakdown) && data.acctBreakdown.length) {
+    const cardsHtml = data.acctBreakdown.map(a => {
+      const share = data.totalBalance > 0 ? (a.totalBalance / data.totalBalance) * 100 : 0;
+      const gTone = pnlToneClass(a.gain);
+      const gSign = profitSign(a.gain);
+      const subTxt = a.isNps
+        ? `기존 ${fmtCompact(data.npsSummary.baseAmt)} + 급여 ${fmtCompact(data.npsSummary.payrollTotal)}${data.npsSummary.voluntaryTotal > 0 ? ` + 임의 ${fmtCompact(data.npsSummary.voluntaryTotal)}` : ''}`
+        : `${escAcctHtml(a.instName)} · ${a.itemCount}종목${a.costAmt > 0 ? ` · <span class="${gTone}">${gSign}${fmtCompact(Math.abs(a.gain))} (${gSign}${Math.abs(a.rate).toFixed(1)}%)</span>` : ''}`;
+      return `
+        <div class="acct-group-mini-card ${a.isNps ? 'is-nps' : 'is-clickable'}"${a.isNps ? '' : ` data-drill-acct-inst="${escAcctHtml(a.instName)}" data-drill-acct-name="${escAcctHtml(a.acctName)}" title="클릭하여 '${escAcctHtml(a.acctName)}' 개별 계좌분석 열기"`}>
+          <div class="acct-group-mini-top">
+            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escAcctHtml(a.acctName)}</span>
+            <span style="color:${a.isNps ? 'var(--col-purple)' : 'var(--col-asset)'};">${share.toFixed(1)}%</span>
+          </div>
+          <div class="acct-group-mini-val">${fmtNum(a.totalBalance)}원</div>
+          <div class="acct-group-mini-sub">${subTxt}</div>
+        </div>
+      `;
+    }).join('');
+    groupAcctsCardHtml = `
+      <div class="acct-group-accts-card">
+        <div class="stock-sec-title" style="margin-bottom:2px;">
+          <span>■ 계좌별 자산 구성 (${data.acctBreakdown.length}개)</span>
+          <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">계좌 클릭 시 개별 분석 이동</span>
+        </div>
+        <div class="acct-group-accts-list">${cardsHtml}</div>
+      </div>
+    `;
+  }
+
+  const npsToggleBtnHtml = (isGroupAggregate && data.isPensionAcct)
+    ? `<button type="button" id="toggleAcctNpsBtn" class="acct-nps-toggle ${acctModalIncludeNps ? 'active' : ''}" title="국민연금(공적연금)을 총잔고·순입금·테마구성비·수익률에 포함하거나 제외합니다">
+         <span class="acct-sold-toggle-dot"></span>
+         <span>국민연금 ${acctModalIncludeNps ? '포함' : '제외'}${data.npsSummary && data.npsSummary.total > 0 ? ` (${fmtCompact(data.npsSummary.total)})` : ''}</span>
+       </button>`
+    : '';
+  const backToGroupBtnHtml = (!isGroupAggregate && acctModalReturnGroupCatId)
+    ? `<button type="button" id="acctBackToGroupBtn" class="acct-back-group-btn">← 전체 분석</button>`
+    : '';
+
   body.innerHTML = `
     <div class="stock-hero-meta">
       <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-        <strong>${escAcctHtml(instName)}</strong> · ${escAcctHtml(acctName)}
+        ${backToGroupBtnHtml}
+        ${isGroupAggregate ? `<strong>${escAcctHtml(data.groupName)}</strong> 전체` : `<strong>${escAcctHtml(instName)}</strong> · ${escAcctHtml(acctName)}`}
         ${badgeChips.join(' ')}
         <span style="font-size:11px; color:var(--text-muted);">${taxLimitNote}</span>
       </div>
-      <span style="font-size:11px; color:var(--text-muted);">기준일 ${data.refDateIso} · 전체 계좌 기준</span>
+      <div style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        ${npsToggleBtnHtml}
+        <span style="font-size:11px; color:var(--text-muted);">기준일 ${data.refDateIso}</span>
+      </div>
     </div>
 
     <div class="stock-kpi-grid">
@@ -4121,17 +4826,19 @@ function renderAccountAnalysisModal() {
       <div class="stock-kpi-card">
         <div class="stock-kpi-lbl">누적 수익률 (${data.roiBaseLabel})</div>
         <div class="stock-kpi-val ${cumTone}">${cumSign}${Math.abs(data.totalCumulativeRate).toFixed(2)}%</div>
-        <div class="stock-kpi-sub">기준원금 ${fmtCompact(data.roiBase)}원</div>
+        <div class="stock-kpi-sub">기준원금 ${fmtCompact(data.roiBase)}원${(isGroupAggregate && data.npsSummary && data.npsSummary.applied > 0) ? ` · 사적만 ${profitSign(data.privateCumulativeRate)}${Math.abs(data.privateCumulativeRate).toFixed(2)}%` : ''}</div>
       </div>
     </div>
 
     <div class="detail-summary-strip">
-      <div class="detail-stat"><div class="detail-stat-label">현재 총잔고 (평가+예수금)</div><div class="detail-stat-val">${fmtNum(data.totalBalance)}원</div></div>
-      <div class="detail-stat"><div class="detail-stat-label">평가손익 (${data.activeCount}종목)</div><div class="detail-stat-val ${evalTone}">${evalSign}${fmtNum(Math.abs(data.unrealizedGain))}원 (${evalSign}${Math.abs(data.unrealizedRate).toFixed(2)}%)</div></div>
-      <div class="detail-stat"><div class="detail-stat-label">순입금 (입금 − 출금)</div><div class="detail-stat-val">${profitSign(data.netDeposit)}${fmtNum(Math.abs(data.netDeposit))}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">${(isGroupAggregate && data.npsSummary && data.npsSummary.applied > 0) ? '현재 총잔고 (평가+예수금+국민연금)' : '현재 총잔고 (평가+예수금)'}</div><div class="detail-stat-val">${fmtNum(data.totalBalance)}원</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">${(isGroupAggregate && data.isPensionAcct) ? `사적연금 평가손익 (${data.activeCount}종목)` : `평가손익 (${data.activeCount}종목)`}</div><div class="detail-stat-val ${evalTone}">${evalSign}${fmtNum(Math.abs(data.unrealizedGain))}원 (${evalSign}${Math.abs(data.unrealizedRate).toFixed(2)}%)</div></div>
+      <div class="detail-stat"><div class="detail-stat-label">${(isGroupAggregate && data.npsSummary && data.npsSummary.applied > 0) ? '순입금 (사적+국민연금)' : '순입금 (입금 − 출금)'}</div><div class="detail-stat-val">${profitSign(data.netDeposit)}${fmtNum(Math.abs(data.netDeposit))}원</div></div>
       <div class="detail-stat"><div class="detail-stat-label">누적 비용 (수수료·세금)</div><div class="detail-stat-val" style="color:var(--text-sub);">${fmtNum(data.totalFeesAndTaxes)}원</div></div>
     </div>
-    ${(data.totalDeposit > 0 || data.totalWithdraw > 0 || feeTaxParts.length) ? `<div style="font-size:10.5px; color:var(--text-muted); margin:-4px 2px 10px; font-weight:600; font-variant-numeric:tabular-nums;">입금 ${fmtNum(data.totalDeposit)}원 · 출금 ${fmtNum(data.totalWithdraw)}원 · 예수금 ${fmtNum(data.cash)}원${feeTaxParts.length ? ` · ${feeTaxParts.join(' / ')}` : ''}${data.totalDivTax > 0 ? ' (배당금은 세후 기준)' : ''}</div>` : ''}
+    ${(data.totalDeposit > 0 || data.totalWithdraw > 0 || feeTaxParts.length) ? `<div style="font-size:10.5px; color:var(--text-muted); margin:-4px 2px 10px; font-weight:600; font-variant-numeric:tabular-nums;">${(isGroupAggregate && data.npsSummary && data.npsSummary.applied > 0) ? `사적연금 순입금 ${fmtNum(data.privateNetDeposit)}원 + 국민연금 ${fmtNum(data.npsSummary.applied)}원 · ` : `입금 ${fmtNum(data.totalDeposit)}원 · 출금 ${fmtNum(data.totalWithdraw)}원 · `}예수금 ${fmtNum(data.cash)}원${feeTaxParts.length ? ` · ${feeTaxParts.join(' / ')}` : ''}${data.totalDivTax > 0 ? ' (배당금은 세후 기준)' : ''}</div>` : ''}
+
+    ${groupAcctsCardHtml}
 
     ${isaNettingCardHtml}
 
@@ -4218,6 +4925,28 @@ function renderAccountAnalysisModal() {
       </div>
     </div>
   `;
+
+  const toggleNpsBtn = body.querySelector('#toggleAcctNpsBtn');
+  if (toggleNpsBtn) {
+    toggleNpsBtn.addEventListener('click', () => {
+      acctModalIncludeNps = !acctModalIncludeNps;
+      saveAcctModalIncludeNpsPref(acctModalIncludeNps);
+      renderAccountAnalysisModal();
+    });
+  }
+  const backGroupBtn = body.querySelector('#acctBackToGroupBtn');
+  if (backGroupBtn && acctModalReturnGroupCatId) {
+    backGroupBtn.addEventListener('click', () => {
+      openGroupAnalysisModal(acctModalReturnGroupCatId);
+    });
+  }
+  body.querySelectorAll('[data-drill-acct-inst]').forEach(card => {
+    card.addEventListener('click', () => {
+      const dInst = card.dataset.drillAcctInst;
+      const dAcct = card.dataset.drillAcctName;
+      if (dInst && dAcct) openAccountAnalysisModal(catId, dInst, dAcct, catId);
+    });
+  });
 
   body.querySelectorAll('[data-acct-theme-tag]').forEach(btn => {
     btn.addEventListener('click', () => {
