@@ -1613,7 +1613,7 @@ function renderAssetDetailModal() {
     <div class="modal-toolbar-row">
       <span class="sync-status-text">${state.lastPriceSync ? `최근 시세 동기화: ${state.lastPriceSync}` : '계좌를 눌러 종목을 펼치거나 접을 수 있습니다.'}</span>
       <div style="display:flex; gap:5px; flex-wrap:wrap;">
-        <button type="button" class="btn-mini acct-analysis-trigger" id="modalGroupAnalysisBtn" title="${group.type === 'pension' ? '연금 전체 계좌 통합 분석 (국민연금 포함/제외 토글 지원)' : '증권 전체 계좌 통합 분석'}">📊 ${group.type === 'pension' ? '연금 전체 분석' : '증권 전체 분석'}</button>
+        <button type="button" class="btn-mini acct-analysis-trigger" id="modalGroupAnalysisBtn" title="${group.type === 'pension' ? '연금 전체 통합 분석 (대상 계좌·국민연금 선택 지원)' : '증권 전체 통합 분석 (대상 계좌 선택 지원)'}">📊 ${group.type === 'pension' ? '연금 전체 분석' : '증권 전체 분석'}</button>
         <button type="button" class="btn-mini" id="modalExpandAcctsBtn">계좌 전체 펼치기</button>
         <button type="button" class="btn-mini" id="modalCollapseAcctsBtn">계좌 전체 접기</button>
         <button type="button" class="btn-mini accent" id="modalSyncTickerBtn">${typeof UI_ICON_SYNC_SVG !== 'undefined' ? UI_ICON_SYNC_SVG : ''} 티커 시세 웹 동기화</button>
@@ -2654,25 +2654,42 @@ let acctModalSortDir = 'desc';
 let acctModalExcludeSoldOut = false;
 let acctModalIsaCalibOpen = false;
 let acctModalExpandedThemeKeys = new Set();
-let acctModalIncludeNps = true;
+let acctModalExcludedKeys = new Set();
 let acctModalReturnGroupCatId = null;
 
 const ACCT_THEME_SEL_STORAGE_KEY = 'smartview_acct_theme_sel_v1';
-const ACCT_MODAL_NPS_PREF_KEY = 'smartview_acct_modal_inc_nps_v1';
+const ACCT_GROUP_EXCL_STORAGE_KEY = 'smartview_group_excl_accts_v1';
+const ACCT_MODAL_LEGACY_NPS_KEY = 'smartview_acct_modal_inc_nps_v1';
 
-function loadAcctModalIncludeNpsPref() {
+function loadGroupExcludedKeys(catId) {
   try {
-    const v = localStorage.getItem(ACCT_MODAL_NPS_PREF_KEY);
-    if (v === '0' || v === 'false') return false;
-    return true;
+    const raw = localStorage.getItem(ACCT_GROUP_EXCL_STORAGE_KEY);
+    if (raw) {
+      const map = JSON.parse(raw);
+      if (map && Array.isArray(map[catId])) {
+        return new Set(map[catId].filter(k => typeof k === 'string' && k.trim()));
+      }
+    }
+    // v37.52 -> v37.53 migration: preserve previous 국민연금 제외 toggle state if present
+    if (catId === 'ast_pen') {
+      const legacyNps = localStorage.getItem(ACCT_MODAL_LEGACY_NPS_KEY);
+      if (legacyNps === '0' || legacyNps === 'false') {
+        return new Set(['__NPS__']);
+      }
+    }
+    return new Set();
   } catch (e) {
-    return true;
+    return new Set();
   }
 }
 
-function saveAcctModalIncludeNpsPref(val) {
+function saveGroupExcludedKeys(catId, keySet) {
+  if (!catId) return;
   try {
-    localStorage.setItem(ACCT_MODAL_NPS_PREF_KEY, val ? '1' : '0');
+    const raw = localStorage.getItem(ACCT_GROUP_EXCL_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[catId] = [...(keySet || [])].filter(k => typeof k === 'string' && k.trim());
+    localStorage.setItem(ACCT_GROUP_EXCL_STORAGE_KEY, JSON.stringify(map));
   } catch (e) {}
 }
 const ACCT_THEME_COLORS = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#e11d48', '#16a34a', '#0284c7', '#c026d3', '#ea580c', '#4f46e5'];
@@ -3449,8 +3466,11 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
 }
 
 
-/* ---- v37.52: 연금 / 증권 전체 통합 분석 엔진 (국민연금 포함/제외 토글 지원) ---- */
-function computeGroupAnalysis(groupObj, includeNps = true) {
+/* ---- v37.52~v37.53: 연금 / 증권 전체 통합 분석 엔진 (대상 계좌·국민연금 자유 선택 지원) ---- */
+function computeGroupAnalysis(groupObj, excludedKeySet = null) {
+  const exclSet = excludedKeySet instanceof Set ? excludedKeySet : new Set(Array.isArray(excludedKeySet) ? excludedKeySet : []);
+  const isKeySelected = (k) => !exclSet.has(k);
+
   const cutoffYM = ymKey(state.currentYear, state.currentMonth);
   const todayIso = getTodayISO();
   const monthEndIso = `${state.currentYear}-${pad2(state.currentMonth)}-${pad2(daysInMonth(state.currentYear, state.currentMonth))}`;
@@ -3465,7 +3485,7 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
   const metaMap = (groupObj && groupObj.accountMeta) || {};
   const grpItems = (groupObj && Array.isArray(groupObj.items)) ? groupObj.items : [];
 
-  const allGroupTxs = (state.secTransactions || [])
+  const allGroupTxsRaw = (state.secTransactions || [])
     .filter(tx => {
       if (!tx) return false;
       if ((tx.date || '') && (tx.date || '').slice(0, 7) > cutoffYM) return false;
@@ -3477,7 +3497,30 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
     .slice()
     .sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)));
 
-  const groupTxIdSet = new Set(allGroupTxs.map(t => t.id).filter(Boolean));
+  // Build full account breakdown map (all accounts visible so user can toggle ON/OFF)
+  const acctBreakMap = new Map();
+  const ensureAcctRow = (inst, acct) => {
+    const k = `${inst}|${acct}`;
+    if (!acctBreakMap.has(k)) {
+      const m = metaMap[k];
+      acctBreakMap.set(k, {
+        key: k,
+        instName: inst,
+        acctName: acct,
+        evalAmt: 0,
+        costAmt: 0,
+        cash: m ? Math.round(Number(m.cash) || 0) : 0,
+        itemCount: 0,
+        isNps: false
+      });
+    }
+    return acctBreakMap.get(k);
+  };
+
+  Object.keys(metaMap).forEach(k => {
+    const [inst, acct] = k.split('|');
+    if (inst && acct) ensureAcctRow(inst, acct);
+  });
 
   const yearMap = new Map();
   const ensureYear = (yr) => {
@@ -3531,30 +3574,6 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
     return stockMap.get(k);
   };
 
-  const acctBreakMap = new Map();
-  const ensureAcctRow = (inst, acct) => {
-    const k = `${inst}|${acct}`;
-    if (!acctBreakMap.has(k)) {
-      const m = metaMap[k];
-      acctBreakMap.set(k, {
-        key: k,
-        instName: inst,
-        acctName: acct,
-        evalAmt: 0,
-        costAmt: 0,
-        cash: m ? Math.round(Number(m.cash) || 0) : 0,
-        itemCount: 0,
-        isNps: false
-      });
-    }
-    return acctBreakMap.get(k);
-  };
-
-  Object.keys(metaMap).forEach(k => {
-    const [inst, acct] = k.split('|');
-    if (inst && acct) ensureAcctRow(inst, acct);
-  });
-
   let curStockEval = 0;
   let curStockCost = 0;
   let activeCount = 0;
@@ -3568,14 +3587,18 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
     const cur = Number(it.curPrice) || 0;
     const cost = Math.round(qty * avg);
     const ev = Math.round(qty * cur);
-    curStockEval += ev;
-    curStockCost += cost;
-    activeCount += 1;
+    const aKey = `${it.institution || ''}|${it.account || ''}`;
 
     const aRow = ensureAcctRow(it.institution || '', it.account || '');
     aRow.evalAmt += ev;
     aRow.costAmt += cost;
     aRow.itemCount += 1;
+
+    if (!isKeySelected(aKey)) return;
+
+    curStockEval += ev;
+    curStockCost += cost;
+    activeCount += 1;
 
     const normTags = typeof normalizeHashtags === 'function'
       ? normalizeHashtags(it.tags)
@@ -3619,10 +3642,15 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
   let baseCostSum = 0;
   ((groupObj && groupObj.baseItems) || []).forEach(b => {
     if (!b) return;
+    if (!isKeySelected(`${b.institution || ''}|${b.account || ''}`)) return;
     const bq = Number(b.qty) || 0;
     const ba = Number(b.avgPrice) || 0;
     if (bq > 0 && ba > 0) baseCostSum += Math.round(bq * ba);
   });
+
+  // Filter transactions strictly to selected accounts; deduplicate internal pairs only when BOTH legs are selected
+  const selectedTxs = allGroupTxsRaw.filter(tx => isKeySelected(`${tx.institution || ''}|${tx.account || ''}`));
+  const selectedTxIdSet = new Set(selectedTxs.map(t => t.id).filter(Boolean));
 
   let firstDate = '';
   let totalDeposit = 0;
@@ -3643,7 +3671,7 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
   let totalDivTax = 0;
   let totalDivGross = 0;
 
-  allGroupTxs.forEach(tx => {
+  selectedTxs.forEach(tx => {
     const d = String(tx.date || '').trim();
     if (d && (!firstDate || d < firstDate)) firstDate = d;
     const yr = d.slice(0, 4) || curYearStr;
@@ -3652,7 +3680,7 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
     const yRow = ensureYear(yr);
 
     const isInternalPair = (tx.txType === 'deposit' || tx.txType === 'withdraw')
-      && tx.linkedPairId && groupTxIdSet.has(tx.linkedPairId);
+      && tx.linkedPairId && selectedTxIdSet.has(tx.linkedPairId);
 
     if (tx.txType === 'deposit') {
       if (!isInternalPair) {
@@ -3759,16 +3787,19 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
     }
   });
 
-  const cash = Math.round(Object.values(metaMap).reduce((s, m) => s + (Number(m && m.cash) || 0), 0));
+  const cash = Math.round(
+    Object.entries(metaMap).reduce((s, [k, m]) => s + (isKeySelected(k) ? (Number(m && m.cash) || 0) : 0), 0)
+  );
   const npsMeta = (isPensionAcct && groupObj && groupObj.nationalPensionMeta)
     ? groupObj.nationalPensionMeta
     : { baseAmt: 0, baseAsOf: '', baseMemo: '', payrollTotal: 0, voluntaryTotal: 0, records: [] };
   const npsTotalRaw = isPensionAcct ? Math.round(Number(groupObj && groupObj.nationalPensionTotal) || 0) : 0;
-  const npsApplied = (isPensionAcct && includeNps && npsTotalRaw > 0) ? npsTotalRaw : 0;
+  const includeNps = isPensionAcct && npsTotalRaw > 0 && isKeySelected('__NPS__');
+  const npsApplied = includeNps ? npsTotalRaw : 0;
   const npsSummary = {
     total: npsTotalRaw,
     applied: npsApplied,
-    included: !!(isPensionAcct && includeNps),
+    included: includeNps,
     baseAmt: Math.round(Number(npsMeta.baseAmt) || 0),
     payrollTotal: Math.round(Number(npsMeta.payrollTotal) || 0),
     voluntaryTotal: Math.round(Number(npsMeta.voluntaryTotal) || 0),
@@ -3893,8 +3924,8 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
     }))
     .sort((a, b) => (b.totalGain !== a.totalGain ? b.totalGain - a.totalGain : b.curEval - a.curEval));
 
-  const recentPool = allGroupTxs
-    .filter(tx => !(tx.isAutoPair && tx.linkedPairId && groupTxIdSet.has(tx.linkedPairId)))
+  const recentPool = selectedTxs
+    .filter(tx => !(tx.isAutoPair && tx.linkedPairId && selectedTxIdSet.has(tx.linkedPairId)))
     .map(tx => ({ ...tx, _isNpsRec: false }));
   if (npsApplied > 0 && Array.isArray(npsMeta.records)) {
     npsMeta.records.forEach(r => {
@@ -3918,31 +3949,39 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
   recentPool.sort((a, b) => (b.date !== a.date ? (b.date || '').localeCompare(a.date || '') : (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)));
   const recent10 = recentPool.slice(0, 10);
 
+  // Build full acctBreakdown (always includes unselected accounts + NPS so user can toggle freely)
   const acctBreakdown = [...acctBreakMap.values()]
     .map(a => {
       const tot = a.evalAmt + a.cash;
       const gain = a.evalAmt - a.costAmt;
       const rate = a.costAmt > 0 ? (gain / a.costAmt) * 100 : 0;
-      return { ...a, totalBalance: tot, gain, rate };
+      const isSelected = isKeySelected(a.key);
+      return { ...a, totalBalance: tot, gain, rate, isSelected };
     })
     .filter(a => a.totalBalance > 0 || a.itemCount > 0)
     .sort((a, b) => b.totalBalance - a.totalBalance);
 
-  if (npsApplied > 0) {
+  if (isPensionAcct && npsTotalRaw > 0) {
     acctBreakdown.unshift({
       key: '__NPS__',
       instName: '국민연금공단',
       acctName: '국민연금 (공적연금)',
-      evalAmt: npsApplied,
-      costAmt: npsApplied,
+      evalAmt: npsTotalRaw,
+      costAmt: npsTotalRaw,
       cash: 0,
-      totalBalance: npsApplied,
+      totalBalance: npsTotalRaw,
       gain: 0,
       rate: 0,
       itemCount: npsSummary.recordCount,
-      isNps: true
+      isNps: true,
+      isSelected: includeNps
     });
   }
+
+  const totalAccountCount = acctBreakdown.length;
+  const selectedAccountCount = acctBreakdown.filter(a => a.isSelected).length;
+  const privateAccountCount = acctBreakdown.filter(a => !a.isNps).length;
+  const selectedPrivateCount = acctBreakdown.filter(a => !a.isNps && a.isSelected).length;
 
   const taxSummary = isPensionAcct ? calcPensionTaxSummary(groupObj) : null;
 
@@ -3951,7 +3990,10 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
     groupName: (groupObj && groupObj.name) || (isPensionAcct ? '연금 (연금저축/IRP)' : '증권 (주식/ETF)'),
     instName: '__ALL__',
     acctName: '__ALL__',
-    accountCount: acctBreakMap.size,
+    accountCount: privateAccountCount,
+    totalAccountCount,
+    selectedAccountCount,
+    selectedPrivateCount,
     productName: '',
     isForeignAcct: false,
     isPensionAcct,
@@ -3968,7 +4010,7 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
     npsSummary,
     acctBreakdown,
     refDateIso, firstDate, elapsedDays,
-    txCount: allGroupTxs.length + (npsApplied > 0 ? npsSummary.recordCount : 0),
+    txCount: selectedTxs.length + (npsApplied > 0 ? npsSummary.recordCount : 0),
     activeCount, cash, totalBalance,
     curStockEval: Math.round(curStockEval),
     curStockCost: Math.round(curStockCost),
@@ -4010,7 +4052,6 @@ function computeGroupAnalysis(groupObj, includeNps = true) {
     acctTagCatalog
   };
 }
-
 function buildAccountYearlyChartSVG(yearlyRows) {
   if (!yearlyRows || !yearlyRows.length) return '';
   const rows = yearlyRows.slice().reverse(); // oldest -> newest
@@ -4176,7 +4217,7 @@ function openGroupAnalysisModal(catId) {
   if (!catId) return;
   activeAcctModalTarget = { catId, instName: '__ALL__', acctName: '__ALL__', isGroupAggregate: true };
   acctModalReturnGroupCatId = null;
-  acctModalIncludeNps = loadAcctModalIncludeNpsPref();
+  acctModalExcludedKeys = loadGroupExcludedKeys(catId);
   acctModalShowAllStocks = false;
   acctModalSortKey = 'totalGain';
   acctModalSortDir = 'desc';
@@ -4195,7 +4236,7 @@ function renderAccountAnalysisModal() {
   if (!group) return;
 
   const data = isGroupAggregate
-    ? computeGroupAnalysis(group, acctModalIncludeNps)
+    ? computeGroupAnalysis(group, acctModalExcludedKeys)
     : computeAccountAnalysis(instName, acctName, group);
   const accent = (group && group.color) || 'var(--col-asset)';
   const win = document.getElementById('acctAnalysisModalWindow');
@@ -4219,9 +4260,13 @@ function renderAccountAnalysisModal() {
 
   const badgeChips = [];
   if (isGroupAggregate) {
-    badgeChips.push(`<span class="inline-htag">사적 ${data.accountCount}개 계좌</span>`);
+    const isAllSel = data.selectedAccountCount === data.totalAccountCount;
+    const selLabel = isAllSel
+      ? `전체 ${data.totalAccountCount}개 계좌`
+      : `선택 ${data.selectedAccountCount} / ${data.totalAccountCount}개 계좌`;
+    badgeChips.push(`<span class="inline-htag"${!isAllSel ? ' style="border-color:var(--col-asset); color:var(--col-asset);"' : ''}>${selLabel}</span>`);
     if (data.isPensionAcct && data.npsSummary && data.npsSummary.applied > 0) {
-      badgeChips.push(`<span class="inline-htag" style="border-color:var(--col-purple); color:var(--col-purple);">+ 국민연금 포함</span>`);
+      badgeChips.push(`<span class="inline-htag" style="border-color:var(--col-purple); color:var(--col-purple);">국민연금 포함</span>`);
     }
   } else {
     if (data.isForeignAcct) badgeChips.push(`<span class="inline-htag">해외/USD</span>`);
@@ -4751,44 +4796,58 @@ function renderAccountAnalysisModal() {
     `;
   }
 
-  // v37.52: 전체 분석 전용 계좌별 구성 요약 카드 (클릭 시 개별 계좌 분석 이동)
+  // v37.53: 전체 분석 전용 계좌별 자산 구성 & 대상 계좌 선택 토글 카드 (국민연금 포함/제외 통합)
   let groupAcctsCardHtml = '';
   if (isGroupAggregate && Array.isArray(data.acctBreakdown) && data.acctBreakdown.length) {
+    const allSel = data.selectedAccountCount === data.totalAccountCount;
+    const hasNpsRow = data.isPensionAcct && data.npsSummary && data.npsSummary.total > 0;
+    const isPrivateOnlySel = hasNpsRow && !data.npsSummary.included && data.selectedPrivateCount === data.accountCount;
+
     const cardsHtml = data.acctBreakdown.map(a => {
-      const share = data.totalBalance > 0 ? (a.totalBalance / data.totalBalance) * 100 : 0;
+      const share = (a.isSelected && data.totalBalance > 0) ? (a.totalBalance / data.totalBalance) * 100 : 0;
       const gTone = pnlToneClass(a.gain);
       const gSign = profitSign(a.gain);
       const subTxt = a.isNps
         ? `기존 ${fmtCompact(data.npsSummary.baseAmt)} + 급여 ${fmtCompact(data.npsSummary.payrollTotal)}${data.npsSummary.voluntaryTotal > 0 ? ` + 임의 ${fmtCompact(data.npsSummary.voluntaryTotal)}` : ''}`
         : `${escAcctHtml(a.instName)} · ${a.itemCount}종목${a.costAmt > 0 ? ` · <span class="${gTone}">${gSign}${fmtCompact(Math.abs(a.gain))} (${gSign}${Math.abs(a.rate).toFixed(1)}%)</span>` : ''}`;
+      const stateCls = a.isSelected ? 'is-selected' : 'is-excluded';
+      const rightBadge = a.isSelected
+        ? `<span style="color:${a.isNps ? 'var(--col-purple)' : 'var(--col-asset)'};">${share.toFixed(1)}%</span>`
+        : `<span class="acct-group-excl-pill">제외</span>`;
+      const drillBtnHtml = a.isNps
+        ? ''
+        : `<button type="button" class="acct-group-drill-btn" data-drill-acct-inst="${escAcctHtml(a.instName)}" data-drill-acct-name="${escAcctHtml(a.acctName)}" title="'${escAcctHtml(a.acctName)}' 개별 계좌분석 열기">분석 ▸</button>`;
       return `
-        <div class="acct-group-mini-card ${a.isNps ? 'is-nps' : 'is-clickable'}"${a.isNps ? '' : ` data-drill-acct-inst="${escAcctHtml(a.instName)}" data-drill-acct-name="${escAcctHtml(a.acctName)}" title="클릭하여 '${escAcctHtml(a.acctName)}' 개별 계좌분석 열기"`}>
+        <div class="acct-group-mini-card ${a.isNps ? 'is-nps ' : ''}${stateCls}" data-toggle-group-acct="${escAcctHtml(a.key)}" title="클릭하여 '${escAcctHtml(a.acctName)}' 분석 대상 포함/제외 전환">
           <div class="acct-group-mini-top">
-            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escAcctHtml(a.acctName)}</span>
-            <span style="color:${a.isNps ? 'var(--col-purple)' : 'var(--col-asset)'};">${share.toFixed(1)}%</span>
+            <span class="acct-group-mini-title-wrap">
+              <span class="acct-group-chk" aria-hidden="true">${a.isSelected ? '✓' : ''}</span>
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escAcctHtml(a.acctName)}</span>
+            </span>
+            ${rightBadge}
           </div>
           <div class="acct-group-mini-val">${fmtNum(a.totalBalance)}원</div>
-          <div class="acct-group-mini-sub">${subTxt}</div>
+          <div class="acct-group-mini-foot">
+            <div class="acct-group-mini-sub">${subTxt}</div>
+            ${drillBtnHtml}
+          </div>
         </div>
       `;
     }).join('');
     groupAcctsCardHtml = `
       <div class="acct-group-accts-card">
         <div class="stock-sec-title" style="margin-bottom:2px;">
-          <span>■ 계좌별 자산 구성 (${data.acctBreakdown.length}개)</span>
-          <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">계좌 클릭 시 개별 분석 이동</span>
+          <span>■ 계좌별 자산 구성 <span style="font-size:11px; color:var(--text-muted); font-weight:700;">(선택 ${data.selectedAccountCount} / ${data.totalAccountCount}개 · 클릭해 포함/제외)</span></span>
+          <div class="acct-group-head-actions">
+            <button type="button" id="groupSelectAllAcctsBtn" class="btn-mini ${allSel ? 'accent' : ''}" style="padding:2px 8px; font-size:10.5px;">전체 선택</button>
+            ${hasNpsRow ? `<button type="button" id="groupSelectPrivateOnlyBtn" class="btn-mini ${isPrivateOnlySel ? 'accent' : ''}" style="padding:2px 8px; font-size:10.5px;">사적연금만</button>` : ''}
+          </div>
         </div>
         <div class="acct-group-accts-list">${cardsHtml}</div>
       </div>
     `;
   }
 
-  const npsToggleBtnHtml = (isGroupAggregate && data.isPensionAcct)
-    ? `<button type="button" id="toggleAcctNpsBtn" class="acct-nps-toggle ${acctModalIncludeNps ? 'active' : ''}" title="국민연금(공적연금)을 총잔고·순입금·테마구성비·수익률에 포함하거나 제외합니다">
-         <span class="acct-sold-toggle-dot"></span>
-         <span>국민연금 ${acctModalIncludeNps ? '포함' : '제외'}${data.npsSummary && data.npsSummary.total > 0 ? ` (${fmtCompact(data.npsSummary.total)})` : ''}</span>
-       </button>`
-    : '';
   const backToGroupBtnHtml = (!isGroupAggregate && acctModalReturnGroupCatId)
     ? `<button type="button" id="acctBackToGroupBtn" class="acct-back-group-btn">← 전체 분석</button>`
     : '';
@@ -4801,10 +4860,7 @@ function renderAccountAnalysisModal() {
         ${badgeChips.join(' ')}
         <span style="font-size:11px; color:var(--text-muted);">${taxLimitNote}</span>
       </div>
-      <div style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
-        ${npsToggleBtnHtml}
-        <span style="font-size:11px; color:var(--text-muted);">기준일 ${data.refDateIso}</span>
-      </div>
+      <span style="font-size:11px; color:var(--text-muted);">기준일 ${data.refDateIso}</span>
     </div>
 
     <div class="stock-kpi-grid">
@@ -4926,11 +4982,29 @@ function renderAccountAnalysisModal() {
     </div>
   `;
 
-  const toggleNpsBtn = body.querySelector('#toggleAcctNpsBtn');
-  if (toggleNpsBtn) {
-    toggleNpsBtn.addEventListener('click', () => {
-      acctModalIncludeNps = !acctModalIncludeNps;
-      saveAcctModalIncludeNpsPref(acctModalIncludeNps);
+  body.querySelectorAll('[data-toggle-group-acct]').forEach(card => {
+    card.addEventListener('click', () => {
+      const k = card.dataset.toggleGroupAcct;
+      if (!k) return;
+      if (acctModalExcludedKeys.has(k)) acctModalExcludedKeys.delete(k);
+      else acctModalExcludedKeys.add(k);
+      saveGroupExcludedKeys(catId, acctModalExcludedKeys);
+      renderAccountAnalysisModal();
+    });
+  });
+  const selAllAcctsBtn = body.querySelector('#groupSelectAllAcctsBtn');
+  if (selAllAcctsBtn) {
+    selAllAcctsBtn.addEventListener('click', () => {
+      acctModalExcludedKeys.clear();
+      saveGroupExcludedKeys(catId, acctModalExcludedKeys);
+      renderAccountAnalysisModal();
+    });
+  }
+  const selPrivOnlyBtn = body.querySelector('#groupSelectPrivateOnlyBtn');
+  if (selPrivOnlyBtn) {
+    selPrivOnlyBtn.addEventListener('click', () => {
+      acctModalExcludedKeys = new Set(['__NPS__']);
+      saveGroupExcludedKeys(catId, acctModalExcludedKeys);
       renderAccountAnalysisModal();
     });
   }
@@ -4940,10 +5014,11 @@ function renderAccountAnalysisModal() {
       openGroupAnalysisModal(acctModalReturnGroupCatId);
     });
   }
-  body.querySelectorAll('[data-drill-acct-inst]').forEach(card => {
-    card.addEventListener('click', () => {
-      const dInst = card.dataset.drillAcctInst;
-      const dAcct = card.dataset.drillAcctName;
+  body.querySelectorAll('[data-drill-acct-inst]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const dInst = btn.dataset.drillAcctInst;
+      const dAcct = btn.dataset.drillAcctName;
       if (dInst && dAcct) openAccountAnalysisModal(catId, dInst, dAcct, catId);
     });
   });
