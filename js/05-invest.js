@@ -2646,6 +2646,142 @@ let acctModalSortKey = 'totalGain';
 let acctModalSortDir = 'desc';
 let acctModalExcludeSoldOut = false;
 let acctModalIsaCalibOpen = false;
+let acctModalExpandedThemeKeys = new Set();
+
+const ACCT_THEME_SEL_STORAGE_KEY = 'smartview_acct_theme_sel_v1';
+const ACCT_THEME_COLORS = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#e11d48', '#16a34a', '#0284c7', '#c026d3', '#ea580c', '#4f46e5'];
+
+function loadAcctThemePref(acctKey) {
+  try {
+    const raw = localStorage.getItem(ACCT_THEME_SEL_STORAGE_KEY);
+    if (!raw) return { tags: [], includeCash: false };
+    const map = JSON.parse(raw);
+    const entry = map && map[acctKey];
+    if (!entry || typeof entry !== 'object') return { tags: [], includeCash: false };
+    return {
+      tags: Array.isArray(entry.tags) ? entry.tags.filter(t => typeof t === 'string' && t.trim()) : [],
+      includeCash: !!entry.includeCash
+    };
+  } catch (e) {
+    return { tags: [], includeCash: false };
+  }
+}
+
+function saveAcctThemePref(acctKey, pref) {
+  try {
+    const raw = localStorage.getItem(ACCT_THEME_SEL_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[acctKey] = {
+      tags: Array.isArray(pref && pref.tags) ? pref.tags : [],
+      includeCash: !!(pref && pref.includeCash)
+    };
+    localStorage.setItem(ACCT_THEME_SEL_STORAGE_KEY, JSON.stringify(map));
+  } catch (e) {}
+}
+
+function computeAccountThemeAllocation(activeHoldings, selectedTags, cashAmt = 0, includeCash = false) {
+  const holdings = Array.isArray(activeHoldings) ? activeHoldings : [];
+  const selTags = Array.isArray(selectedTags) ? selectedTags : [];
+  const buckets = new Map();
+  selTags.forEach((tag, idx) => {
+    buckets.set(tag, {
+      key: `tag:${tag}`,
+      label: tag,
+      shortLabel: tag,
+      priority: idx + 1,
+      color: ACCT_THEME_COLORS[idx % ACCT_THEME_COLORS.length],
+      amount: 0,
+      items: [],
+      isOther: false,
+      isCash: false
+    });
+  });
+
+  const otherItems = [];
+  let otherAmt = 0;
+  let stockEvalSum = 0;
+  const overlaps = [];
+  let overlapEvalSum = 0;
+
+  holdings.forEach(h => {
+    const ev = Math.max(0, Math.round(Number(h.evalAmt) || 0));
+    stockEvalSum += ev;
+    const hTags = Array.isArray(h.tags) ? h.tags : [];
+    const matched = selTags.filter(t => hTags.includes(t));
+    if (!matched.length) {
+      otherAmt += ev;
+      otherItems.push(h);
+    } else {
+      const winner = matched[0];
+      const b = buckets.get(winner);
+      if (b) {
+        b.amount += ev;
+        b.items.push(h);
+      }
+      if (matched.length >= 2) {
+        overlapEvalSum += ev;
+        overlaps.push({
+          name: h.name,
+          evalAmt: ev,
+          assignedTag: winner,
+          otherTags: matched.slice(1)
+        });
+      }
+    }
+  });
+
+  const cashIncludedAmt = (includeCash && Number(cashAmt) > 0) ? Math.round(Number(cashAmt)) : 0;
+  const totalBase = stockEvalSum + cashIncludedAmt;
+
+  const slices = [];
+  selTags.forEach(tag => {
+    const b = buckets.get(tag);
+    if (!b) return;
+    b.items.sort((a, bItem) => (Number(bItem.evalAmt) || 0) - (Number(a.evalAmt) || 0));
+    b.pct = totalBase > 0 ? (b.amount / totalBase) * 100 : 0;
+    slices.push(b);
+  });
+
+  if (otherItems.length > 0 || otherAmt > 0) {
+    otherItems.sort((a, bItem) => (Number(bItem.evalAmt) || 0) - (Number(a.evalAmt) || 0));
+    slices.push({
+      key: '__other__',
+      label: '기타 (미선택·미지정)',
+      shortLabel: '기타',
+      priority: null,
+      color: '#94a3b8',
+      amount: otherAmt,
+      items: otherItems,
+      pct: totalBase > 0 ? (otherAmt / totalBase) * 100 : 0,
+      isOther: true,
+      isCash: false
+    });
+  }
+
+  if (cashIncludedAmt > 0) {
+    slices.push({
+      key: '__cash__',
+      label: '예수금',
+      shortLabel: '예수금',
+      priority: null,
+      color: '#64748b',
+      amount: cashIncludedAmt,
+      items: [],
+      pct: totalBase > 0 ? (cashIncludedAmt / totalBase) * 100 : 0,
+      isOther: false,
+      isCash: true
+    });
+  }
+
+  return {
+    totalBase,
+    stockEvalSum,
+    cashIncludedAmt,
+    slices,
+    overlaps,
+    overlapEvalSum
+  };
+}
 
 function escAcctHtml(str) {
   return String(str ?? '')
@@ -2736,6 +2872,8 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
   let curStockEval = 0;
   let curStockCost = 0;
   let activeCount = 0;
+  const activeHoldings = [];
+  const tagCatalogMap = new Map();
 
   grpItems.forEach((it, idx) => {
     if (!it || it.institution !== instName || it.account !== acctName) return;
@@ -2748,6 +2886,25 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
     curStockCost += cost;
     activeCount += 1;
 
+    const normTags = typeof normalizeHashtags === 'function'
+      ? normalizeHashtags(it.tags)
+      : (Array.isArray(it.tags) ? [...new Set(it.tags.map(t => String(t || '').trim()).filter(Boolean))] : []);
+    activeHoldings.push({
+      name: it.name || '',
+      ticker: it.ticker || '',
+      evalAmt: ev,
+      costAmt: cost,
+      gainAmt: ev - cost,
+      tags: normTags,
+      holdingIdx: idx
+    });
+    normTags.forEach(t => {
+      if (!tagCatalogMap.has(t)) tagCatalogMap.set(t, { tag: t, totalEval: 0, count: 0 });
+      const entry = tagCatalogMap.get(t);
+      entry.totalEval += Math.max(0, ev);
+      entry.count += 1;
+    });
+
     const st = ensureStock(it.name);
     st.ticker = it.ticker || st.ticker;
     st.isFund = !!it.isFund || (typeof parseKrFundCode === 'function' && !!parseKrFundCode(it.ticker));
@@ -2757,6 +2914,10 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
     st.curEval = ev;
     st.unrealizedGain = ev - cost;
   });
+
+  const acctTagCatalog = [...tagCatalogMap.values()].sort((a, b) =>
+    (b.totalEval - a.totalEval) || (b.count - a.count) || a.tag.localeCompare(b.tag, 'ko')
+  );
 
   // Base items (if any migrated holdings exist)
   let baseCostSum = 0;
@@ -3236,7 +3397,9 @@ function computeAccountAnalysis(instName, acctName, groupObj) {
     divCagrMeta,
     curYearQuarters,
     stockContribs,
-    recent10
+    recent10,
+    activeHoldings,
+    acctTagCatalog
   };
 }
 
@@ -3394,6 +3557,7 @@ function openAccountAnalysisModal(catId, instName, acctName) {
   acctModalSortDir = 'desc';
   acctModalExcludeSoldOut = false;
   acctModalIsaCalibOpen = false;
+  acctModalExpandedThemeKeys.clear();
   renderAccountAnalysisModal();
   const modal = document.getElementById('acctAnalysisModal');
   if (modal) modal.classList.add('open');
@@ -3823,6 +3987,111 @@ function renderAccountAnalysisModal() {
     `;
   }
 
+  // v37.51: 계좌 해시태그 테마별 구성비 카드 (방안 1: 선택 순서 우선 · 합계 100%)
+  const acctThemeKey = `${instName}|${acctName}`;
+  const themePref = loadAcctThemePref(acctThemeKey);
+  const availTagSet = new Set((data.acctTagCatalog || []).map(x => x.tag));
+  const selectedThemeTags = (themePref.tags || []).filter(t => availTagSet.has(t));
+  const includeThemeCash = !!themePref.includeCash && Number(data.cash) > 0;
+  let themeAllocCardHtml = '';
+
+  if (data.activeCount > 0) {
+    const chipsHtml = (data.acctTagCatalog || []).map(entry => {
+      const selIdx = selectedThemeTags.indexOf(entry.tag);
+      const isActive = selIdx >= 0;
+      const chipCol = isActive ? ACCT_THEME_COLORS[selIdx % ACCT_THEME_COLORS.length] : '';
+      return `
+        <button type="button" class="acct-theme-chip ${isActive ? 'active' : ''}" data-acct-theme-tag="${escAcctHtml(entry.tag)}"${isActive ? ` style="--chip-col:${chipCol};"` : ''} title="${isActive ? `클릭하여 '${escAcctHtml(entry.tag)}' 선택 해제 (현재 ${selIdx + 1}순위)` : `클릭하여 '${escAcctHtml(entry.tag)}' 추가 (${selectedThemeTags.length + 1}순위)`}">
+          ${isActive ? `<span class="acct-theme-prio">${selIdx + 1}</span>` : ''}
+          <span>${escAcctHtml(entry.tag)}</span>
+          <span class="acct-theme-chip-cnt">(${entry.count})</span>
+        </button>
+      `;
+    }).join('');
+
+    let themeBodyHtml = '';
+    if (!(data.acctTagCatalog && data.acctTagCatalog.length)) {
+      themeBodyHtml = `<div class="acct-theme-empty">보유 종목에 등록된 해시태그가 없습니다. 계좌 보유 종목 목록에서 태그를 추가하면 테마별 비중을 확인할 수 있습니다.</div>`;
+    } else if (!selectedThemeTags.length) {
+      themeBodyHtml = `<div class="acct-theme-empty">위 해시태그를 원하는 순서대로 선택하면 <strong>선택 순서 우선(합계 100%)</strong>으로 테마별 구성비와 <strong>기타</strong> 비중을 보여줍니다.</div>`;
+    } else {
+      const alloc = computeAccountThemeAllocation(data.activeHoldings, selectedThemeTags, data.cash, includeThemeCash);
+      const barSegsHtml = alloc.slices
+        .filter(sl => sl.pct > 0)
+        .map(sl => {
+          const innerTxt = sl.pct >= 11 ? `${escAcctHtml(sl.shortLabel)} ${sl.pct.toFixed(0)}%` : (sl.pct >= 6.5 ? `${sl.pct.toFixed(0)}%` : '');
+          return `<div class="acct-theme-seg" style="width:${sl.pct.toFixed(2)}%; background:${sl.color};" title="${escAcctHtml(sl.label)}: ${fmtNum(sl.amount)}원 (${sl.pct.toFixed(1)}%)">${innerTxt}</div>`;
+        }).join('');
+
+      let overlapNoteHtml = '';
+      if (alloc.overlaps.length > 0) {
+        const ovTip = alloc.overlaps
+          .map(o => `${o.name} (${fmtCompact(o.evalAmt)}원) → ${o.assignedTag} 귀속 (중복: ${o.otherTags.join(', ')})`)
+          .join('\n');
+        overlapNoteHtml = `<div class="acct-theme-overlap-note" title="${escAcctHtml(ovTip)}">ⓘ 선택 태그 중복 ${alloc.overlaps.length}종목 (${fmtCompact(alloc.overlapEvalSum)}원) — 먼저 선택한 태그에 우선 귀속 (합계 100% · 마우스/터치로 상세 확인)</div>`;
+      }
+
+      const rowsHtml = alloc.slices.map(sl => {
+        const canExpand = sl.items && sl.items.length > 0;
+        const isOpen = canExpand && acctModalExpandedThemeKeys.has(sl.key);
+        const subItemsHtml = isOpen
+          ? `<div class="acct-theme-sublist">${sl.items.map(it => {
+              const itemPct = alloc.totalBase > 0 ? (Math.max(0, it.evalAmt) / alloc.totalBase) * 100 : 0;
+              const tagsStr = it.tags && it.tags.length ? it.tags.join(' ') : '';
+              return `
+                <div class="acct-theme-subitem ${it.holdingIdx >= 0 ? 'is-clickable' : ''}"${it.holdingIdx >= 0 ? ` data-acct-open-stock-idx="${it.holdingIdx}"` : ''}>
+                  <span class="acct-theme-sub-name">${escAcctHtml(it.name)}${tagsStr ? `<span class="acct-theme-sub-tags">${escAcctHtml(tagsStr)}</span>` : ''}</span>
+                  <span style="white-space:nowrap; font-weight:700; color:var(--text-sub);">${fmtNum(it.evalAmt)}원 <span style="color:var(--text-muted); font-weight:600;">(${itemPct.toFixed(1)}%)</span></span>
+                </div>
+              `;
+            }).join('')}</div>`
+          : '';
+        return `
+          <div class="acct-theme-row-wrap">
+            <div class="acct-theme-row ${canExpand ? 'is-clickable' : ''}"${canExpand ? ` data-acct-theme-expand="${escAcctHtml(sl.key)}"` : ''}>
+              <div class="acct-theme-row-left">
+                ${sl.priority ? `<span class="acct-theme-prio" style="--chip-col:${sl.color};">${sl.priority}</span>` : `<span class="acct-theme-dot" style="background:${sl.color};"></span>`}
+                <span class="acct-theme-row-name">${escAcctHtml(sl.label)}</span>
+                ${sl.isCash ? '' : `<span class="acct-theme-row-cnt">${sl.items.length}종목</span>`}
+              </div>
+              <div class="acct-theme-row-right">
+                <span class="acct-theme-row-pct" style="color:${sl.isOther || sl.isCash ? 'var(--text-sub)' : sl.color};">${sl.pct.toFixed(1)}%</span>
+                <span class="acct-theme-row-amt">${fmtNum(sl.amount)}원</span>
+                <span class="acct-theme-caret">${canExpand ? (isOpen ? '▲' : '▼') : ''}</span>
+              </div>
+            </div>
+            ${subItemsHtml}
+          </div>
+        `;
+      }).join('');
+
+      themeBodyHtml = `
+        <div class="acct-theme-stack-bar">${barSegsHtml}</div>
+        ${overlapNoteHtml}
+        <div class="acct-theme-rows">${rowsHtml}</div>
+      `;
+    }
+
+    const baseDispAmt = includeThemeCash ? (data.curStockEval + data.cash) : data.curStockEval;
+    themeAllocCardHtml = `
+      <div class="acct-theme-card">
+        <div class="acct-theme-head">
+          <span class="acct-theme-title">
+            <span>■ 해시태그 테마별 구성비</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">(${includeThemeCash ? '종목+예수금' : '보유종목'} ${fmtCompact(baseDispAmt)}원 기준)</span>
+          </span>
+          <div class="acct-theme-controls">
+            ${data.cash > 0 ? `<button type="button" id="toggleAcctThemeCashBtn" class="btn-mini ${includeThemeCash ? 'accent' : ''}" style="padding:2.5px 8px; font-size:10.5px;">예수금 포함</button>` : ''}
+            ${(data.acctTagCatalog && data.acctTagCatalog.length > 0 && !selectedThemeTags.length) ? `<button type="button" id="autoPickAcctThemesBtn" class="btn-mini accent" style="padding:2.5px 8px; font-size:10.5px;">상위 ${Math.min(3, data.acctTagCatalog.length)}개 선택</button>` : ''}
+            ${selectedThemeTags.length > 0 ? `<button type="button" id="clearAcctThemesBtn" class="btn-mini" style="padding:2.5px 8px; font-size:10.5px;">초기화</button>` : ''}
+          </div>
+        </div>
+        ${chipsHtml ? `<div class="acct-theme-chips">${chipsHtml}</div>` : ''}
+        ${themeBodyHtml}
+      </div>
+    `;
+  }
+
   body.innerHTML = `
     <div class="stock-hero-meta">
       <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
@@ -3865,6 +4134,8 @@ function renderAccountAnalysisModal() {
     ${(data.totalDeposit > 0 || data.totalWithdraw > 0 || feeTaxParts.length) ? `<div style="font-size:10.5px; color:var(--text-muted); margin:-4px 2px 10px; font-weight:600; font-variant-numeric:tabular-nums;">입금 ${fmtNum(data.totalDeposit)}원 · 출금 ${fmtNum(data.totalWithdraw)}원 · 예수금 ${fmtNum(data.cash)}원${feeTaxParts.length ? ` · ${feeTaxParts.join(' / ')}` : ''}${data.totalDivTax > 0 ? ' (배당금은 세후 기준)' : ''}</div>` : ''}
 
     ${isaNettingCardHtml}
+
+    ${themeAllocCardHtml}
 
     <div class="stock-sec-block">
       <div class="stock-sec-title">
@@ -3947,6 +4218,51 @@ function renderAccountAnalysisModal() {
       </div>
     </div>
   `;
+
+  body.querySelectorAll('[data-acct-theme-tag]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tag = btn.dataset.acctThemeTag;
+      if (!tag) return;
+      const nextTags = selectedThemeTags.slice();
+      const pos = nextTags.indexOf(tag);
+      if (pos >= 0) nextTags.splice(pos, 1);
+      else nextTags.push(tag);
+      saveAcctThemePref(acctThemeKey, { tags: nextTags, includeCash: !!themePref.includeCash });
+      renderAccountAnalysisModal();
+    });
+  });
+  const autoPickThemeBtn = body.querySelector('#autoPickAcctThemesBtn');
+  if (autoPickThemeBtn) {
+    autoPickThemeBtn.addEventListener('click', () => {
+      const topTags = (data.acctTagCatalog || []).slice(0, 3).map(x => x.tag);
+      saveAcctThemePref(acctThemeKey, { tags: topTags, includeCash: !!themePref.includeCash });
+      renderAccountAnalysisModal();
+    });
+  }
+  const clearThemesBtn = body.querySelector('#clearAcctThemesBtn');
+  if (clearThemesBtn) {
+    clearThemesBtn.addEventListener('click', () => {
+      acctModalExpandedThemeKeys.clear();
+      saveAcctThemePref(acctThemeKey, { tags: [], includeCash: !!themePref.includeCash });
+      renderAccountAnalysisModal();
+    });
+  }
+  const toggleThemeCashBtn = body.querySelector('#toggleAcctThemeCashBtn');
+  if (toggleThemeCashBtn) {
+    toggleThemeCashBtn.addEventListener('click', () => {
+      saveAcctThemePref(acctThemeKey, { tags: selectedThemeTags, includeCash: !themePref.includeCash });
+      renderAccountAnalysisModal();
+    });
+  }
+  body.querySelectorAll('[data-acct-theme-expand]').forEach(row => {
+    row.addEventListener('click', () => {
+      const k = row.dataset.acctThemeExpand;
+      if (!k) return;
+      if (acctModalExpandedThemeKeys.has(k)) acctModalExpandedThemeKeys.delete(k);
+      else acctModalExpandedThemeKeys.add(k);
+      renderAccountAnalysisModal();
+    });
+  });
 
   const toggleIsaCalibBtn = body.querySelector('#toggleAcctIsaCalibBtn');
   if (toggleIsaCalibBtn) {
