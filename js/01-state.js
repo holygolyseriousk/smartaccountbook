@@ -247,8 +247,6 @@ function getDefaultState() {
     cashflowConfig: { cmaAccountKey: '', creditLineId: '' },
     fxRatesCache: {},
     fxRatesSyncedAt: '',
-    voucherRatesCache: { items: [], syncedAt: '', source: 'wooh.co.kr' },
-    voucherRateMap: {},
     logs: [],
     categories: {
       income: [
@@ -300,10 +298,6 @@ function normalizeLoadedState(parsed) {
   if (!Array.isArray(parsed.fxTransactions)) parsed.fxTransactions = [];
   if (!parsed.fxRatesCache || typeof parsed.fxRatesCache !== 'object') parsed.fxRatesCache = {};
   if (typeof parsed.fxRatesSyncedAt !== 'string') parsed.fxRatesSyncedAt = '';
-  if (!parsed.voucherRatesCache || typeof parsed.voucherRatesCache !== 'object' || !Array.isArray(parsed.voucherRatesCache.items)) {
-    parsed.voucherRatesCache = { items: [], syncedAt: '', source: 'wooh.co.kr' };
-  }
-  if (!parsed.voucherRateMap || typeof parsed.voucherRateMap !== 'object') parsed.voucherRateMap = {};
   if (typeof parsed.rentConversionRate !== 'number') parsed.rentConversionRate = 0;
   if (!Array.isArray(parsed.accountHierarchy)) parsed.accountHierarchy = [];
   if (!Array.isArray(parsed.users) || !parsed.users.length) parsed.users = getDefaultUsers();
@@ -1142,7 +1136,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.54'
+        appVersion: 'v37.55'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
