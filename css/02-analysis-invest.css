@@ -1056,3 +1056,259 @@
     background: color-mix(in srgb, var(--col-teal) 6%, var(--surface)) !important;
     font-weight: 700;
   }
+
+
+  /* ================= v37.51: 계좌분석 해시태그 테마별 구성비 카드 ================= */
+  .acct-theme-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3.5px solid var(--col-asset);
+    border-radius: 12px;
+    padding: 11px 13px;
+    margin-bottom: 12px;
+  }
+  .acct-theme-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .acct-theme-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--text);
+  }
+  .acct-theme-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .acct-theme-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 9px;
+  }
+  .acct-theme-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3.5px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text-sub);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.13s ease;
+    white-space: nowrap;
+  }
+  .acct-theme-chip:hover {
+    border-color: var(--col-asset);
+    color: var(--text);
+  }
+  .acct-theme-chip.active {
+    background: color-mix(in srgb, var(--chip-col, var(--col-asset)) 14%, var(--surface));
+    border-color: var(--chip-col, var(--col-asset));
+    color: var(--text);
+    font-weight: 800;
+  }
+  .acct-theme-prio {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: var(--chip-col, var(--col-asset));
+    color: #fff;
+    font-size: 9.5px;
+    font-weight: 900;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .acct-theme-chip-cnt {
+    font-size: 10px;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+  .acct-theme-empty {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    background: var(--surface-2);
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    padding: 9px 11px;
+    line-height: 1.45;
+  }
+  .acct-theme-stack-bar {
+    display: flex;
+    width: 100%;
+    height: 22px;
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    margin-bottom: 8px;
+  }
+  .acct-theme-seg {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 800;
+    color: #fff;
+    overflow: hidden;
+    white-space: nowrap;
+    padding: 0 3px;
+    transition: width 0.2s ease;
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  }
+  .acct-theme-seg + .acct-theme-seg {
+    border-left: 1px solid rgba(255, 255, 255, 0.45);
+  }
+  .acct-theme-overlap-note {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--col-debt);
+    background: color-mix(in srgb, var(--col-debt) 9%, var(--surface));
+    border: 1px dashed color-mix(in srgb, var(--col-debt) 38%, var(--border));
+    border-radius: 7px;
+    padding: 4.5px 9px;
+    margin-bottom: 8px;
+    line-height: 1.4;
+    cursor: help;
+  }
+  .acct-theme-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .acct-theme-row-wrap {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+  .acct-theme-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6.5px 9px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .acct-theme-row.is-clickable {
+    cursor: pointer;
+  }
+  .acct-theme-row.is-clickable:hover {
+    background: color-mix(in srgb, var(--col-asset) 6%, var(--surface-2));
+  }
+  .acct-theme-row-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    flex-wrap: wrap;
+  }
+  .acct-theme-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+  .acct-theme-row-name {
+    font-weight: 800;
+    color: var(--text);
+  }
+  .acct-theme-row-cnt {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    font-weight: 700;
+  }
+  .acct-theme-row-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .acct-theme-row-pct {
+    font-weight: 900;
+    font-size: 12.5px;
+    min-width: 44px;
+    text-align: right;
+  }
+  .acct-theme-row-amt {
+    font-weight: 700;
+    color: var(--text-sub);
+    font-size: 11.5px;
+    min-width: 78px;
+    text-align: right;
+  }
+  .acct-theme-caret {
+    font-size: 9.5px;
+    color: var(--text-muted);
+    width: 10px;
+    text-align: center;
+  }
+  .acct-theme-sublist {
+    border-top: 1px dashed var(--border);
+    background: var(--surface);
+    padding: 5px 10px 6px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .acct-theme-subitem {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    padding: 2.5px 4px;
+    border-radius: 5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .acct-theme-subitem.is-clickable {
+    cursor: pointer;
+  }
+  .acct-theme-subitem.is-clickable:hover {
+    background: var(--surface-2);
+  }
+  .acct-theme-sub-name {
+    font-weight: 700;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .acct-theme-sub-tags {
+    font-size: 9.5px;
+    color: var(--text-muted);
+    font-weight: 600;
+    margin-left: 4px;
+  }
+  @media (max-width: 520px) {
+    .acct-theme-row {
+      padding: 6px 8px;
+      font-size: 11.5px;
+    }
+    .acct-theme-row-amt {
+      min-width: 66px;
+      font-size: 11px;
+    }
+  }
