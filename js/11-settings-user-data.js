@@ -821,6 +821,8 @@ function zeroAllDataOnly(targetState) {
   targetState.fxTransactions = [];
   targetState.fxRatesCache = {};
   targetState.fxRatesSyncedAt = '';
+  targetState.voucherRatesCache = { items: [], syncedAt: '', source: 'wooh.co.kr' };
+  targetState.voucherRateMap = {};
   targetState.virtualIncomeTransactions = [];
   targetState.autoDepositInterestTxs = [];
   targetState.payrollRecords = [];
@@ -1817,7 +1819,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.53',
+    appVersion: 'v37.54',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -2001,7 +2003,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.53',
+    appVersion: 'v37.54',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -2406,6 +2408,12 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
       extraMeta.fxRatesCache = JSON.parse(JSON.stringify(state.fxRatesCache));
     }
     if (state.fxRatesSyncedAt) extraMeta.fxRatesSyncedAt = state.fxRatesSyncedAt;
+    if (state.voucherRatesCache && Array.isArray(state.voucherRatesCache.items) && state.voucherRatesCache.items.length) {
+      extraMeta.voucherRatesCache = JSON.parse(JSON.stringify(state.voucherRatesCache));
+    }
+    if (state.voucherRateMap && typeof state.voucherRateMap === 'object' && Object.keys(state.voucherRateMap).length) {
+      extraMeta.voucherRateMap = JSON.parse(JSON.stringify(state.voucherRateMap));
+    }
   }
   if (selectedExportCats.has('securities')) {
     const secCurPrices = {};
@@ -2475,7 +2483,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.53',
+    appVersion: 'v37.54',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -2813,6 +2821,12 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
       state.fxRatesCache = Object.assign({}, state.fxRatesCache || {}, JSON.parse(JSON.stringify(meta.fxRatesCache)));
     }
     if (meta.fxRatesSyncedAt) state.fxRatesSyncedAt = meta.fxRatesSyncedAt;
+    if (meta.voucherRatesCache && typeof meta.voucherRatesCache === 'object' && Array.isArray(meta.voucherRatesCache.items)) {
+      state.voucherRatesCache = JSON.parse(JSON.stringify(meta.voucherRatesCache));
+    }
+    if (meta.voucherRateMap && typeof meta.voucherRateMap === 'object') {
+      state.voucherRateMap = Object.assign({}, state.voucherRateMap || {}, JSON.parse(JSON.stringify(meta.voucherRateMap)));
+    }
     if (Array.isArray(meta.cashflowRules)) state.cashflowRules = JSON.parse(JSON.stringify(meta.cashflowRules));
     if (meta.cashflowSkips && typeof meta.cashflowSkips === 'object') {
       state.cashflowSkips = Object.assign({}, state.cashflowSkips || {}, JSON.parse(JSON.stringify(meta.cashflowSkips)));

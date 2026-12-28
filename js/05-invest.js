@@ -796,15 +796,26 @@ function renderAssetDetailModal() {
       byGroup.get(p.group).push(p);
     });
 
+    const vCache = (state.voucherRatesCache && Array.isArray(state.voucherRatesCache.items))
+      ? state.voucherRatesCache
+      : { items: [], syncedAt: '', source: 'wooh.co.kr' };
+    const vItems = vCache.items || [];
+    const hasVoucherRates = vItems.length > 0;
+    const activeRatePickKey = window._etcVoucherRatePickKey || '';
+    let voucherMatchedFaceTotal = 0;
+    let voucherEstCashoutTotal = 0;
+    let voucherMatchedCount = 0;
+
     let ppHtml = '';
     byGroup.forEach((rows, gName) => {
       const gIsPt = rows[0] && rows[0].isPoint;
       const gBal = rows.reduce((s, r) => s + Math.max(0, r.balance), 0);
       const rowsHtml = rows.map(r => {
         const unit = r.isPoint ? 'P' : '원';
+        const escKey = r.key.replace(/"/g, '&quot;');
         const flows = Array.isArray(r.recentFlows) ? r.recentFlows : [];
         const flowsHtml = flows.length
-          ? `<div class="cash-flows-box" data-pp-flows="${r.key.replace(/"/g, '&quot;')}" style="display:none;">
+          ? `<div class="cash-flows-box" data-pp-flows="${escKey}" style="display:none;">
               <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">최근 연동 내역 (최대 12건)</div>
               ${flows.map(fl => `<div class="cash-flow-row">
                 <span><strong style="color:var(--text-muted); margin-right:6px;">${fl.date}</strong>${fl.label}</span>
@@ -821,22 +832,62 @@ function renderAssetDetailModal() {
           r.isPoint && (r.cashbackAmt || 0) > 0 ? `캐시백 ${fmtCompact(r.cashbackAmt)}` : ''
         ].filter(Boolean).join(' · ');
 
+        let rateBadgeHtml = '';
+        let ratePickerHtml = '';
+        if (!r.isPoint && hasVoucherRates && typeof matchWoohVoucherRate === 'function') {
+          const matchedRate = matchWoohVoucherRate(r.group, r.item, vCache, state.voucherRateMap);
+          if (matchedRate) {
+            const estCash = r.balance > 0 ? Math.round(r.balance * (matchedRate.buyRatePct / 100)) : 0;
+            if (r.balance > 0) {
+              voucherMatchedFaceTotal += r.balance;
+              voucherEstCashoutTotal += estCash;
+              voucherMatchedCount += 1;
+            }
+            const rateTip = `우현상품권 매입가: ${matchedRate.name} · ${fmtNum(matchedRate.buyPrice)}원 (할인 ${matchedRate.buyDiscountPct}% · 매입률 ${matchedRate.buyRatePct}%)${matchedRate.sellPrice > 0 ? ` / 판매가 ${fmtNum(matchedRate.sellPrice)}원` : ''} — 클릭하여 권종 변경`;
+            rateBadgeHtml = `<button type="button" class="etc-voucher-rate-pill" data-pick-voucher-rate="${escKey}" title="${escapeHtml(rateTip)}">매입 ${matchedRate.buyRatePct.toFixed(2)}%${r.balance > 0 ? ` · 현금화 ${fmtNum(estCash)}원` : ` (-${matchedRate.buyDiscountPct}%)`}</button>`;
+          } else {
+            rateBadgeHtml = `<button type="button" class="etc-voucher-rate-pill is-unlinked" data-pick-voucher-rate="${escKey}" title="우현상품권 시세표에서 권종을 직접 연결할 수 있습니다">시세 연결</button>`;
+          }
+
+          if (activeRatePickKey === r.key) {
+            const curMapVal = (state.voucherRateMap && Object.prototype.hasOwnProperty.call(state.voucherRateMap, r.key))
+              ? String(state.voucherRateMap[r.key] || '')
+              : '__AUTO__';
+            const optHtml = [
+              `<option value="__AUTO__"${curMapVal === '__AUTO__' ? ' selected' : ''}>자동 매칭 (권종 기본값)</option>`,
+              `<option value="__NONE__"${curMapVal === '__NONE__' ? ' selected' : ''}>시세 미연동 (표시 안 함)</option>`
+            ].concat(vItems.map(vi =>
+              `<option value="${escapeHtml(vi.id)}"${curMapVal === String(vi.id) ? ' selected' : ''}>${escapeHtml(vi.name)} · 매입 ${fmtNum(vi.buyPrice)}원 (${vi.buyRatePct.toFixed(2)}%)</option>`
+            )).join('');
+            ratePickerHtml = `
+              <div class="etc-voucher-picker-box">
+                <span style="font-weight:800; color:var(--col-asset); white-space:nowrap;">🏷️ 우현 시세 연결</span>
+                <select data-voucher-rate-sel="${escKey}">${optHtml}</select>
+                <button type="button" class="btn-mini accent" data-save-voucher-rate="${escKey}">적용</button>
+                <button type="button" class="btn-mini" data-close-voucher-rate="1">닫기</button>
+              </div>
+            `;
+          }
+        }
+
         return `
           <div class="group-acct-block" style="margin-bottom:4px;">
             <div class="group-acct-head" style="flex-wrap:wrap; gap:6px;">
-              <span>
+              <span style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;">
                 <strong>${r.item}</strong>
-                <span style="font-size:10.5px; color:var(--text-muted); margin-left:6px; font-weight:600;">${metaSub}</span>
-                ${flows.length ? `<button type="button" class="btn-mini" data-toggle-pp-flows="${r.key.replace(/"/g, '&quot;')}" style="margin-left:5px; padding:1px 6px; font-size:10px;">내역 ${flows.length}건 ▾</button>` : ''}
+                <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">${metaSub}</span>
+                ${rateBadgeHtml}
+                ${flows.length ? `<button type="button" class="btn-mini" data-toggle-pp-flows="${escKey}" style="padding:1px 6px; font-size:10px;">내역 ${flows.length}건 ▾</button>` : ''}
               </span>
               <span style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;">
                 <strong style="color:${r.balance < 0 ? 'var(--col-expense)' : (r.isPoint ? 'var(--col-purple)' : 'var(--col-teal)')}; font-variant-numeric:tabular-nums;">${fmtNum(r.balance)}${unit}</strong>
                 ${r.isPoint
-                  ? `<button type="button" class="btn-mini" style="color:var(--col-purple); border-color:var(--col-purple); padding:2px 7px; font-size:10.5px;" data-open-pp-redeem="${r.key.replace(/"/g, '&quot;')}">계좌캐시백</button>`
-                  : `<button type="button" class="btn-mini" style="color:var(--col-teal); border-color:var(--col-teal); padding:2px 7px; font-size:10.5px;" data-open-pp-redeem="${r.key.replace(/"/g, '&quot;')}">환매/매도</button>`}
-                <button type="button" class="btn-mini accent" style="padding:2px 7px; font-size:10.5px;" data-open-pp-snap="${r.key.replace(/"/g, '&quot;')}">잔고 갱신</button>
+                  ? `<button type="button" class="btn-mini" style="color:var(--col-purple); border-color:var(--col-purple); padding:2px 7px; font-size:10.5px;" data-open-pp-redeem="${escKey}">계좌캐시백</button>`
+                  : `<button type="button" class="btn-mini" style="color:var(--col-teal); border-color:var(--col-teal); padding:2px 7px; font-size:10.5px;" data-open-pp-redeem="${escKey}">환매/매도</button>`}
+                <button type="button" class="btn-mini accent" style="padding:2px 7px; font-size:10.5px;" data-open-pp-snap="${escKey}">잔고 갱신</button>
               </span>
             </div>
+            ${ratePickerHtml}
             ${flowsHtml}
           </div>
         `;
@@ -921,7 +972,10 @@ function renderAssetDetailModal() {
       <div class="detail-summary-strip">
         <div class="detail-stat"><div class="detail-stat-label">총 대체/기타자산</div><div class="detail-stat-val">${fmtNum(grandTotal)}원</div></div>
         <div class="detail-stat"><div class="detail-stat-label">보유 외화 평가</div><div class="detail-stat-val" style="color:#0891b2;">${fmtNum(fxEvalTotal)}원</div></div>
-        <div class="detail-stat"><div class="detail-stat-label">선불 · 상품권 잔액</div><div class="detail-stat-val" style="color:var(--col-teal);">${fmtNum(ppTotal.voucherBalance || 0)}원</div></div>
+        <div class="detail-stat">
+          <div class="detail-stat-label">선불 · 상품권 잔액${voucherMatchedCount > 0 ? ` <span style="color:var(--col-asset); font-weight:800;">(현금화 ${fmtCompact(voucherEstCashoutTotal)})</span>` : ''}</div>
+          <div class="detail-stat-val" style="color:var(--col-teal);">${fmtNum(ppTotal.voucherBalance || 0)}원</div>
+        </div>
         <div class="detail-stat"><div class="detail-stat-label">카드 포인트 잔액</div><div class="detail-stat-val" style="color:var(--col-purple);">${fmtNum(ppTotal.pointBalance || 0)}P</div></div>
       </div>
 
@@ -948,12 +1002,49 @@ function renderAssetDetailModal() {
       <div class="etc-discount-grid">${discCardsHtml || '<div style="font-size:12px; color:var(--text-muted);">등록된 항목이 없습니다.</div>'}</div>
 
       <div class="cash-sync-banner">
-        <span>🔄 충전은 <strong>입력 → 지출 [충전]</strong> · 사용은 <strong>결제수단 [상품권/선불 · 포인트]</strong> · 포인트 적립은 <strong>카드 [대금출금]</strong></span>
-        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+        <span>🔄 충전은 <strong>입력 → 지출 [충전]</strong> · 사용은 <strong>결제수단 [상품권/선불 · 포인트]</strong>${vCache.syncedAt ? ` · <strong style="color:var(--col-asset);">우현 매입시세 ${escapeHtml(vCache.syncedAt)}</strong>` : ''}</span>
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
           <label class="etc-zero-toggle"><input type="checkbox" id="etcHideZeroChk" ${hideZero ? 'checked' : ''} /> 0원 항목 숨기기</label>
+          <button type="button" class="btn-mini" id="etcSyncVoucherRatesBtn" title="우현상품권(wooh.co.kr) 최신 매입가·할인율 동기화">${typeof UI_ICON_SYNC_SVG !== 'undefined' ? UI_ICON_SYNC_SVG : ''} 상품권 시세 동기화</button>
+          ${hasVoucherRates ? `<button type="button" class="btn-mini ${window._etcShowVoucherTable ? 'accent' : ''}" id="etcToggleVoucherTableBtn">시세표 (${vItems.length}종)</button>` : ''}
           <button type="button" class="btn-mini accent" id="openNewPrepaidSnapBtn">+ 잔고 기준점</button>
         </div>
       </div>
+      ${(hasVoucherRates && window._etcShowVoucherTable) ? `
+        <div class="etc-voucher-table-box" id="etcVoucherRateTableWrap">
+          <div class="etc-voucher-table-head">
+            <span style="font-size:12px; font-weight:800; color:var(--text);">🏷️ 우현상품권(wooh.co.kr) 매입가 시세표 <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(${escapeHtml(vCache.syncedAt || '-')} · ${vItems.length}종)</span></span>
+            <div style="display:flex; gap:5px; align-items:center;">
+              <input type="text" id="etcVoucherTableSearchInp" class="etc-voucher-table-search" value="${escapeHtml(window._etcVoucherTableQuery || '')}" placeholder="상품권명 검색 (예: 신세계)" />
+              <button type="button" class="btn-mini" id="etcCloseVoucherTableBtn">닫기 ✕</button>
+            </div>
+          </div>
+          <div class="detail-table-wrap" style="max-height:240px; overflow-y:auto; border:1px solid var(--border); border-radius:8px;">
+            <table class="detail-table" style="min-width:420px;">
+              <thead>
+                <tr>
+                  <th style="text-align:left;">상품권명</th>
+                  <th>매입가 (할인율)</th>
+                  <th>매입률</th>
+                  <th>판매가 (참고)</th>
+                </tr>
+              </thead>
+              <tbody id="etcVoucherTableTbody">
+                ${vItems
+                  .filter(vi => !window._etcVoucherTableQuery || vi.name.toLowerCase().includes(String(window._etcVoucherTableQuery).trim().toLowerCase()))
+                  .map(vi => `
+                    <tr>
+                      <td style="text-align:left; font-weight:700;">${escapeHtml(vi.name)}</td>
+                      <td style="color:var(--col-asset); font-weight:800;">${fmtNum(vi.buyPrice)}원 <span style="font-size:10px; color:var(--text-muted);">(-${vi.buyDiscountPct}%)</span></td>
+                      <td style="font-weight:800; color:var(--col-teal);">${vi.buyRatePct.toFixed(2)}%</td>
+                      <td style="color:var(--text-muted);">${vi.sellPrice > 0 ? `${fmtNum(vi.sellPrice)}원${vi.sellDiscountPct !== null && vi.sellDiscountPct !== undefined ? ` (-${vi.sellDiscountPct}%)` : ''}` : '-'}</td>
+                    </tr>
+                  `).join('') || '<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:10px;">검색 결과가 없습니다.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ''}
       <div id="inlinePrepaidEditorSlot"></div>
       ${ppHtml || `<div style="padding:14px 8px; text-align:center; color:var(--text-muted); font-size:12px;">표시할 상품권·포인트 항목이 없습니다. ${hideZero ? "'0원 항목 숨기기'를 해제해 시작 잔액을 입력해 보세요." : ''}</div>`}
       ${invHtml}
@@ -1044,6 +1135,12 @@ function renderAssetDetailModal() {
         return `<option value="${p.key.replace(/"/g, '&quot;')}" ${sel}>${p.group} › ${p.item} (잔액 ${fmtNum(p.balance)}${u})</option>`;
       }).join('');
       const initBalStr = targetObj.balance > 0 ? fmtNum(targetObj.balance) : '';
+      let activeMatchedRate = (!isPointMode && typeof matchWoohVoucherRate === 'function')
+        ? matchWoohVoucherRate(targetObj.group, targetObj.item, vCache, state.voucherRateMap)
+        : null;
+      const initRecvStr = isPointMode
+        ? initBalStr
+        : ((activeMatchedRate && targetObj.balance > 0) ? fmtNum(Math.round(targetObj.balance * (activeMatchedRate.buyRatePct / 100))) : '');
       slot.innerHTML = `
         <div class="etc-inline-drawer ${isPointMode ? '' : 'redeem-drawer'}">
           <div class="card-bill-pay-drawer-head">
@@ -1065,7 +1162,7 @@ function renderAssetDetailModal() {
             </div>
             <div class="tax-extra-field">
               <label>${isPointMode ? '계좌 입금액 (원 · 1:1 자동)' : '실입금 현금 (원)'}</label>
-              <input type="text" inputmode="numeric" id="ppRedeemRecvInp" value="${isPointMode ? initBalStr : ''}" placeholder="${isPointMode ? '30,000' : '예: 92,000'}" />
+              <input type="text" inputmode="numeric" id="ppRedeemRecvInp" value="${initRecvStr}" placeholder="${isPointMode ? '30,000' : '예: 96,870'}" />
             </div>
           </div>
           <div class="tax-extra-editor-grid" style="margin-top:7px;">
@@ -1075,9 +1172,10 @@ function renderAssetDetailModal() {
             </div>
             <div class="tax-extra-field">
               <label>메모 (선택)</label>
-              <input type="text" id="ppRedeemMemoInp" placeholder="${isPointMode ? '예: 카드 포인트 계좌 캐시백 입금' : '예: 컬쳐랜드 현금화 (수수료 8%)'}" style="text-align:left;" />
+              <input type="text" id="ppRedeemMemoInp" placeholder="${isPointMode ? '예: 카드 포인트 계좌 캐시백 입금' : '예: 우현상품권 매도 (매입률 반영)'}" style="text-align:left;" />
             </div>
           </div>
+          <div id="ppRedeemRateHintSlot"></div>
           <div id="ppRedeemPreviewTxt" style="font-size:11.5px; font-weight:700; color:var(--text-sub); margin-top:7px;"></div>
           <div class="tax-extra-actions">
             <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">${isPointMode ? '포인트 잔고에서 차감되고 선택한 통장/CMA 잔고에 입금됩니다. (소득 중복 집계 안 됨)' : '환매차액(실입금 - 액면가)은 소득에 잡히지 않고 대체/기타자산 순차익에 반영됩니다.'}</span>
@@ -1089,7 +1187,34 @@ function renderAssetDetailModal() {
       const fEl = slot.querySelector('#ppRedeemFaceInp');
       const rEl = slot.querySelector('#ppRedeemRecvInp');
       const pTxt = slot.querySelector('#ppRedeemPreviewTxt');
-      let recvManualEdited = !isPointMode;
+      const rHintSlot = slot.querySelector('#ppRedeemRateHintSlot');
+      let recvManualEdited = !isPointMode && !activeMatchedRate;
+
+      const renderRedeemRateHint = () => {
+        if (!rHintSlot) return;
+        if (isPointMode || !activeMatchedRate) {
+          rHintSlot.innerHTML = '';
+          return;
+        }
+        rHintSlot.innerHTML = `
+          <div class="etc-voucher-redeem-hint">
+            <span>🏷️ 우현 매입가 기준: <strong style="color:var(--col-asset);">${escapeHtml(activeMatchedRate.name)}</strong> · 매입률 <strong style="color:var(--col-teal);">${activeMatchedRate.buyRatePct.toFixed(2)}%</strong> (할인 ${activeMatchedRate.buyDiscountPct}%)</span>
+            <button type="button" class="btn-mini accent" id="ppRedeemApplyWoohBtn" style="padding:1.5px 8px; font-size:10.5px;">매입률 적용</button>
+          </div>
+        `;
+        const applyBtn = rHintSlot.querySelector('#ppRedeemApplyWoohBtn');
+        if (applyBtn) {
+          applyBtn.addEventListener('click', () => {
+            const fv = parseNum(fEl.value);
+            if (fv > 0 && activeMatchedRate) {
+              recvManualEdited = false;
+              rEl.value = fmtNum(Math.round(fv * (activeMatchedRate.buyRatePct / 100)));
+              updPrev();
+            }
+          });
+        }
+      };
+
       const updPrev = () => {
         const fv = parseNum(fEl.value);
         const rv = parseNum(rEl.value);
@@ -1105,26 +1230,45 @@ function renderAssetDetailModal() {
             : '';
         }
       };
+      renderRedeemRateHint();
       fEl.addEventListener('input', () => {
         const fmt = formatCommaInputStr(fEl.value, false);
         if (fEl.value !== fmt) fEl.value = fmt;
-        if (isPointMode && !recvManualEdited) rEl.value = fmt;
+        if (!recvManualEdited) {
+          if (isPointMode) {
+            rEl.value = fmt;
+          } else if (activeMatchedRate) {
+            const fv = parseNum(fEl.value);
+            rEl.value = fv > 0 ? fmtNum(Math.round(fv * (activeMatchedRate.buyRatePct / 100))) : '';
+          }
+        }
         updPrev();
       });
       rEl.addEventListener('input', () => {
         const fmt = formatCommaInputStr(rEl.value, false);
         if (rEl.value !== fmt) rEl.value = fmt;
-        if (isPointMode) recvManualEdited = true;
+        recvManualEdited = true;
         updPrev();
       });
-      if (tSel && isPointMode) {
+      if (tSel) {
         tSel.addEventListener('change', () => {
           const selObj = ppAll.find(p => p.key === tSel.value);
           if (selObj) {
             const bStr = selObj.balance > 0 ? fmtNum(selObj.balance) : '';
             fEl.value = bStr;
-            recvManualEdited = false;
-            rEl.value = bStr;
+            if (isPointMode) {
+              recvManualEdited = false;
+              rEl.value = bStr;
+            } else {
+              activeMatchedRate = typeof matchWoohVoucherRate === 'function'
+                ? matchWoohVoucherRate(selObj.group, selObj.item, vCache, state.voucherRateMap)
+                : null;
+              recvManualEdited = !activeMatchedRate;
+              rEl.value = (activeMatchedRate && selObj.balance > 0)
+                ? fmtNum(Math.round(selObj.balance * (activeMatchedRate.buyRatePct / 100)))
+                : '';
+              renderRedeemRateHint();
+            }
             updPrev();
           }
         });
@@ -1157,6 +1301,92 @@ function renderAssetDetailModal() {
           : `${ii} ${fmtNum(fv)}원 환매 완료 (실입금 ${fmtNum(rv)}원${pb ? ` → ${pb}` : ''})`);
       });
     };
+
+    const syncVoucherBtn = body.querySelector('#etcSyncVoucherRatesBtn');
+    if (syncVoucherBtn) {
+      syncVoucherBtn.addEventListener('click', async () => {
+        if (typeof fetchWoohVoucherRates !== 'function') return;
+        syncVoucherBtn.disabled = true;
+        const prevHtml = syncVoucherBtn.innerHTML;
+        syncVoucherBtn.textContent = '시세 조회중…';
+        try {
+          const res = await fetchWoohVoucherRates();
+          const cnt = (res && Array.isArray(res.items)) ? res.items.length : 0;
+          renderAssetDetailModal();
+          showToast(`우현상품권(wooh.co.kr) 최신 매입가 ${cnt}종이 동기화되었습니다.`);
+        } catch (err) {
+          showToast(`상품권 시세 조회 실패: ${err.message || err}`, { type: 'warn', duration: 4800 });
+          syncVoucherBtn.disabled = false;
+          syncVoucherBtn.innerHTML = prevHtml;
+        }
+      });
+    }
+    const toggleVTableBtn = body.querySelector('#etcToggleVoucherTableBtn');
+    if (toggleVTableBtn) {
+      toggleVTableBtn.addEventListener('click', () => {
+        window._etcShowVoucherTable = !window._etcShowVoucherTable;
+        renderAssetDetailModal();
+      });
+    }
+    const closeVTableBtn = body.querySelector('#etcCloseVoucherTableBtn');
+    if (closeVTableBtn) {
+      closeVTableBtn.addEventListener('click', () => {
+        window._etcShowVoucherTable = false;
+        renderAssetDetailModal();
+      });
+    }
+    const searchVTableInp = body.querySelector('#etcVoucherTableSearchInp');
+    if (searchVTableInp) {
+      searchVTableInp.addEventListener('input', () => {
+        window._etcVoucherTableQuery = searchVTableInp.value || '';
+        const tbody = body.querySelector('#etcVoucherTableTbody');
+        if (!tbody) return;
+        const q = String(window._etcVoucherTableQuery).trim().toLowerCase();
+        const filt = vItems.filter(vi => !q || vi.name.toLowerCase().includes(q));
+        tbody.innerHTML = filt.length
+          ? filt.map(vi => `
+              <tr>
+                <td style="text-align:left; font-weight:700;">${escapeHtml(vi.name)}</td>
+                <td style="color:var(--col-asset); font-weight:800;">${fmtNum(vi.buyPrice)}원 <span style="font-size:10px; color:var(--text-muted);">(-${vi.buyDiscountPct}%)</span></td>
+                <td style="font-weight:800; color:var(--col-teal);">${vi.buyRatePct.toFixed(2)}%</td>
+                <td style="color:var(--text-muted);">${vi.sellPrice > 0 ? `${fmtNum(vi.sellPrice)}원${vi.sellDiscountPct !== null && vi.sellDiscountPct !== undefined ? ` (-${vi.sellDiscountPct}%)` : ''}` : '-'}</td>
+              </tr>
+            `).join('')
+          : '<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:10px;">검색 결과가 없습니다.</td></tr>';
+      });
+    }
+    body.querySelectorAll('[data-pick-voucher-rate]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const k = btn.dataset.pickVoucherRate || '';
+        window._etcVoucherRatePickKey = window._etcVoucherRatePickKey === k ? '' : k;
+        renderAssetDetailModal();
+      });
+    });
+    body.querySelectorAll('[data-close-voucher-rate]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        window._etcVoucherRatePickKey = '';
+        renderAssetDetailModal();
+      });
+    });
+    body.querySelectorAll('[data-save-voucher-rate]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.saveVoucherRate || '';
+        const sel = [...body.querySelectorAll('[data-voucher-rate-sel]')].find(el => el.dataset.voucherRateSel === k);
+        if (!sel) return;
+        if (!state.voucherRateMap || typeof state.voucherRateMap !== 'object') state.voucherRateMap = {};
+        const v = sel.value || '__AUTO__';
+        if (v === '__AUTO__') {
+          delete state.voucherRateMap[k];
+        } else {
+          state.voucherRateMap[k] = v;
+        }
+        window._etcVoucherRatePickKey = '';
+        saveState();
+        renderAssetDetailModal();
+        showToast(v === '__NONE__' ? '해당 상품권의 시세 연동을 해제했습니다.' : (v === '__AUTO__' ? '자동 매칭으로 복원했습니다.' : '우현상품권 권종 매입가가 연결되었습니다.'));
+      });
+    });
 
     const newSnapBtn = body.querySelector('#openNewPrepaidSnapBtn');
     if (newSnapBtn) newSnapBtn.addEventListener('click', () => openPrepaidSnapDrawer());
