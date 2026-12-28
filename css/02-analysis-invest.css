@@ -1313,44 +1313,19 @@
     }
   }
 
-
-  /* ================= v37.52: 연금·증권 전체 분석 & 국민연금 포함/제외 토글 ================= */
-  .acct-nps-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3.5px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface-2);
-    color: var(--text-sub);
-    font-size: 11px;
-    font-weight: 800;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: all 0.14s ease;
-  }
-  .acct-nps-toggle:hover {
-    border-color: var(--col-purple);
-    color: var(--text);
-  }
-  .acct-nps-toggle.active {
-    background: color-mix(in srgb, var(--col-purple) 14%, var(--surface));
-    border-color: var(--col-purple);
-    color: var(--col-purple);
-  }
-  .acct-nps-toggle .acct-sold-toggle-dot {
-    background: var(--text-muted);
-  }
-  .acct-nps-toggle.active .acct-sold-toggle-dot {
-    background: var(--col-purple);
-  }
+  /* ================= v37.52~v37.53: 연금·증권 전체 분석 · 계좌 선택 토글 카드 ================= */
   .acct-group-accts-card {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 12px;
     padding: 10px 12px;
     margin-bottom: 12px;
+  }
+  .acct-group-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
   }
   .acct-group-accts-list {
     display: grid;
@@ -1364,21 +1339,38 @@
     gap: 3px;
     padding: 8px 10px;
     border-radius: 9px;
-    border: 1px solid var(--border);
+    border: 1.5px solid var(--border);
     background: var(--surface-2);
     font-variant-numeric: tabular-nums;
-    transition: border-color 0.13s ease, background 0.13s ease;
-  }
-  .acct-group-mini-card.is-clickable {
     cursor: pointer;
+    user-select: none;
+    transition: border-color 0.14s ease, background 0.14s ease, opacity 0.14s ease;
   }
-  .acct-group-mini-card.is-clickable:hover {
+  .acct-group-mini-card.is-selected {
+    border-color: color-mix(in srgb, var(--col-asset) 48%, var(--border));
+    background: color-mix(in srgb, var(--col-asset) 4%, var(--surface-2));
+  }
+  .acct-group-mini-card.is-selected:hover {
     border-color: var(--col-asset);
-    background: color-mix(in srgb, var(--col-asset) 5%, var(--surface-2));
+    background: color-mix(in srgb, var(--col-asset) 8%, var(--surface-2));
   }
-  .acct-group-mini-card.is-nps {
-    border-color: color-mix(in srgb, var(--col-purple) 40%, var(--border));
-    background: color-mix(in srgb, var(--col-purple) 5%, var(--surface));
+  .acct-group-mini-card.is-nps.is-selected {
+    border-color: color-mix(in srgb, var(--col-purple) 52%, var(--border));
+    background: color-mix(in srgb, var(--col-purple) 6%, var(--surface));
+  }
+  .acct-group-mini-card.is-nps.is-selected:hover {
+    border-color: var(--col-purple);
+    background: color-mix(in srgb, var(--col-purple) 10%, var(--surface));
+  }
+  .acct-group-mini-card.is-excluded {
+    opacity: 0.56;
+    border-style: dashed;
+    border-color: var(--border-strong);
+    background: var(--surface);
+  }
+  .acct-group-mini-card.is-excluded:hover {
+    opacity: 0.85;
+    border-color: var(--col-asset);
   }
   .acct-group-mini-top {
     display: flex;
@@ -1389,15 +1381,90 @@
     font-weight: 800;
     color: var(--text);
   }
+  .acct-group-mini-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+  }
+  .acct-group-chk {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1.5px solid var(--border-strong);
+    background: var(--surface);
+    color: transparent;
+    font-size: 10px;
+    font-weight: 900;
+    line-height: 1;
+    flex-shrink: 0;
+    transition: all 0.13s ease;
+  }
+  .acct-group-mini-card.is-selected .acct-group-chk {
+    background: var(--col-asset);
+    border-color: var(--col-asset);
+    color: #fff;
+  }
+  .acct-group-mini-card.is-nps.is-selected .acct-group-chk {
+    background: var(--col-purple);
+    border-color: var(--col-purple);
+    color: #fff;
+  }
+  .acct-group-excl-pill {
+    font-size: 9.5px;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
   .acct-group-mini-val {
     font-size: 13.5px;
     font-weight: 900;
     color: var(--text);
   }
+  .acct-group-mini-card.is-excluded .acct-group-mini-val {
+    color: var(--text-muted);
+  }
+  .acct-group-mini-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 1px;
+  }
   .acct-group-mini-sub {
     font-size: 10.5px;
     color: var(--text-muted);
     font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .acct-group-drill-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-sub);
+    font-size: 10px;
+    font-weight: 800;
+    padding: 1.5px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+    transition: all 0.13s ease;
+  }
+  .acct-group-drill-btn:hover {
+    border-color: var(--col-asset);
+    color: var(--col-asset);
+    background: color-mix(in srgb, var(--col-asset) 8%, var(--surface));
   }
   .acct-back-group-btn {
     border: 1px solid color-mix(in srgb, var(--col-purple) 45%, var(--border));
