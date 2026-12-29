@@ -1387,6 +1387,71 @@ function isDepositSavingsCategoryName(name) {
   return /예금|적금|정기예금|정기적금|청약/.test(n);
 }
 
+function isEtcAssetCategoryName(name) {
+  const n = String(name || '').trim();
+  if (!n) return false;
+  return n === '대체/기타자산' || /대체|기타자산/.test(n);
+}
+
+function getEtcAssetSubcategoriesMap() {
+  const map = new Map();
+  const addPair = (subName, itemName) => {
+    const s = String(subName || '').trim();
+    const it = String(itemName || '').trim();
+    if (!s) return;
+    if (!map.has(s)) map.set(s, new Set());
+    if (it) map.get(s).add(it);
+  };
+
+  // 1) 항공사 마일리지 (항상 최상단 제공)
+  addPair('마일리지', '대한항공');
+  addPair('마일리지', '아시아나항공');
+  (state.assetTransactions || []).forEach(tx => {
+    if (typeof isMileageAssetTx === 'function' && isMileageAssetTx(tx)) {
+      const air = String(tx.account || tx.itemName || '').trim();
+      if (air) addPair('마일리지', air);
+    }
+  });
+
+  // 2) 설정 › 분류에 등록된 대체/기타자산 중분류·소분류
+  const etcCat = ((state.categories && state.categories.asset) || []).find(c => c.id === 'ast_etc' || c.name === '대체/기타자산');
+  ((etcCat && etcCat.subcategories) || []).forEach(sub => {
+    const sName = String(sub && sub.name || '').trim();
+    if (!sName) return;
+    const items = Array.isArray(sub.items) ? sub.items : [];
+    if (items.length) {
+      items.forEach(x => addPair(sName, x && x.name ? x.name : x));
+    } else {
+      addPair(sName, sName);
+    }
+  });
+
+  // 3) 상품권/선불/포인트 카탈로그 (카드사 포인트 포함)
+  if (typeof getPrepaidCatalog === 'function') {
+    getPrepaidCatalog().forEach(c => {
+      if (c && c.group && c.item) addPair(c.group, c.item);
+    });
+  }
+
+  // 4) 기존 대체/기타자산 거래 이력의 중분류/항목 보존
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || !isEtcAssetCategoryName(tx.category)) return;
+    if (tx.bank) addPair(tx.bank, tx.account || tx.itemName || tx.bank);
+  });
+
+  map.forEach((set, k) => {
+    if (!set.size) set.add(k);
+  });
+  return map;
+}
+
+function isMileageAssetFormMode() {
+  const catSel = document.getElementById('assetCatSelect');
+  const bankSel = document.getElementById('assetBankSelect');
+  if (!catSel || !bankSel) return false;
+  return isEtcAssetCategoryName(catSel.value) && /마일리지/i.test(String(bankSel.value || '').trim());
+}
+
 function getDepositAccountsMap() {
   const map = new Map();
   const addPair = (bank, acct) => {
@@ -1466,6 +1531,51 @@ function getOwnedAssetsForCategory(catName) {
         category: catName
       });
     });
+
+    if (isEtcAssetCategoryName(catName)) {
+      if (typeof computeMileageWalletsAsOf === 'function') {
+        const milRes = computeMileageWalletsAsOf(cutoffIso, null);
+        milRes.rowsMap.forEach(mw => {
+          if (!(mw.validMiles > 0)) return;
+          const mKey = `mil|${mw.airline}`;
+          if (seen.has(mKey)) return;
+          seen.add(mKey);
+          list.unshift({
+            key: mKey,
+            id: '',
+            name: mw.airline,
+            bank: '마일리지',
+            account: mw.airline,
+            buyPrice: mw.evalKrw,
+            miles: mw.validMiles,
+            isMileage: true,
+            startDate: '',
+            category: catName
+          });
+        });
+      }
+      if (typeof computePrepaidAssetAccountsAsOf === 'function') {
+        const ppRes = computePrepaidAssetAccountsAsOf(cutoffIso, null);
+        ppRes.rowsMap.forEach(p => {
+          if (!(p.balance > 0)) return;
+          const pKey = `pp|${p.group}|${p.item}`;
+          if (seen.has(pKey)) return;
+          seen.add(pKey);
+          list.push({
+            key: pKey,
+            id: '',
+            name: p.item,
+            bank: p.group,
+            account: p.item,
+            buyPrice: p.balance,
+            isPrepaid: true,
+            isPoint: !!p.isPoint,
+            startDate: p.anchorDate || '',
+            category: catName
+          });
+        });
+      }
+    }
   }
   return list;
 }
@@ -1480,7 +1590,12 @@ function refreshAssetDisposeTargets(preserveKey = null) {
     return;
   }
   const prev = preserveKey !== null ? preserveKey : sel.value;
-  sel.innerHTML = owned.map(o => `<option value="${o.key}" data-id="${o.id}" data-name="${o.name}" data-bank="${o.bank}" data-acct="${o.account}" data-payout-bank="${o.payoutBank || ''}" data-payout-acct="${o.payoutAccount || ''}" data-buy="${o.buyPrice}" data-start="${o.startDate}">${o.name} (${o.bank ? `${o.bank} · ` : ''}${fmtCompact(o.buyPrice)}원)</option>`).join('');
+  sel.innerHTML = owned.map(o => {
+    const valTxt = o.isMileage
+      ? `${fmtNum(o.miles)}M · 환산 ${fmtCompact(o.buyPrice)}원`
+      : (o.isPoint ? `${fmtNum(o.buyPrice)}P` : `${fmtCompact(o.buyPrice)}원`);
+    return `<option value="${o.key}" data-id="${o.id}" data-name="${o.name}" data-bank="${o.bank}" data-acct="${o.account}" data-payout-bank="${o.payoutBank || ''}" data-payout-acct="${o.payoutAccount || ''}" data-buy="${o.buyPrice}" data-miles="${o.miles || 0}" data-is-mileage="${o.isMileage ? '1' : ''}" data-start="${o.startDate}">${o.name} (${o.bank ? `${o.bank} · ` : ''}${valTxt})</option>`;
+  }).join('');
   if (prev && owned.some(o => o.key === prev)) sel.value = prev;
   syncSelectedDisposeTargetInfo();
 }
@@ -1497,6 +1612,7 @@ function syncSelectedDisposeTargetInfo() {
     if (bankSel && Array.from(bankSel.options).some(o => o.value === bank)) {
       bankSel.value = bank;
       syncAssetAcctDropdown(acct || null);
+      if (typeof syncAssetMileageModeUI === 'function') syncAssetMileageModeUI(false);
     }
   }
   if (!editingAssetTxId) {
@@ -1576,21 +1692,104 @@ function syncAssetCategoryMode(autoApplyDefaults = false, preserveEndDate = null
   if (autoApplyDefaults) {
     refreshAssetBankAndAcctDropdowns();
   }
+  if (typeof syncAssetMileageModeUI === 'function') syncAssetMileageModeUI(autoApplyDefaults);
   if (typeof syncAssetDepositAmountLabel === 'function') syncAssetDepositAmountLabel();
   updateAssetPreview();
 }
 
+function syncAssetMileageModeUI(autoSetExp = false) {
+  const catSel = document.getElementById('assetCatSelect');
+  const catName = catSel ? catSel.value : '';
+  const isEtc = isEtcAssetCategoryName(catName);
+  const isDep = isDepositSavingsCategoryName(catName);
+  const isMil = isMileageAssetFormMode();
+  const isDispose = (document.getElementById('assetActionType') && document.getElementById('assetActionType').value) === 'dispose';
+
+  const bankAcctLbl = document.getElementById('assetBankAcctLabel');
+  if (bankAcctLbl) bankAcctLbl.textContent = isEtc ? '하위 분류 (중분류 › 항목)' : '계좌 (금융사 › 계좌)';
+  const custInp = document.getElementById('assetCustomAcctInput');
+  if (custInp) custInp.placeholder = isEtc ? (isMil ? '항공사명 직접입력 (예: ANA, 델타항공)' : '항목명 직접입력') : '계좌/보관처 직접입력 (선택)';
+
+  const nameInp = document.getElementById('assetItemNameInput');
+  if (nameInp && !isDispose) {
+    nameInp.placeholder = isMil
+      ? '비워두면 선택한 항공사명 자동 적용 (예: 대한항공)'
+      : (isEtc ? '비워두면 선택한 하위 항목명 자동 적용' : '예: 판교 오피스텔, 정기예금 1호, KRX 금현물');
+  }
+
+  const endField = document.getElementById('assetEndDateField');
+  const endLbl = document.getElementById('assetEndDateLabel');
+  if (endLbl) endLbl.textContent = isMil ? '유효기간 만료일' : '종료일 (만기일)';
+  if (endField && !isDispose) {
+    const curEnd = (document.getElementById('assetEndDateVal') && document.getElementById('assetEndDateVal').value) || '';
+    if (isMil) {
+      endField.style.display = '';
+      if (autoSetExp && !curEnd && !editingAssetTxId) {
+        const startIso = (document.getElementById('assetDateVal') && document.getElementById('assetDateVal').value) || getTodayISO();
+        const defExp = typeof getDefaultMileageExpiryDate === 'function' ? getDefaultMileageExpiryDate(startIso) : '';
+        if (defExp) setAssetEndDateValue(defExp, true);
+      }
+    } else if (!isDep) {
+      if (!editingAssetTxId && curEnd) setAssetEndDateValue('', true);
+      endField.style.display = (editingAssetTxId && curEnd) ? '' : 'none';
+    }
+  }
+
+  const rateWrap = document.getElementById('assetRateFieldWrap');
+  if (rateWrap) rateWrap.style.display = (isDispose || isMil) ? 'none' : '';
+
+  const qBtns = document.querySelectorAll('.asset-quick-btn');
+  const milPresets = [
+    { add: 1000, lbl: '+1천M' },
+    { add: 5000, lbl: '+5천M' },
+    { add: 10000, lbl: '+1만M' },
+    { add: 50000, lbl: '+5만M' }
+  ];
+  const krwPresets = [
+    { add: 100000, lbl: '+10만' },
+    { add: 500000, lbl: '+50만' },
+    { add: 1000000, lbl: '+100만' },
+    { add: 5000000, lbl: '+500만' }
+  ];
+  const activePresets = isMil ? milPresets : krwPresets;
+  qBtns.forEach((btn, idx) => {
+    const p = activePresets[idx];
+    if (!p) return;
+    btn.dataset.assetAdd = String(p.add);
+    btn.textContent = p.lbl;
+  });
+
+  const submitBtn = document.getElementById('assetSubmitBtn');
+  if (submitBtn && !editingAssetTxId) {
+    if (isMil) {
+      submitBtn.textContent = isDispose ? '마일리지 사용 저장' : '마일리지 적립 저장';
+      const col = isDispose ? 'var(--col-expense)' : '#0284c7';
+      submitBtn.style.background = col;
+      submitBtn.style.borderColor = col;
+    } else {
+      submitBtn.textContent = isDispose ? '처분 저장하기' : '취득 저장하기';
+      const col = isDispose ? 'var(--col-expense)' : 'var(--col-teal)';
+      submitBtn.style.background = col;
+      submitBtn.style.borderColor = col;
+    }
+  }
+}
+
 function refreshAssetBankAndAcctDropdowns(preserveBank = null, preserveAcct = null) {
   const catSel = document.getElementById('assetCatSelect');
-  const isDep = isDepositSavingsCategoryName(catSel ? catSel.value : '');
+  const catVal = catSel ? catSel.value : '';
+  const isDep = isDepositSavingsCategoryName(catVal);
+  const isEtc = isEtcAssetCategoryName(catVal);
   const bankSel = document.getElementById('assetBankSelect');
   if (!bankSel) return;
-  const acctMap = isDep ? getDepositAccountsMap() : getDebtAccountsMap();
+  const acctMap = isEtc ? getEtcAssetSubcategoriesMap() : (isDep ? getDepositAccountsMap() : getDebtAccountsMap());
   const banks = [...acctMap.keys()];
   const targetBank = preserveBank || bankSel.value || banks[0] || '';
   bankSel.innerHTML = banks.map(b => `<option value="${b}">${b}</option>`).join('');
   if (banks.includes(targetBank)) bankSel.value = targetBank;
+  else if (banks.length) bankSel.value = banks[0];
   syncAssetAcctDropdown(preserveAcct);
+  syncAssetMileageModeUI(false);
 }
 
 function setAssetActionUI(action) {
@@ -1634,8 +1833,10 @@ function syncAssetAcctDropdown(preserveAcct = null) {
   const acctSel = document.getElementById('assetAcctSelect');
   const customInp = document.getElementById('assetCustomAcctInput');
   const catSel = document.getElementById('assetCatSelect');
-  const acctMap = isDepositSavingsCategoryName(catSel ? catSel.value : '') ? getDepositAccountsMap() : getDebtAccountsMap();
-  const list = acctMap.has(bank) ? [...acctMap.get(bank)] : ['기본 계좌'];
+  const catVal = catSel ? catSel.value : '';
+  const isEtc = isEtcAssetCategoryName(catVal);
+  const acctMap = isEtc ? getEtcAssetSubcategoriesMap() : (isDepositSavingsCategoryName(catVal) ? getDepositAccountsMap() : getDebtAccountsMap());
+  const list = acctMap.has(bank) ? [...acctMap.get(bank)] : [isEtc ? (bank || '기타') : '기본 계좌'];
 
   acctSel.innerHTML = list.map(a => `<option value="${a}">${a}</option>`).join('') + `<option value="__CUSTOM__">직접입력</option>`;
   if (preserveAcct && list.includes(preserveAcct)) {
@@ -1669,6 +1870,35 @@ function updateAssetPreview() {
   box.style.borderLeftColor = isDispose ? 'var(--col-expense)' : 'var(--col-teal)';
   const startIso = (document.getElementById('assetDateVal') && document.getElementById('assetDateVal').value) || getTodayISO();
   const endIso = !isDispose && document.getElementById('assetEndDateVal') ? document.getElementById('assetEndDateVal').value : '';
+
+  if (isMileageAssetFormMode()) {
+    const tr = typeof getEffectiveTaxRates === 'function' ? getEffectiveTaxRates() : { mileageUnitKrw: 15, includeMileageInNetWorth: false };
+    const unitKrw = Number(tr.mileageUnitKrw ?? 15) || 0;
+    const estKrw = Math.round(amt * unitKrw);
+    const acctSelVal = (document.getElementById('assetAcctSelect') && document.getElementById('assetAcctSelect').value) || '';
+    const airline = acctSelVal === '__CUSTOM__'
+      ? ((document.getElementById('assetCustomAcctInput') && document.getElementById('assetCustomAcctInput').value.trim()) || '항공사')
+      : (acctSelVal || '대한항공');
+    const nwTag = tr.includeMileageInNetWorth ? '순자산 합산' : '참고용·순자산 미합산';
+    box.style.borderLeftColor = isDispose ? 'var(--col-expense)' : '#0284c7';
+    if (isDispose) {
+      const dispSel = document.getElementById('assetDisposeTargetSelect');
+      const opt = dispSel && dispSel.options[dispSel.selectedIndex];
+      const curM = (opt && opt.dataset.isMileage === '1') ? (Number(opt.dataset.miles) || 0) : 0;
+      const remNote = curM > 0 ? ` · 사용 후 잔여 <strong>${fmtNum(Math.max(0, curM - amt))}M</strong>` : '';
+      box.innerHTML = `
+        <span>마일리지 사용 (FIFO): <strong style="color:var(--col-expense);">-${fmtNum(amt)}M</strong> (환산 약 ${fmtNum(estKrw)}원 · ${unitKrw}원/M)</span>
+        <span>${airline}${remNote} · ${nwTag}</span>
+      `;
+    } else {
+      const expTxt = endIso ? `만료 ${endIso}` : '유효기간 무기한';
+      box.innerHTML = `
+        <span>마일리지 적립: <strong style="color:#0284c7;">+${fmtNum(amt)}M</strong> (환산 약 <strong>${fmtNum(estKrw)}원</strong> · ${unitKrw}원/M)</span>
+        <span>${airline} · ${expTxt} · ${nwTag}</span>
+      `;
+    }
+    return;
+  }
 
   if (isDispose) {
     const dispSel = document.getElementById('assetDisposeTargetSelect');
@@ -1877,7 +2107,13 @@ function populateAssetFormFromTx(tx, isEdit) {
     populateLiquidAccountSelect('assetFundingAcctSelect', fBank, fAcct, '선택 안함 (잔고 미연동)');
     populateLiquidAccountSelect('assetPayoutAcctSelect', tx.payoutBank || '', tx.payoutAccount || '', '선택 안함 (잔고 미연동)');
   }
-  setCommaVal('assetAmountInput', (dType === 'installment' && Number(tx.monthlyAmount) > 0) ? tx.monthlyAmount : (tx.amount || ''), false);
+  if (tx.isMileageTx) {
+    setCommaVal('assetAmountInput', tx.miles || tx.amount || '', false);
+    if (typeof syncAssetMileageModeUI === 'function') syncAssetMileageModeUI(false);
+    if (typeof syncAssetDepositAmountLabel === 'function') syncAssetDepositAmountLabel();
+  } else {
+    setCommaVal('assetAmountInput', (dType === 'installment' && Number(tx.monthlyAmount) > 0) ? tx.monthlyAmount : (tx.amount || ''), false);
+  }
   setCommaVal('assetRateInput', tx.rate ?? '', true);
   document.getElementById('assetMemoInput').value = tx.memo || '';
   updateAssetPreview();
@@ -2019,7 +2255,6 @@ function renderAssetRecentLogs() {
     if (tx.isCardBillPayment) return '카드대금 출금 내역은 [수지분석 → 지출 분석 → 출금완료] 버튼에서 수정하거나, 여기서 삭제 후 재등록하세요.';
     if (tx.isVoucherRedeem) return `${(tx.isPointCashback || /포인트/.test(tx.bank || '')) ? '포인트 계좌캐시백' : '상품권 환매/매도'} 내역은 여기서 삭제 후 [투자분석 → 대체/기타자산]에서 다시 입력하세요.`;
     if (tx.isPrepaidSnapshot) return '상품권/포인트 잔고 기준점은 [투자분석 → 대체/기타자산 → 잔고 갱신]에서 새로 설정하거나 여기서 삭제하세요.';
-    if (tx.isMileageTx) return '항공사 마일리지 내역은 [투자분석 → 대체/기타자산 → 항공사 마일리지]에서 등록·관리하거나 여기서 삭제하세요.';
     if (tx.isBalanceSnapshot) return '통장 잔고 기준점은 [투자분석 → 유동성 → 잔고 갱신]에서 새로 설정하거나 여기서 삭제하세요.';
     return '';
   };
@@ -2092,10 +2327,12 @@ document.querySelectorAll('#assetActionSeg .action-seg-btn').forEach(btn => {
 function syncAssetDepositAmountLabel() {
   const isDispose = (document.getElementById('assetActionType') && document.getElementById('assetActionType').value) === 'dispose';
   const isDep = isDepositSavingsCategoryName(document.getElementById('assetCatSelect') ? document.getElementById('assetCatSelect').value : '');
+  const isMil = isMileageAssetFormMode();
   const dType = (document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) || 'deposit';
   const lbl = document.getElementById('assetAmountLabel');
   if (!lbl) return;
-  if (isDispose) lbl.textContent = '처분 금액 (원)';
+  if (isMil) lbl.textContent = isDispose ? '사용 마일 (M · FIFO 만료순 차감)' : '적립 마일 (M)';
+  else if (isDispose) lbl.textContent = '처분 금액 (원)';
   else if (isDep && dType === 'installment') lbl.textContent = '월 납입금 (원 · 회차별 누적)';
   else lbl.textContent = '취득 금액 (원)';
 }
@@ -2167,7 +2404,12 @@ document.getElementById('assetCatSelect').addEventListener('change', () => syncA
 const assetDateTodayBtnEl = document.getElementById('assetDateTodayBtn');
 if (assetDateTodayBtnEl) {
   assetDateTodayBtnEl.addEventListener('click', () => {
-    setAssetDateValue(getTodayISO());
+    const tIso = getTodayISO();
+    setAssetDateValue(tIso);
+    if (isMileageAssetFormMode() && !editingAssetTxId && (document.getElementById('assetActionType').value || 'acquire') !== 'dispose') {
+      const exp = typeof getDefaultMileageExpiryDate === 'function' ? getDefaultMileageExpiryDate(tIso) : '';
+      if (exp) setAssetEndDateValue(exp, true);
+    }
     updateAssetPreview();
     showToast('거래날짜를 오늘로 설정했습니다.');
   });
@@ -2178,6 +2420,10 @@ if (assetDateBtnEl) {
     const cur = (document.getElementById('assetDateVal') && document.getElementById('assetDateVal').value) || getTodayISO();
     openFullDatePicker(cur, iso => {
       setAssetDateValue(iso);
+      if (isMileageAssetFormMode() && !editingAssetTxId && (document.getElementById('assetActionType').value || 'acquire') !== 'dispose') {
+        const exp = typeof getDefaultMileageExpiryDate === 'function' ? getDefaultMileageExpiryDate(iso) : '';
+        if (exp) setAssetEndDateValue(exp, true);
+      }
       updateAssetPreview();
     });
   });
@@ -2198,8 +2444,15 @@ if (assetEndDateClearBtnEl) {
     setAssetEndDateValue('');
   });
 }
-document.getElementById('assetBankSelect').addEventListener('change', () => syncAssetAcctDropdown());
+document.getElementById('assetBankSelect').addEventListener('change', () => {
+  syncAssetAcctDropdown();
+  syncAssetMileageModeUI(true);
+  if (typeof syncAssetDepositAmountLabel === 'function') syncAssetDepositAmountLabel();
+  updateAssetPreview();
+});
 function autoApplyAssetClassFromAccount() {
+  const catSelCur = document.getElementById('assetCatSelect');
+  if (catSelCur && isEtcAssetCategoryName(catSelCur.value)) return;
   const bank = document.getElementById('assetBankSelect').value;
   const acct = document.getElementById('assetAcctSelect').value;
   if (!bank || !acct || acct === '__CUSTOM__') return;
@@ -2306,30 +2559,47 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
   const account = acctSelVal === '__CUSTOM__' ? (document.getElementById('assetCustomAcctInput').value.trim() || '직접입력') : acctSelVal;
 
   const isDisposeAct = action === 'dispose';
+  const isEtcCat = isEtcAssetCategoryName(category);
+  const isMilTx = isEtcCat && /마일리지/i.test(String(bank || '').trim());
+  const isPpTx = isEtcCat && !isMilTx && (
+    (typeof getPrepaidGroupNamesSet === 'function' && getPrepaidGroupNamesSet().has(String(bank || '').trim()))
+    || /상품권|선불|포인트|페이|바우처/.test(String(bank || '').trim())
+  );
   const dispSel = document.getElementById('assetDisposeTargetSelect');
   const dispOpt = (isDisposeAct && dispSel && dispSel.options[dispSel.selectedIndex]) ? dispSel.options[dispSel.selectedIndex] : null;
-  const resolvedItemName = isDisposeAct
+  let resolvedItemName = isDisposeAct
     ? ((dispOpt && dispOpt.dataset.name) || '')
     : document.getElementById('assetItemNameInput').value.trim();
+
+  if (isMilTx) {
+    const airName = (account && account !== '직접입력') ? account : (resolvedItemName || '대한항공');
+    if (!resolvedItemName) resolvedItemName = airName;
+  } else if (isEtcCat && !resolvedItemName) {
+    resolvedItemName = (account && account !== '직접입력') ? account : bank;
+  }
 
   if (isDisposeAct && !resolvedItemName) {
     showToast('처분할 보유 자산을 선택하세요.');
     return;
   }
 
+  const finalAccount = isMilTx ? ((account && account !== '직접입력') ? account : resolvedItemName) : account;
   const txObj = {
-    id: editingAssetTxId || `atx_${Date.now()}`,
+    id: editingAssetTxId || `atx_${isMilTx ? 'mil_' : ''}${Date.now()}`,
     action,
     date: document.getElementById('assetDateVal').value || getTodayISO(),
     endDate: isDisposeAct ? '' : ((document.getElementById('assetEndDateVal') && document.getElementById('assetEndDateVal').value) || ''),
     owner: document.getElementById('assetOwnerSelect').value,
     itemName: resolvedItemName,
-    targetAssetTxId: (isDisposeAct && dispOpt && dispOpt.dataset.id) ? dispOpt.dataset.id : '',
+    targetAssetTxId: (isDisposeAct && !isMilTx && dispOpt && dispOpt.dataset.id) ? dispOpt.dataset.id : '',
     category,
-    bank,
-    account,
-    amount: amt,
-    rate: parseNum(document.getElementById('assetRateInput').value) || 0,
+    bank: isMilTx ? '마일리지' : bank,
+    account: finalAccount,
+    amount: isMilTx ? 0 : amt,
+    miles: isMilTx ? Math.round(amt) : 0,
+    isMileageTx: isMilTx,
+    isPrepaidItem: isPpTx,
+    rate: isMilTx ? 0 : (parseNum(document.getElementById('assetRateInput').value) || 0),
     depositType: (!isDisposeAct && isDepositSavingsCategoryName(category)) ? ((document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) || 'deposit') : '',
     taxType: (!isDisposeAct && isDepositSavingsCategoryName(category)) ? ((document.getElementById('assetTaxTypeVal') && document.getElementById('assetTaxTypeVal').value) || 'normal') : '',
     monthlyAmount: (!isDisposeAct && isDepositSavingsCategoryName(category) && ((document.getElementById('assetDepTypeVal') && document.getElementById('assetDepTypeVal').value) === 'installment')) ? amt : 0,
@@ -2386,7 +2656,13 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
   } else {
     state.assetTransactions.push(txObj);
     applyAssetTransactionDelta(txObj, +1);
-    showToast(action === 'dispose' ? '자산 매도 내역이 반영되었습니다.' : '자산 취득 내역이 저장되었습니다.');
+    if (isMilTx) {
+      showToast(isDisposeAct
+        ? `${finalAccount} ${fmtNum(amt)}M 사용이 FIFO 만료순으로 차감되었습니다.`
+        : `${finalAccount} ${fmtNum(amt)}M 적립이 저장되었습니다.${txObj.endDate ? ` (만료 ${txObj.endDate})` : ' (무기한)'}`);
+    } else {
+      showToast(action === 'dispose' ? '자산 매도 내역이 반영되었습니다.' : '자산 취득 내역이 저장되었습니다.');
+    }
   }
 
   recomputeAllDerivedLedgers();
