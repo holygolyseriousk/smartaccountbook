@@ -908,6 +908,7 @@ function clearSavedSettingsOnly(targetState) {
   targetState.rentConversionRate = 0;
   targetState.taxRates = typeof getDefaultTaxRates === 'function' ? getDefaultTaxRates() : { domDividendTaxPct: 15.4, forDividendTaxPct: 15.0, lowDepositTaxPct: 1.4, finTaxThreshold: 20000000 };
   targetState.annualSalaryOverride = 0;
+  targetState.salaryHistory = {};
   targetState.taxCategoryRules = getDefaultTaxCategoryRules();
   targetState.taxExtraInputs = {};
   targetState.subscriptions = [];
@@ -930,6 +931,7 @@ function snapshotPresetSetup(curState) {
     taxRates: clone(typeof ensureTaxRates === 'function' ? ensureTaxRates(curState) : curState.taxRates),
     taxCategoryRules: clone(curState.taxCategoryRules),
     annualSalaryOverride: Number(curState.annualSalaryOverride) || 0,
+    salaryHistory: clone(typeof ensureSalaryHistory === 'function' ? ensureSalaryHistory(curState) : (curState.salaryHistory || {})),
     subscriptions: clone(Array.isArray(curState.subscriptions) ? curState.subscriptions : []),
     subscriptionDismissed: clone(Array.isArray(curState.subscriptionDismissed) ? curState.subscriptionDismissed : []),
     cashflowConfig: clone(curState.cashflowConfig && typeof curState.cashflowConfig === 'object' ? curState.cashflowConfig : { cmaAccountKey: '', creditLineId: '' })
@@ -955,6 +957,10 @@ function applyPresetSetup(targetState, snap) {
   }
   if (typeof snap.annualSalaryOverride === 'number' && snap.annualSalaryOverride > 0) {
     targetState.annualSalaryOverride = snap.annualSalaryOverride;
+  }
+  if (snap.salaryHistory && typeof snap.salaryHistory === 'object') {
+    targetState.salaryHistory = snap.salaryHistory;
+    if (typeof ensureSalaryHistory === 'function') ensureSalaryHistory(targetState);
   }
   if (Array.isArray(snap.subscriptions)) targetState.subscriptions = snap.subscriptions;
   if (Array.isArray(snap.subscriptionDismissed)) targetState.subscriptionDismissed = snap.subscriptionDismissed;
@@ -1748,6 +1754,9 @@ function previewParsedBackupPayload(parsed, fileName, fStamp, badgePrefix = '') 
     if (typeof cfg.rentConversionRate === 'number' && cfg.rentConversionRate >= 0) secLabels.push(`전환율 ${cfg.rentConversionRate}%`);
     if (Array.isArray(cfg.users)) secLabels.push(`사용자 ${cfg.users.length}명`);
     if (Array.isArray(cfg.subscriptions) && cfg.subscriptions.length) secLabels.push(`구독 ${cfg.subscriptions.length}건`);
+    if (cfg.salaryHistory && typeof cfg.salaryHistory === 'object' && Object.keys(cfg.salaryHistory).length) {
+      secLabels.push(`계약연봉 ${Object.keys(cfg.salaryHistory).length}개년`);
+    }
     if (cfg.taxCategoryRules || typeof cfg.annualSalaryOverride === 'number' || cfg.taxExtraInputs || (cfg.taxRates && typeof cfg.taxRates === 'object')) {
       secLabels.push(cfg.taxRates && typeof cfg.taxRates === 'object' ? '연말정산·세율' : '연말정산');
     }
@@ -1830,7 +1839,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.62',
+    appVersion: 'v37.63',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -1992,6 +2001,9 @@ function buildSettingsBackupPayload(selectedSet = null) {
     if (Number(state.annualSalaryOverride) > 0) {
       settingsObj.annualSalaryOverride = Number(state.annualSalaryOverride);
     }
+    if (state.salaryHistory && typeof state.salaryHistory === 'object' && Object.keys(state.salaryHistory).length) {
+      settingsObj.salaryHistory = JSON.parse(JSON.stringify(typeof ensureSalaryHistory === 'function' ? ensureSalaryHistory(state) : state.salaryHistory));
+    }
     if (state.taxExtraInputs && typeof state.taxExtraInputs === 'object' && Object.keys(state.taxExtraInputs).length) {
       settingsObj.taxExtraInputs = JSON.parse(JSON.stringify(state.taxExtraInputs));
     }
@@ -2017,7 +2029,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.62',
+    appVersion: 'v37.63',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -2053,6 +2065,10 @@ function applySettingsBackupPayload(parsed) {
   }
   if (typeof cfg.annualSalaryOverride === 'number' && cfg.annualSalaryOverride >= 0) {
     state.annualSalaryOverride = cfg.annualSalaryOverride;
+  }
+  if (cfg.salaryHistory && typeof cfg.salaryHistory === 'object') {
+    state.salaryHistory = Object.assign({}, state.salaryHistory || {}, JSON.parse(JSON.stringify(cfg.salaryHistory)));
+    if (typeof ensureSalaryHistory === 'function') ensureSalaryHistory(state);
   }
   if (cfg.taxExtraInputs && typeof cfg.taxExtraInputs === 'object') {
     if (!state.taxExtraInputs || typeof state.taxExtraInputs !== 'object') state.taxExtraInputs = {};
@@ -2460,6 +2476,9 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
   if (selectedExportCats.has('payroll') && Number(state.annualSalaryOverride) > 0) {
     extraMeta.annualSalaryOverride = Number(state.annualSalaryOverride) || 0;
   }
+  if (state.salaryHistory && typeof state.salaryHistory === 'object' && Object.keys(state.salaryHistory).length) {
+    extraMeta.salaryHistory = JSON.parse(JSON.stringify(typeof ensureSalaryHistory === 'function' ? ensureSalaryHistory(state) : state.salaryHistory));
+  }
   // v37.39: 입력데이터 단독 백업 시에도 세율·기준비율 및 전월세전환율 메타 포함
   if (typeof ensureTaxRates === 'function') {
     extraMeta.taxRates = JSON.parse(JSON.stringify(ensureTaxRates(state)));
@@ -2497,7 +2516,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.62',
+    appVersion: 'v37.63',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -2822,6 +2841,19 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     }
     if (typeof meta.annualSalaryOverride === 'number' && meta.annualSalaryOverride > 0) {
       state.annualSalaryOverride = meta.annualSalaryOverride;
+    }
+    if (meta.salaryHistory && typeof meta.salaryHistory === 'object') {
+      if (mode === 'replace') {
+        state.salaryHistory = JSON.parse(JSON.stringify(meta.salaryHistory));
+      } else {
+        if (!state.salaryHistory || typeof state.salaryHistory !== 'object') state.salaryHistory = {};
+        Object.entries(meta.salaryHistory).forEach(([yk, entry]) => {
+          if (!state.salaryHistory[yk] && entry && typeof entry === 'object') {
+            state.salaryHistory[yk] = JSON.parse(JSON.stringify(entry));
+          }
+        });
+      }
+      if (typeof ensureSalaryHistory === 'function') ensureSalaryHistory(state);
     }
     // v37.39: 입력데이터 단독 복원 시 세율·기준비율 및 전월세전환율 복구
     if (meta.taxRates && typeof meta.taxRates === 'object') {

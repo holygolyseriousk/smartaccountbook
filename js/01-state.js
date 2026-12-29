@@ -222,6 +222,47 @@ function ensureSubscriptionsState(targetState) {
   return targetState.subscriptions;
 }
 
+function normalizeSalaryHistoryEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const cs = Math.max(0, Math.round(Number(raw.contractSalary) || 0));
+  const rawN = Number(raw.divN);
+  const divN = (Number.isFinite(rawN) && rawN >= 1 && rawN <= 24) ? Number(rawN.toFixed(2)) : 12;
+  const status = raw.status === 'pending' ? 'pending' : 'confirmed';
+  const rawPct = Number(raw.bonusPct);
+  const bonusPct = (Number.isFinite(rawPct) && rawPct >= 0) ? Math.min(2000, Number(rawPct.toFixed(2))) : 0;
+  const bonusAmount = Math.max(0, Math.round(Number(raw.bonusAmount) || 0));
+  const rawRetro = Math.round(Number(raw.retroMonths) || 0);
+  const retroMonths = Math.max(0, Math.min(12, rawRetro));
+  const memo = String(raw.memo || '').trim();
+  if (!(cs > 0) && !(bonusPct > 0) && !(bonusAmount > 0) && !memo) return null;
+  return {
+    contractSalary: cs,
+    divN,
+    status,
+    bonusPct,
+    bonusAmount,
+    retroMonths,
+    memo,
+    updatedAt: Number(raw.updatedAt) || Date.now()
+  };
+}
+
+function ensureSalaryHistory(targetState) {
+  if (!targetState) return {};
+  const src = (targetState.salaryHistory && typeof targetState.salaryHistory === 'object' && !Array.isArray(targetState.salaryHistory))
+    ? targetState.salaryHistory
+    : {};
+  const clean = {};
+  Object.entries(src).forEach(([yk, val]) => {
+    const yStr = String(yk || '').trim();
+    if (!/^\d{4}$/.test(yStr)) return;
+    const norm = normalizeSalaryHistoryEntry(val);
+    if (norm) clean[yStr] = norm;
+  });
+  targetState.salaryHistory = clean;
+  return targetState.salaryHistory;
+}
+
 function getDefaultState() {
   const now = new Date();
   const s = {
@@ -237,6 +278,7 @@ function getDefaultState() {
     secTransactions: [],
     expenseTransactions: [],
     annualSalaryOverride: 0,
+    salaryHistory: {},
     nationalPensionBase: { amount: 0, asOfDate: '', memo: '' },
     nationalPensionVoluntary: [],
     taxCategoryRules: getDefaultTaxCategoryRules(),
@@ -320,6 +362,7 @@ function normalizeLoadedState(parsed) {
   ensureTaxCategoryRules(parsed);
   ensureTaxRates(parsed);
   ensureSubscriptionsState(parsed);
+  ensureSalaryHistory(parsed);
   if (!parsed.cashflowConfig || typeof parsed.cashflowConfig !== 'object') {
     parsed.cashflowConfig = { cmaAccountKey: '', creditLineId: '' };
   }
@@ -1152,7 +1195,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.62'
+        appVersion: 'v37.63'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

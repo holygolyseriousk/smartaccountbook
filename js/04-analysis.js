@@ -458,6 +458,77 @@ function renderIncomeSubAnalysis() {
 
 const taxCardCollapsedSet = new Set();
 let taxSettlementDetailOpen = false;
+let taxSalaryHistoryOpen = false;
+let taxSalaryEditYear = null;
+
+function getSalaryHistoryMap() {
+  if (typeof ensureSalaryHistory === 'function') return ensureSalaryHistory(state);
+  if (!state.salaryHistory || typeof state.salaryHistory !== 'object') state.salaryHistory = {};
+  return state.salaryHistory;
+}
+
+function calcSalaryYearMetrics(entry, prevEntry = null) {
+  const cs = Math.max(0, Math.round(Number(entry && entry.contractSalary) || 0));
+  const rawN = Number(entry && entry.divN);
+  const divN = (Number.isFinite(rawN) && rawN >= 1 && rawN <= 24) ? rawN : 12;
+  const status = (entry && entry.status === 'pending') ? 'pending' : 'confirmed';
+  const bonusPct = Math.max(0, Number(entry && entry.bonusPct) || 0);
+  const manualBonus = Math.max(0, Math.round(Number(entry && entry.bonusAmount) || 0));
+  const retroMonths = Math.max(0, Math.min(12, Math.round(Number(entry && entry.retroMonths) || 0)));
+  const baseUnit = (cs > 0 && divN > 0) ? Math.round(cs / divN) : 0;
+  const autoBonusAmt = (baseUnit > 0 && bonusPct > 0) ? Math.round(baseUnit * (bonusPct / 100)) : 0;
+  const bonusAmt = manualBonus > 0 ? manualBonus : autoBonusAmt;
+  const totalPlannedComp = cs + bonusAmt;
+
+  const prevCs = Math.max(0, Math.round(Number(prevEntry && prevEntry.contractSalary) || 0));
+  const prevRawN = Number(prevEntry && prevEntry.divN);
+  const prevDivN = (Number.isFinite(prevRawN) && prevRawN >= 1 && prevRawN <= 24) ? prevRawN : 12;
+  const prevBaseUnit = (prevCs > 0 && prevDivN > 0) ? Math.round(prevCs / prevDivN) : 0;
+
+  const raiseAmt = (prevCs > 0 && cs > 0) ? (cs - prevCs) : null;
+  const raisePct = (prevCs > 0 && cs > 0) ? ((cs - prevCs) / prevCs) * 100 : null;
+  const monthlyDiff = (prevBaseUnit > 0 && baseUnit > 0) ? (baseUnit - prevBaseUnit) : null;
+  const estRetroAmt = (monthlyDiff !== null && retroMonths > 0) ? (monthlyDiff * retroMonths) : 0;
+
+  return {
+    hasContract: cs > 0,
+    contractSalary: cs,
+    divN,
+    status,
+    bonusPct,
+    manualBonus,
+    autoBonusAmt,
+    bonusAmt,
+    baseUnit,
+    totalPlannedComp,
+    retroMonths,
+    memo: String((entry && entry.memo) || '').trim(),
+    prevCs,
+    prevBaseUnit,
+    raiseAmt,
+    raisePct,
+    monthlyDiff,
+    estRetroAmt
+  };
+}
+
+function getPayrollStatsByYear(primaryUser) {
+  const byY = {};
+  (state.payrollRecords || []).forEach(p => {
+    if (!p || !isUserSelected(p.user || primaryUser)) return;
+    const yStr = String(p.payYM || p.payDate || '').slice(0, 4);
+    if (!/^\d{4}$/.test(yStr)) return;
+    if (!byY[yStr]) byY[yStr] = { gross: 0, taxable: 0, nonTaxable: 0, net: 0, months: new Set() };
+    const b = byY[yStr];
+    b.gross += Number(p.grossPay) || 0;
+    b.taxable += Number(p.taxablePay) || 0;
+    b.nonTaxable += Number(p.nonTaxablePay) || 0;
+    b.net += Number(p.netPay) || 0;
+    const mo = Number(String(p.payYM || p.payDate || '').slice(5, 7));
+    if (mo >= 1 && mo <= 12) b.months.add(mo);
+  });
+  return byY;
+}
 
 // v37.32: 현상황 기준 연말정산 결정세액 및 예상 추가납부(+)/환급(-) 모의계산 엔진 (2024~2026 소득세법 기준)
 function estimateYearEndSettlement({
@@ -654,16 +725,37 @@ function renderTaxProgressSubAnalysis() {
   const ytdPrepaidTax = ytdDed.incomeTax + ytdDed.localIncomeTax;
   const ytdSocialIns = ytdDed.nationalPension + ytdDed.healthInsurance + ytdDed.longTermCare + ytdDed.employmentInsurance;
 
+  // 1-B) Contract Salary & Bonus History for current year (v37.63)
+  const salHistMap = getSalaryHistoryMap();
+  const yStr = String(y);
+  const prevYStr = String(y - 1);
+  const curContractEntry = salHistMap[yStr] || null;
+  const prevContractEntry = salHistMap[prevYStr] || null;
+  const curContractM = calcSalaryYearMetrics(curContractEntry, prevContractEntry);
+  const payrollByYear = getPayrollStatsByYear(primaryUser);
+
   // Estimate annual taxable salary for 25% card threshold & pension credit rate
   const monthCnt = filledMonths.size;
-  const autoAnnualSalary = monthCnt > 0
-    ? Math.round((ytdTaxablePay / monthCnt) * 12)
-    : (() => {
-        const wageCat = (state.categories.income || []).find(c => c.name === '근로소득');
-        if (!wageCat) return 60000000;
-        const curW = getFilteredCatValue('income', wageCat, y, m);
-        return curW > 0 ? Math.round(curW * 12 * 1.15) : 60000000;
-      })();
+  let autoSalSource = 'estimate';
+  let autoAnnualSalary = 60000000;
+  if (monthCnt >= 12) {
+    autoAnnualSalary = Math.round(ytdTaxablePay);
+    autoSalSource = 'payroll12';
+  } else if (curContractM.hasContract) {
+    const estAnnualNonTax = monthCnt > 0 ? Math.round((ytdNonTaxablePay / monthCnt) * 12) : 0;
+    const contractEstTaxable = Math.max(0, curContractM.totalPlannedComp - estAnnualNonTax);
+    autoAnnualSalary = Math.max(Math.round(ytdTaxablePay), contractEstTaxable);
+    autoSalSource = curContractM.bonusAmt > 0 ? 'contract_bonus' : 'contract';
+  } else if (monthCnt > 0) {
+    autoAnnualSalary = Math.round((ytdTaxablePay / monthCnt) * 12);
+    autoSalSource = 'payroll_ann';
+  } else {
+    const wageCat = (state.categories.income || []).find(c => c.name === '근로소득');
+    if (wageCat) {
+      const curW = getFilteredCatValue('income', wageCat, y, m);
+      if (curW > 0) autoAnnualSalary = Math.round(curW * 12 * 1.15);
+    }
+  }
   const refAnnualSalary = Number(state.annualSalaryOverride) > 0 ? Number(state.annualSalaryOverride) : autoAnnualSalary;
 
   // 2) 2-Track Year-End Tax Classification (Track A: Card/Cash Income Deduction, Track B: Special Tax Credits)
@@ -845,7 +937,126 @@ function renderTaxProgressSubAnalysis() {
     : (monthCnt >= 12 ? '12개월 기준' : `${monthCnt}개월 연환산`);
   const salaryBasisLabel = Number(state.annualSalaryOverride) > 0
     ? '직접입력 적용중'
-    : (monthCnt >= 12 ? '급여명세서 12개월 합계' : (monthCnt > 0 ? `급여명세서 ${monthCnt}개월 연환산` : '근로소득 추정치'));
+    : (autoSalSource === 'payroll12'
+      ? '급여명세서 12개월 합계'
+      : (autoSalSource === 'contract_bonus'
+        ? `계약연봉+성과금(${curContractM.bonusPct > 0 ? `${curContractM.bonusPct}%` : '보정'}) 기준`
+        : (autoSalSource === 'contract'
+          ? '계약연봉 기준 (비과세 제외)'
+          : (monthCnt > 0 ? `급여명세서 ${monthCnt}개월 연환산` : '근로소득 추정치'))));
+
+  // Build Contract Salary Card & Expandable History Drawer HTML (v37.63)
+  const editYearNum = (taxSalaryEditYear && /^\d{4}$/.test(String(taxSalaryEditYear))) ? Number(taxSalaryEditYear) : y;
+  const editYStr = String(editYearNum);
+  const editEntry = salHistMap[editYStr] || null;
+  const editPrevEntry = salHistMap[String(editYearNum - 1)] || null;
+  const editM = calcSalaryYearMetrics(editEntry, editPrevEntry);
+  const editDivN = editEntry ? editM.divN : ((editPrevEntry && editPrevEntry.divN) || 12);
+  const editStatus = editEntry ? editM.status : 'pending';
+
+  const curStatusPillHtml = curContractM.hasContract
+    ? `<button type="button" class="tax-contract-status-pill ${curContractM.status}" id="toggleCurContractStatusBtn" title="클릭하여 협상전(임시) / 확정 전환">${curContractM.status === 'confirmed' ? '확정' : '협상전'}</button>`
+    : '';
+  let contractSubLeft = '';
+  let contractSubRight = '';
+  if (curContractM.hasContract) {
+    const parts = [`1/${curContractM.divN} 기본급 ${fmtCompact(curContractM.baseUnit)}`];
+    if (curContractM.bonusAmt > 0) {
+      parts.push(`성과${curContractM.bonusPct > 0 ? ` ${curContractM.bonusPct}%` : ''} ${fmtCompact(curContractM.bonusAmt)}`);
+    }
+    contractSubLeft = parts.join(' · ');
+    if (curContractM.raisePct !== null) {
+      const rSgn = curContractM.raiseAmt >= 0 ? '+' : '-';
+      const rCol = curContractM.raiseAmt >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
+      contractSubRight = `<span style="color:${rCol}; font-weight:800;">전년비 ${rSgn}${Math.abs(curContractM.raisePct).toFixed(1)}% (${rSgn}${fmtCompact(Math.abs(curContractM.raiseAmt))})</span>`;
+    } else if (ytdGrossPay > 0) {
+      const vsDiff = Math.round(ytdGrossPay - curContractM.contractSalary);
+      const vSgn = vsDiff >= 0 ? '+' : '-';
+      contractSubRight = `<span>명세서 ${vSgn}${fmtCompact(Math.abs(vsDiff))}</span>`;
+    } else {
+      contractSubRight = `<span>총보상 ${fmtCompact(curContractM.totalPlannedComp)}</span>`;
+    }
+  } else if (prevContractEntry && prevContractEntry.contractSalary > 0) {
+    contractSubLeft = `전년(${y - 1}) ${fmtCompact(prevContractEntry.contractSalary)}원`;
+    contractSubRight = `<button type="button" class="btn-mini" id="carryForwardContractBtn" style="padding:1.5px 6px; font-size:10px; color:var(--col-teal); border-color:var(--col-teal);">전년 이월(임시)</button>`;
+  } else {
+    contractSubLeft = '1/n 기본급 · 4월 성과금(x%) · 인상률 관리';
+    contractSubRight = '';
+  }
+
+  // History table rows across all years in salaryHistory + payrollRecords
+  const allHistYears = [...new Set([
+    ...Object.keys(salHistMap),
+    ...Object.keys(payrollByYear),
+    yStr
+  ])].filter(yk => /^\d{4}$/.test(yk)).sort((a, b) => b.localeCompare(a));
+
+  const confirmedYearsAsc = Object.keys(salHistMap)
+    .filter(yk => salHistMap[yk] && salHistMap[yk].contractSalary > 0)
+    .sort((a, b) => a.localeCompare(b));
+  let multiYearGrowthHtml = '';
+  if (confirmedYearsAsc.length >= 2) {
+    const fy = confirmedYearsAsc[0];
+    const ly = confirmedYearsAsc[confirmedYearsAsc.length - 1];
+    const fAmt = salHistMap[fy].contractSalary;
+    const lAmt = salHistMap[ly].contractSalary;
+    const span = Number(ly) - Number(fy);
+    if (fAmt > 0 && lAmt > 0 && span > 0) {
+      const totDiff = lAmt - fAmt;
+      const totPct = (totDiff / fAmt) * 100;
+      const cagr = (Math.pow(lAmt / fAmt, 1 / span) - 1) * 100;
+      const gSgn = totDiff >= 0 ? '+' : '-';
+      const gCol = totDiff >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
+      multiYearGrowthHtml = `<span style="font-size:11px; font-weight:800; color:${gCol};">${fy}→${ly}년 누적 ${gSgn}${Math.abs(totPct).toFixed(1)}% (${gSgn}${fmtCompact(Math.abs(totDiff))}) · 연평균 ${cagr >= 0 ? '+' : ''}${cagr.toFixed(1)}%</span>`;
+    }
+  }
+
+  const histRowsHtml = allHistYears.map(yk => {
+    const e = salHistMap[yk] || null;
+    const pe = salHistMap[String(Number(yk) - 1)] || null;
+    const hm = calcSalaryYearMetrics(e, pe);
+    const pr = payrollByYear[yk] || null;
+    const prMonths = pr ? pr.months.size : 0;
+    const isCurRow = yk === yStr;
+    const statusBadge = hm.hasContract
+      ? `<span class="tax-contract-status-pill ${hm.status}" style="cursor:default; margin-left:3px;">${hm.status === 'confirmed' ? '확정' : '임시'}</span>`
+      : '';
+    const contractCell = hm.hasContract
+      ? `<div class="td-main">${fmtNum(hm.contractSalary)}원${statusBadge}</div><div style="font-size:10px; color:var(--text-muted);">1/${hm.divN} · ${fmtCompact(hm.baseUnit)}원</div>`
+      : `<span style="color:var(--text-muted);">미입력</span>`;
+    const raiseCell = hm.raisePct !== null
+      ? `<span style="font-weight:800; color:${hm.raiseAmt >= 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${hm.raiseAmt >= 0 ? '+' : '-'}${Math.abs(hm.raisePct).toFixed(1)}%</span><div style="font-size:10px; color:var(--text-muted);">${hm.raiseAmt >= 0 ? '+' : '-'}${fmtCompact(Math.abs(hm.raiseAmt))}</div>`
+      : `<span style="color:var(--text-muted);">-</span>`;
+    const bonusCell = hm.bonusAmt > 0
+      ? `<div style="font-weight:700; color:var(--col-asset);">${fmtNum(hm.bonusAmt)}원</div><div style="font-size:10px; color:var(--text-muted);">${hm.bonusPct > 0 ? `기본급 ${hm.bonusPct}%` : '직접입력'}${hm.manualBonus > 0 && hm.bonusPct > 0 ? ' (보정)' : ''}</div>`
+      : `<span style="color:var(--text-muted);">-</span>`;
+    const plannedCell = hm.hasContract
+      ? `<span class="td-main">${fmtNum(hm.totalPlannedComp)}원</span>`
+      : `<span style="color:var(--text-muted);">-</span>`;
+    const actualCell = pr && pr.gross > 0
+      ? `<div class="td-main" style="color:var(--col-purple);">${fmtNum(pr.gross)}원</div><div style="font-size:10px; color:var(--text-muted);">과세 ${fmtCompact(pr.taxable)} · ${prMonths}개월</div>`
+      : `<span style="color:var(--text-muted);">-</span>`;
+    const netCell = pr && pr.net > 0
+      ? `<span style="font-weight:700; color:var(--col-income);">${fmtNum(pr.net)}원</span>`
+      : `<span style="color:var(--text-muted);">-</span>`;
+    return `
+      <tr style="${isCurRow ? 'background:rgba(13, 148, 136, 0.06);' : ''}">
+        <td class="td-main">${yk}년${isCurRow ? ' <span style="font-size:9.5px; color:var(--col-teal);">(기준)</span>' : ''}${hm.memo ? `<div style="font-size:9.5px; color:var(--text-muted); font-weight:600;">${escapeHtml(hm.memo)}</div>` : ''}</td>
+        <td>${contractCell}</td>
+        <td>${raiseCell}</td>
+        <td>${bonusCell}</td>
+        <td>${plannedCell}</td>
+        <td>${actualCell}</td>
+        <td>${netCell}</td>
+        <td>
+          <div style="display:inline-flex; gap:3px; justify-content:flex-end;">
+            <button type="button" class="btn-mini" data-edit-sal-year="${yk}" style="padding:2px 6px; font-size:10.5px;">수정</button>
+            ${e ? `<button type="button" class="btn-mini" data-del-sal-year="${yk}" style="padding:2px 6px; font-size:10.5px; color:var(--col-expense);">삭제</button>` : ''}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
 
   const isCardCollapsed = (cid) => taxCardCollapsedSet.has(cid) ? 'collapsed' : '';
 
@@ -874,18 +1085,41 @@ function renderTaxProgressSubAnalysis() {
       </div>
     </div>
 
-    <!-- 기준 연봉 (총급여) 설정 바 + 예상 납부/환급 세액 2분할 (v37.32) -->
+    <!-- 계약연봉 + 기준 예상 연간 총급여 + 예상 납부/환급 세액 3분할 (v37.63) -->
     <div class="tax-summary-split">
+      <div class="tax-contract-bar">
+        <div class="tax-salary-head">
+          <span style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            <span>💼 ${y}년 계약연봉</span>
+            ${curStatusPillHtml}
+          </span>
+          <button type="button" class="btn-mini ${taxSalaryHistoryOpen ? 'accent' : ''}" id="toggleTaxSalaryHistBtn" style="padding:2px 7px; font-size:10.5px;">${taxSalaryHistoryOpen ? '히스토리 ▴' : '히스토리 ▾'}</button>
+        </div>
+        <div class="tax-salary-input-group">
+          <input type="text" inputmode="numeric" id="taxContractSalaryInput" value="${curContractM.hasContract ? fmtNum(curContractM.contractSalary) : ''}" placeholder="${prevContractEntry && prevContractEntry.contractSalary > 0 ? `전년 ${fmtNum(prevContractEntry.contractSalary)}` : '계약연봉 입력'}" />
+          <span style="font-size:11.5px;">원</span>
+          <button type="button" class="btn-mini accent" id="saveTaxContractSalaryBtn">저장</button>
+        </div>
+        <div class="tax-contract-sub">
+          <span>${contractSubLeft}</span>
+          <span>${contractSubRight}</span>
+        </div>
+      </div>
+
       <div class="tax-salary-bar">
         <div class="tax-salary-head">
-          <span>📌 연말정산 기준 예상 연간 총급여 (과세)</span>
-          <span style="font-size:11px; color:var(--text-muted);">${salaryBasisLabel}</span>
+          <span>📌 예상 연간 총급여 (과세)</span>
+          <span style="font-size:10.5px; color:var(--text-muted);">${salaryBasisLabel}</span>
         </div>
         <div class="tax-salary-input-group">
           <input type="text" inputmode="numeric" id="taxRefSalaryInput" value="${fmtNum(refAnnualSalary)}" />
           <span style="font-size:11.5px;">원</span>
           <button type="button" class="btn-mini accent" id="saveTaxRefSalaryBtn">적용</button>
           ${Number(state.annualSalaryOverride) > 0 ? `<button type="button" class="btn-mini" id="resetTaxRefSalaryBtn">자동</button>` : ''}
+        </div>
+        <div class="tax-contract-sub">
+          <span>카드 문턱(25%) ${fmtCompact(threshold25)}원</span>
+          <span>${refAnnualSalary <= 70000000 ? '7천만 이하 구간' : '7천만 초과 구간'}</span>
         </div>
       </div>
 
@@ -905,6 +1139,96 @@ function renderTaxProgressSubAnalysis() {
           <span>결정세액 ${fmtNum(settle.decidedTotalTax)}원 (세율 ${settle.marginalRatePct}%)</span>
           <span>${hasPayrollForSettle ? `기납부 ${fmtNum(settle.simPrepaidTax)}원${settle.isAnnualized ? ' (연환산)' : ''}` : '급여 등록 시 차감액 표시'}</span>
         </div>
+      </div>
+    </div>
+
+    <div class="tax-salary-history-box" id="taxSalaryHistoryBox" style="display:${taxSalaryHistoryOpen ? '' : 'none'};">
+      <div class="tax-sal-hist-head">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <strong style="font-size:13px; color:var(--text);">📈 연도별 계약연봉 · 1/n · 4월 성과금 · 소급 히스토리</strong>
+          ${multiYearGrowthHtml}
+        </div>
+        <div style="display:flex; gap:5px; align-items:center;">
+          <button type="button" class="btn-mini" id="salHistAddPrevYearBtn">+ 과거연도 입력</button>
+          <button type="button" class="btn-mini" id="closeTaxSalaryHistBtn">닫기 ✕</button>
+        </div>
+      </div>
+
+      <div class="tax-sal-hist-form">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:7px;">
+          <span style="font-size:11.5px; font-weight:800; color:var(--col-teal);">✏️ ${editYStr}년 연봉·성과금·소급 상세 설정</span>
+          ${editYearNum !== y ? `<button type="button" class="btn-mini" id="salHistBackToCurYearBtn" style="padding:1.5px 7px; font-size:10.5px;">${y}년으로 돌아가기</button>` : ''}
+        </div>
+        <div class="tax-sal-hist-grid">
+          <div class="tax-sal-hist-field">
+            <label>적용 연도</label>
+            <input type="number" min="2000" max="2100" id="salHistYearInp" value="${editYearNum}" style="text-align:center;" />
+          </div>
+          <div class="tax-sal-hist-field">
+            <label>계약연봉 (원)</label>
+            <input type="text" inputmode="numeric" id="salHistContractInp" value="${editM.hasContract ? fmtNum(editM.contractSalary) : ''}" placeholder="예: 70,000,000" style="text-align:right;" />
+          </div>
+          <div class="tax-sal-hist-field">
+            <label style="display:flex; align-items:center; justify-content:space-between;">
+              <span>지급 분할 (1/n)</span>
+              <span class="tax-sal-div-pills">
+                ${[12, 13, 14, 16].map(n => `<button type="button" class="tax-sal-div-pill ${editDivN === n ? 'active' : ''}" data-sal-div-n="${n}">${n}</button>`).join('')}
+              </span>
+            </label>
+            <input type="number" step="1" min="1" max="24" id="salHistDivNInp" value="${editDivN}" style="text-align:right;" />
+          </div>
+          <div class="tax-sal-hist-field">
+            <label>연봉 협상 상태</label>
+            <select id="salHistStatusSel">
+              <option value="pending" ${editStatus === 'pending' ? 'selected' : ''}>협상전 (임시 · 이월)</option>
+              <option value="confirmed" ${editStatus === 'confirmed' ? 'selected' : ''}>확정 (연봉타결 완료)</option>
+            </select>
+          </div>
+          <div class="tax-sal-hist-field">
+            <label>4월 성과금 지급률 (1/n의 %)</label>
+            <input type="number" step="1" min="0" max="2000" id="salHistBonusPctInp" value="${editM.bonusPct > 0 ? editM.bonusPct : ''}" placeholder="예: 150 (150%)" style="text-align:right;" />
+          </div>
+          <div class="tax-sal-hist-field">
+            <label>성과금 실지급액 (비움=자동)</label>
+            <input type="text" inputmode="numeric" id="salHistBonusAmtInp" value="${editM.manualBonus > 0 ? fmtNum(editM.manualBonus) : ''}" placeholder="${editM.autoBonusAmt > 0 ? `자동 ${fmtNum(editM.autoBonusAmt)}` : '자동 계산'}" style="text-align:right;" />
+          </div>
+          <div class="tax-sal-hist-field">
+            <label>소급 개월수 (검산용 · 0~12)</label>
+            <input type="number" step="1" min="0" max="12" id="salHistRetroMoInp" value="${editM.retroMonths > 0 ? editM.retroMonths : ''}" placeholder="예: 5 (1~5월 소급)" style="text-align:right;" />
+          </div>
+          <div class="tax-sal-hist-field">
+            <label>메모 (선택)</label>
+            <input type="text" id="salHistMemoInp" value="${escapeHtml(editM.memo)}" placeholder="예: 6월 소급지급, 승진" />
+          </div>
+        </div>
+
+        <div class="tax-sal-preview-strip" id="salHistPreviewStrip"></div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
+          <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">성과금은 <strong>(계약연봉 ÷ n) × x%</strong>로 자동 계산되며, 연중 소급 달에도 예상 총급여 기준선이 안정적으로 유지됩니다.</span>
+          <div style="display:flex; gap:6px;">
+            ${editEntry ? `<button type="button" class="btn-mini" id="salHistDelCurBtn" style="color:var(--col-expense);">삭제</button>` : ''}
+            <button type="button" class="btn-mini accent" id="salHistSaveDetailBtn" style="padding:5px 13px;">${editYStr}년 상세 저장</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+        <table class="detail-table" style="min-width:620px;">
+          <thead>
+            <tr>
+              <th>연도</th>
+              <th>계약연봉 (1/n)</th>
+              <th>인상률</th>
+              <th>4월 성과금</th>
+              <th>계약+성과</th>
+              <th>실총급여 (명세서)</th>
+              <th>실수령 (세후)</th>
+              <th>관리</th>
+            </tr>
+          </thead>
+          <tbody>${histRowsHtml}</tbody>
+        </table>
       </div>
     </div>
 
@@ -1447,6 +1771,245 @@ function renderTaxProgressSubAnalysis() {
       </div>
     </div>
   `;
+
+  // v37.63: Contract Salary Card & History Drawer Event Bindings
+  const cSalInp = document.getElementById('taxContractSalaryInput');
+  if (cSalInp) {
+    cSalInp.addEventListener('input', () => {
+      const fmt = formatCommaInputStr(cSalInp.value, false);
+      if (cSalInp.value !== fmt) cSalInp.value = fmt;
+    });
+    cSalInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const btn = document.getElementById('saveTaxContractSalaryBtn');
+        if (btn) btn.click();
+      }
+    });
+  }
+  const saveCSalBtn = document.getElementById('saveTaxContractSalaryBtn');
+  if (saveCSalBtn) {
+    saveCSalBtn.addEventListener('click', () => {
+      const v = parseNum(cSalInp && cSalInp.value);
+      if (!(v > 0)) { showToast('올바른 계약연봉을 입력하세요.'); return; }
+      const hMap = getSalaryHistoryMap();
+      const prevCur = hMap[yStr] || {};
+      const prevY = hMap[prevYStr] || null;
+      hMap[yStr] = {
+        contractSalary: Math.round(v),
+        divN: Number(prevCur.divN) || (prevY && Number(prevY.divN)) || 12,
+        status: prevCur.status || 'confirmed',
+        bonusPct: Number(prevCur.bonusPct) || 0,
+        bonusAmount: Number(prevCur.bonusAmount) || 0,
+        retroMonths: Number(prevCur.retroMonths) || 0,
+        memo: String(prevCur.memo || ''),
+        updatedAt: Date.now()
+      };
+      if (typeof ensureSalaryHistory === 'function') ensureSalaryHistory(state);
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast(`${y}년 계약연봉 ${fmtNum(v)}원이 저장되었습니다.`);
+    });
+  }
+  const toggleCurStatusBtn = document.getElementById('toggleCurContractStatusBtn');
+  if (toggleCurStatusBtn) {
+    toggleCurStatusBtn.addEventListener('click', () => {
+      const hMap = getSalaryHistoryMap();
+      if (!hMap[yStr]) return;
+      hMap[yStr].status = hMap[yStr].status === 'pending' ? 'confirmed' : 'pending';
+      hMap[yStr].updatedAt = Date.now();
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast(`${y}년 계약연봉 상태가 '${hMap[yStr].status === 'confirmed' ? '확정' : '협상전(임시)'}'으로 변경되었습니다.`);
+    });
+  }
+  const carryBtn = document.getElementById('carryForwardContractBtn');
+  if (carryBtn && prevContractEntry && prevContractEntry.contractSalary > 0) {
+    carryBtn.addEventListener('click', () => {
+      const hMap = getSalaryHistoryMap();
+      hMap[yStr] = {
+        contractSalary: prevContractEntry.contractSalary,
+        divN: prevContractEntry.divN || 12,
+        status: 'pending',
+        bonusPct: 0,
+        bonusAmount: 0,
+        retroMonths: 0,
+        memo: `${y - 1}년 연봉 이월 (협상전)`,
+        updatedAt: Date.now()
+      };
+      if (typeof ensureSalaryHistory === 'function') ensureSalaryHistory(state);
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast(`${y - 1}년 계약연봉(${fmtNum(prevContractEntry.contractSalary)}원)을 협상전(임시) 상태로 이월했습니다.`);
+    });
+  }
+  const toggleHistBtn = document.getElementById('toggleTaxSalaryHistBtn');
+  if (toggleHistBtn) {
+    toggleHistBtn.addEventListener('click', () => {
+      taxSalaryHistoryOpen = !taxSalaryHistoryOpen;
+      if (taxSalaryHistoryOpen) taxSalaryEditYear = y;
+      renderTaxProgressSubAnalysis();
+    });
+  }
+  const closeHistBtn = document.getElementById('closeTaxSalaryHistBtn');
+  if (closeHistBtn) {
+    closeHistBtn.addEventListener('click', () => {
+      taxSalaryHistoryOpen = false;
+      renderTaxProgressSubAnalysis();
+    });
+  }
+  const addPrevYrBtn = document.getElementById('salHistAddPrevYearBtn');
+  if (addPrevYrBtn) {
+    addPrevYrBtn.addEventListener('click', () => {
+      const existingYrs = Object.keys(getSalaryHistoryMap()).map(Number).filter(n => n > 2000);
+      const minY = existingYrs.length ? Math.min(...existingYrs) : y;
+      taxSalaryEditYear = minY - 1;
+      taxSalaryHistoryOpen = true;
+      renderTaxProgressSubAnalysis();
+      const ci = document.getElementById('salHistContractInp');
+      if (ci) ci.focus();
+    });
+  }
+  const backCurYrBtn = document.getElementById('salHistBackToCurYearBtn');
+  if (backCurYrBtn) {
+    backCurYrBtn.addEventListener('click', () => {
+      taxSalaryEditYear = y;
+      renderTaxProgressSubAnalysis();
+    });
+  }
+
+  // History form live preview & bindings
+  const shYearEl = document.getElementById('salHistYearInp');
+  const shContractEl = document.getElementById('salHistContractInp');
+  const shDivNEl = document.getElementById('salHistDivNInp');
+  const shStatusEl = document.getElementById('salHistStatusSel');
+  const shBonusPctEl = document.getElementById('salHistBonusPctInp');
+  const shBonusAmtEl = document.getElementById('salHistBonusAmtInp');
+  const shRetroMoEl = document.getElementById('salHistRetroMoInp');
+  const shPrevEl = document.getElementById('salHistPreviewStrip');
+
+  const updateSalHistPreview = () => {
+    if (!shPrevEl) return;
+    const yr = Number(shYearEl && shYearEl.value) || editYearNum;
+    const cs = parseNum(shContractEl && shContractEl.value) || 0;
+    const divN = Math.max(1, Math.min(24, Number(shDivNEl && shDivNEl.value) || 12));
+    const bPct = Math.max(0, Number(shBonusPctEl && shBonusPctEl.value) || 0);
+    const bMan = Math.max(0, parseNum(shBonusAmtEl && shBonusAmtEl.value) || 0);
+    const rMo = Math.max(0, Math.min(12, Math.round(Number(shRetroMoEl && shRetroMoEl.value) || 0)));
+    const prevE = getSalaryHistoryMap()[String(yr - 1)] || null;
+    const mCalc = calcSalaryYearMetrics({
+      contractSalary: cs, divN, status: (shStatusEl && shStatusEl.value) || 'confirmed',
+      bonusPct: bPct, bonusAmount: bMan, retroMonths: rMo
+    }, prevE);
+    if (shBonusAmtEl) {
+      shBonusAmtEl.placeholder = mCalc.autoBonusAmt > 0 ? `자동 ${fmtNum(mCalc.autoBonusAmt)}` : '자동 계산';
+    }
+    const dynSaveBtn = document.getElementById('salHistSaveDetailBtn');
+    if (dynSaveBtn && yr >= 2000 && yr <= 2100) dynSaveBtn.textContent = `${yr}년 상세 저장`;
+    if (!(cs > 0)) {
+      shPrevEl.innerHTML = `<span style="color:var(--text-muted);">${yr}년 계약연봉을 입력하면 1/${divN} 기본급, 성과금(x%), 전년 대비 인상률 및 소급 차액이 자동 계산됩니다.</span>`;
+      return;
+    }
+    const leftParts = [
+      `1/${mCalc.divN} 기본급 <strong style="color:var(--col-teal);">${fmtNum(mCalc.baseUnit)}원</strong>`,
+      mCalc.bonusAmt > 0 ? `성과금(${mCalc.bonusPct > 0 ? `${mCalc.bonusPct}%` : '직접'}) <strong style="color:var(--col-asset);">${fmtNum(mCalc.bonusAmt)}원</strong>` : '성과금 0원',
+      `연간 총보상 <strong style="color:var(--text);">${fmtNum(mCalc.totalPlannedComp)}원</strong>`
+    ];
+    const rightParts = [];
+    if (mCalc.raisePct !== null) {
+      const rSgn = mCalc.raiseAmt >= 0 ? '+' : '-';
+      const rCol = mCalc.raiseAmt >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
+      rightParts.push(`전년비 <strong style="color:${rCol};">${rSgn}${Math.abs(mCalc.raisePct).toFixed(2)}% (${rSgn}${fmtNum(Math.abs(mCalc.raiseAmt))}원)</strong>`);
+    }
+    if (mCalc.monthlyDiff !== null && mCalc.retroMonths > 0) {
+      const mSgn = mCalc.monthlyDiff >= 0 ? '+' : '-';
+      rightParts.push(`소급(${mCalc.retroMonths}개월) <strong style="color:var(--col-purple);">${mSgn}${fmtNum(Math.abs(mCalc.estRetroAmt))}원</strong> (월 ${mSgn}${fmtNum(Math.abs(mCalc.monthlyDiff))}원)`);
+    }
+    shPrevEl.innerHTML = `<span>${leftParts.join(' · ')}</span>${rightParts.length ? `<span>${rightParts.join(' · ')}</span>` : ''}`;
+  };
+
+  if (taxSalaryHistoryOpen) {
+    updateSalHistPreview();
+    [shContractEl, shBonusAmtEl].forEach(el => {
+      if (!el) return;
+      el.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(el.value, false);
+        if (el.value !== fmt) el.value = fmt;
+        updateSalHistPreview();
+      });
+    });
+    [shYearEl, shDivNEl, shStatusEl, shBonusPctEl, shRetroMoEl].forEach(el => {
+      if (!el) return;
+      el.addEventListener('input', updateSalHistPreview);
+      el.addEventListener('change', updateSalHistPreview);
+    });
+    document.querySelectorAll('#taxSalaryHistoryBox [data-sal-div-n]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (shDivNEl) shDivNEl.value = btn.dataset.salDivN;
+        document.querySelectorAll('#taxSalaryHistoryBox [data-sal-div-n]').forEach(b => b.classList.toggle('active', b === btn));
+        updateSalHistPreview();
+      });
+    });
+  }
+
+  const shSaveBtn = document.getElementById('salHistSaveDetailBtn');
+  if (shSaveBtn) {
+    shSaveBtn.addEventListener('click', () => {
+      const yrNum = Math.round(Number(shYearEl && shYearEl.value) || editYearNum);
+      if (yrNum < 2000 || yrNum > 2100) { showToast('올바른 연도(2000~2100)를 입력하세요.'); return; }
+      const cs = Math.max(0, Math.round(parseNum(shContractEl && shContractEl.value) || 0));
+      if (!(cs > 0)) { showToast('계약연봉을 입력하세요.'); return; }
+      const divN = Math.max(1, Math.min(24, Number(shDivNEl && shDivNEl.value) || 12));
+      const status = (shStatusEl && shStatusEl.value === 'pending') ? 'pending' : 'confirmed';
+      const bonusPct = Math.max(0, Number(shBonusPctEl && shBonusPctEl.value) || 0);
+      const bonusAmount = Math.max(0, Math.round(parseNum(shBonusAmtEl && shBonusAmtEl.value) || 0));
+      const retroMonths = Math.max(0, Math.min(12, Math.round(Number(shRetroMoEl && shRetroMoEl.value) || 0)));
+      const memo = String((document.getElementById('salHistMemoInp') && document.getElementById('salHistMemoInp').value) || '').trim();
+
+      const hMap = getSalaryHistoryMap();
+      hMap[String(yrNum)] = {
+        contractSalary: cs,
+        divN,
+        status,
+        bonusPct,
+        bonusAmount,
+        retroMonths,
+        memo,
+        updatedAt: Date.now()
+      };
+      if (typeof ensureSalaryHistory === 'function') ensureSalaryHistory(state);
+      taxSalaryEditYear = yrNum;
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast(`${yrNum}년 계약연봉(${fmtNum(cs)}원 · 1/${divN}${bonusPct > 0 ? ` · 성과 ${bonusPct}%` : ''})이 저장되었습니다.`);
+    });
+  }
+
+  const deleteSalYearEntry = (targetYStr) => {
+    const hMap = getSalaryHistoryMap();
+    if (!hMap[targetYStr]) return;
+    if (!confirm(`${targetYStr}년 계약연봉 기록을 삭제하시겠습니까? (급여명세서 내역은 유지됩니다)`)) return;
+    delete hMap[targetYStr];
+    if (String(taxSalaryEditYear) === targetYStr) taxSalaryEditYear = y;
+    saveState();
+    renderTaxProgressSubAnalysis();
+    showToast(`${targetYStr}년 계약연봉 기록이 삭제되었습니다.`);
+  };
+  const shDelCurBtn = document.getElementById('salHistDelCurBtn');
+  if (shDelCurBtn) shDelCurBtn.addEventListener('click', () => deleteSalYearEntry(editYStr));
+
+  document.querySelectorAll('#taxSalaryHistoryBox [data-edit-sal-year]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      taxSalaryEditYear = Number(btn.dataset.editSalYear) || y;
+      taxSalaryHistoryOpen = true;
+      renderTaxProgressSubAnalysis();
+      const ci = document.getElementById('salHistContractInp');
+      if (ci) ci.focus();
+    });
+  });
+  document.querySelectorAll('#taxSalaryHistoryBox [data-del-sal-year]').forEach(btn => {
+    btn.addEventListener('click', () => deleteSalYearEntry(btn.dataset.delSalYear));
+  });
 
   const salInp = document.getElementById('taxRefSalaryInput');
   if (salInp) {
