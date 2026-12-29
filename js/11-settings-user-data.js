@@ -1817,7 +1817,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.55',
+    appVersion: 'v37.56',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -2001,7 +2001,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.55',
+    appVersion: 'v37.56',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -2475,7 +2475,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.55',
+    appVersion: 'v37.56',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },

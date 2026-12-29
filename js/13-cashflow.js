@@ -431,6 +431,53 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     }
   });
 
+  // 1-C) Card point cashback & voucher redeem cash inflows (v37.56: 포인트 계좌캐시백 · 상품권 환매 입금 현금흐름 반영)
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || !tx.isVoucherRedeem || !(tx.date || '').startsWith(curYM)) return;
+    const d = Number(tx.date.slice(8, 10));
+    const recv = Math.round(Math.max(0, Number(tx.redeemReceived) || 0));
+    if (!(recv > 0) || d < 1 || d > maxD) return;
+
+    const pBank = String(tx.payoutBank || '').trim();
+    const pAcct = String(tx.payoutAccount || '').trim();
+    const hasPayout = !!(pBank && pAcct);
+    const isPtCb = !!tx.isPointCashback || /포인트/.test(String(tx.bank || ''));
+    const face = Math.round(Math.max(0, Number(tx.amount) || 0));
+    const diff = recv - face;
+    const isFuture = tx.date > todayIso;
+    const pref = isFuture ? '(예) ' : '';
+    const itemLabel = String(tx.account || tx.itemName || tx.bank || '').trim();
+    const title = isPtCb
+      ? `${pref}포인트 캐시백 입금 (${itemLabel})`
+      : `${pref}상품권 환매 입금 (${tx.bank ? `${tx.bank} ` : ''}${itemLabel})`;
+    const diffTxt = diff !== 0 ? ` · 차액 ${diff > 0 ? '+' : '-'}${fmtNum(Math.abs(diff))}원` : '';
+    const memoTxt = String(tx.memo || '').trim();
+    const acctTxt = hasPayout ? `입금계좌: ${pBank} ${pAcct}` : '입금계좌 미지정 · 잔고 미반영';
+    const subParts = [acctTxt];
+    if (face > 0) subParts.push(isPtCb ? `${fmtNum(face)}P` : `액면 ${fmtNum(face)}원`);
+    const sub = subParts.join(' · ') + diffTxt + (memoTxt ? ` | ${memoTxt}` : '');
+
+    const slot = byDay(d);
+    const cfItem = {
+      id: tx.id || `cf_vrd_${tx.date}_${d}_${recv}`,
+      date: tx.date,
+      title,
+      sub,
+      amount: recv,
+      user: tx.owner || primaryUser,
+      kind: isPtCb ? 'point_cashback' : 'voucher_redeem',
+      isProjected: isFuture,
+      affectsCash: hasPayout
+    };
+
+    if (isFuture) {
+      if (cfLayerState.incomeProj) { slot.projIncomes.push(cfItem); slot.projIncomeSum += recv; }
+    } else {
+      slot.incomes.push(cfItem);
+      slot.incomeSum += recv;
+    }
+  });
+
   // 2) Card bill payments (13~14일 등 카드 결제일 기준 현금흐름)
   const cardBills = computeMonthlyCardBillsForCashflow(y, m);
   let bill1314Total = 0;
