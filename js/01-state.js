@@ -228,17 +228,22 @@ function normalizeSalaryHistoryEntry(raw) {
   const rawN = Number(raw.divN);
   const divN = (Number.isFinite(rawN) && rawN >= 1 && rawN <= 24) ? Number(rawN.toFixed(2)) : 12;
   const status = raw.status === 'pending' ? 'pending' : 'confirmed';
+  const rawExp = raw.expectedRaisePct;
+  const expectedRaisePct = (rawExp !== null && rawExp !== undefined && rawExp !== '' && Number.isFinite(Number(rawExp)))
+    ? Math.max(-99, Math.min(1000, Number(Number(rawExp).toFixed(2))))
+    : null;
   const rawPct = Number(raw.bonusPct);
   const bonusPct = (Number.isFinite(rawPct) && rawPct >= 0) ? Math.min(2000, Number(rawPct.toFixed(2))) : 0;
   const bonusAmount = Math.max(0, Math.round(Number(raw.bonusAmount) || 0));
   const rawRetro = Math.round(Number(raw.retroMonths) || 0);
   const retroMonths = Math.max(0, Math.min(12, rawRetro));
   const memo = String(raw.memo || '').trim();
-  if (!(cs > 0) && !(bonusPct > 0) && !(bonusAmount > 0) && !memo) return null;
+  if (!(cs > 0) && !(bonusPct > 0) && !(bonusAmount > 0) && expectedRaisePct === null && !memo) return null;
   return {
     contractSalary: cs,
     divN,
     status,
+    expectedRaisePct,
     bonusPct,
     bonusAmount,
     retroMonths,
@@ -1195,7 +1200,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.65'
+        appVersion: 'v37.66'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

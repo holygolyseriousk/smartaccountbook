@@ -746,3 +746,34 @@
     gap: 3px;
     justify-content: flex-end;
   }
+
+  .tax-sal-hist-field input:disabled {
+    opacity: 0.56;
+    cursor: not-allowed;
+    background: var(--surface-3);
+  }
+  .tax-sal-hist-field.span-full {
+    grid-column: 1 / -1;
+  }
+  .tax-sal-hist-table tbody tr.is-clickable-row {
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .tax-sal-hist-table tbody tr.is-clickable-row:hover {
+    background: rgba(13, 148, 136, 0.09);
+  }
+  .tax-sal-hist-table tbody tr.is-editing-row {
+    background: rgba(13, 148, 136, 0.14) !important;
+    box-shadow: inset 3px 0 0 var(--col-teal);
+  }
+  .tax-sal-editing-pill {
+    display: inline-block;
+    margin-left: 3px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 9px;
+    font-weight: 800;
+    background: var(--col-teal);
+    color: #fff;
+    vertical-align: middle;
+  }
