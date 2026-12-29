@@ -912,6 +912,7 @@ function clearSavedSettingsOnly(targetState) {
   targetState.taxExtraInputs = {};
   targetState.subscriptions = [];
   targetState.subscriptionDismissed = [];
+  targetState.cashflowConfig = { cmaAccountKey: '', creditLineId: '' };
 }
 
 function snapshotPresetSetup(curState) {
@@ -930,7 +931,8 @@ function snapshotPresetSetup(curState) {
     taxCategoryRules: clone(curState.taxCategoryRules),
     annualSalaryOverride: Number(curState.annualSalaryOverride) || 0,
     subscriptions: clone(Array.isArray(curState.subscriptions) ? curState.subscriptions : []),
-    subscriptionDismissed: clone(Array.isArray(curState.subscriptionDismissed) ? curState.subscriptionDismissed : [])
+    subscriptionDismissed: clone(Array.isArray(curState.subscriptionDismissed) ? curState.subscriptionDismissed : []),
+    cashflowConfig: clone(curState.cashflowConfig && typeof curState.cashflowConfig === 'object' ? curState.cashflowConfig : { cmaAccountKey: '', creditLineId: '' })
   };
 }
 
@@ -956,6 +958,7 @@ function applyPresetSetup(targetState, snap) {
   }
   if (Array.isArray(snap.subscriptions)) targetState.subscriptions = snap.subscriptions;
   if (Array.isArray(snap.subscriptionDismissed)) targetState.subscriptionDismissed = snap.subscriptionDismissed;
+  if (snap.cashflowConfig && typeof snap.cashflowConfig === 'object') targetState.cashflowConfig = snap.cashflowConfig;
 }
 
 document.getElementById('clearAllDataBtn').addEventListener('click', async () => {
@@ -1827,7 +1830,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.60',
+    appVersion: 'v37.61',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -2008,10 +2011,13 @@ function buildSettingsBackupPayload(selectedSet = null) {
   if (Number(state.cfBufferAmount) > 0) settingsObj.cfBufferAmount = Number(state.cfBufferAmount);
   if (Array.isArray(state.subscriptions) && state.subscriptions.length) settingsObj.subscriptions = JSON.parse(JSON.stringify(state.subscriptions));
   if (Array.isArray(state.subscriptionDismissed) && state.subscriptionDismissed.length) settingsObj.subscriptionDismissed = state.subscriptionDismissed.slice();
+  if (state.cashflowConfig && typeof state.cashflowConfig === 'object' && (state.cashflowConfig.cmaAccountKey || state.cashflowConfig.creditLineId)) {
+    settingsObj.cashflowConfig = JSON.parse(JSON.stringify(state.cashflowConfig));
+  }
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.60',
+    appVersion: 'v37.61',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -2068,6 +2074,9 @@ function applySettingsBackupPayload(parsed) {
   if (typeof cfg.cfBufferAmount === 'number' && cfg.cfBufferAmount >= 0) state.cfBufferAmount = cfg.cfBufferAmount;
   if (Array.isArray(cfg.subscriptions)) state.subscriptions = JSON.parse(JSON.stringify(cfg.subscriptions));
   if (Array.isArray(cfg.subscriptionDismissed)) state.subscriptionDismissed = cfg.subscriptionDismissed.slice();
+  if (cfg.cashflowConfig && typeof cfg.cashflowConfig === 'object') {
+    state.cashflowConfig = Object.assign({ cmaAccountKey: '', creditLineId: '' }, JSON.parse(JSON.stringify(cfg.cashflowConfig)));
+  }
   // 1. Categories: restore structure while preserving existing history for matched id/name
   if (cfg.categories && typeof cfg.categories === 'object') {
     ['income', 'expense', 'asset', 'debt'].forEach(sec => {
@@ -2482,10 +2491,13 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
   if (Number(state.cfBufferAmount) > 0) extraMeta.cfBufferAmount = Number(state.cfBufferAmount);
   if (Array.isArray(state.subscriptions) && state.subscriptions.length) extraMeta.subscriptions = JSON.parse(JSON.stringify(state.subscriptions));
   if (Array.isArray(state.subscriptionDismissed) && state.subscriptionDismissed.length) extraMeta.subscriptionDismissed = state.subscriptionDismissed.slice();
+  if (state.cashflowConfig && typeof state.cashflowConfig === 'object' && (state.cashflowConfig.cmaAccountKey || state.cashflowConfig.creditLineId)) {
+    extraMeta.cashflowConfig = JSON.parse(JSON.stringify(state.cashflowConfig));
+  }
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.60',
+    appVersion: 'v37.61',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -2862,8 +2874,32 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     if (typeof meta.dsrCredRate === 'number' && meta.dsrCredRate > 0) state.dsrCredRate = meta.dsrCredRate;
     if (typeof meta.debtSimExtraAmt === 'number' && meta.debtSimExtraAmt >= 0) state.debtSimExtraAmt = meta.debtSimExtraAmt;
     if (typeof meta.cfBufferAmount === 'number' && meta.cfBufferAmount >= 0) state.cfBufferAmount = meta.cfBufferAmount;
-    if (Array.isArray(meta.subscriptions)) state.subscriptions = JSON.parse(JSON.stringify(meta.subscriptions));
-    if (Array.isArray(meta.subscriptionDismissed)) state.subscriptionDismissed = meta.subscriptionDismissed.slice();
+    if (Array.isArray(meta.subscriptions)) {
+      if (mode === 'replace') {
+        state.subscriptions = JSON.parse(JSON.stringify(meta.subscriptions));
+      } else {
+        if (!Array.isArray(state.subscriptions)) state.subscriptions = [];
+        const existSubIds = new Set(state.subscriptions.map(s => s && s.id).filter(Boolean));
+        meta.subscriptions.forEach(sub => {
+          if (!sub || (sub.id && existSubIds.has(sub.id))) return;
+          const clone = JSON.parse(JSON.stringify(sub));
+          if (!clone.id) clone.id = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          state.subscriptions.push(clone);
+          existSubIds.add(clone.id);
+        });
+      }
+    }
+    if (Array.isArray(meta.subscriptionDismissed)) {
+      if (mode === 'replace') {
+        state.subscriptionDismissed = meta.subscriptionDismissed.slice();
+      } else {
+        const mergedDis = new Set([...(Array.isArray(state.subscriptionDismissed) ? state.subscriptionDismissed : []), ...meta.subscriptionDismissed]);
+        state.subscriptionDismissed = [...mergedDis];
+      }
+    }
+    if (meta.cashflowConfig && typeof meta.cashflowConfig === 'object') {
+      state.cashflowConfig = Object.assign({ cmaAccountKey: '', creditLineId: '' }, state.cashflowConfig || {}, JSON.parse(JSON.stringify(meta.cashflowConfig)));
+    }
   }
 
   ensureCategoryHierarchy(state);

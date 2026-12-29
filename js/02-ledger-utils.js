@@ -4553,6 +4553,10 @@ function recomputeRealEstateFromLedger() {
     }
   });
 
+  const reCatObj = ((state.categories && state.categories.asset) || []).find(c => c.id === 'ast_re' || c.name === '부동산');
+  const reSubSet = new Set(((reCatObj && reCatObj.subcategories) || []).map(s => String(s && s.name || '').trim()).filter(Boolean));
+  ['오피스텔', '아파트', '토지/분양권'].forEach(s => reSubSet.add(s));
+
   // Replay acquire & dispose transactions cleanly
   reTxs.forEach(tx => {
     const act = tx.action || 'acquire';
@@ -4560,12 +4564,20 @@ function recomputeRealEstateFromLedger() {
     if (act === 'acquire') {
       const prev = prevByTxId.get(tx.id) || prevByName.get(propName) || null;
       const buyAmt = Number(tx.amount) || 0;
+      const bankTrim = String(tx.bank || '').trim();
+      const acctTrim = String(tx.account || '').trim();
+      const txPropType = String(tx.propType || '').trim() || (reSubSet.has(bankTrim) ? bankTrim : '');
+      const txLoc = String(tx.location || '').trim()
+        || (reSubSet.has(bankTrim)
+          ? ((acctTrim && acctTrim !== bankTrim && acctTrim !== '직접입력') ? acctTrim : '')
+          : bankTrim);
+      const prevLoc = (prev && prev.location && prev.location !== '직접입력' && !reSubSet.has(prev.location)) ? prev.location : '';
       const item = {
         sourceAssetTxId: tx.id,
         acqDate: tx.date || '',
         name: propName,
-        location: (prev && prev.location) || tx.bank || '직접입력',
-        propType: (prev && prev.propType) || '부동산',
+        location: prevLoc || txLoc || '직접입력',
+        propType: (prev && prev.propType && prev.propType !== '부동산') ? prev.propType : (txPropType || '부동산'),
         bizTaxType: (prev && prev.bizTaxType) || 'none',
         bizClosedDate: (prev && prev.bizClosedDate) || '',
         vatClawbackAmt: (prev && Number(prev.vatClawbackAmt)) || 0,

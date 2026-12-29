@@ -803,11 +803,11 @@ function syncDebtFilterDropdowns() {
   const prevCat = catSel.value || 'ALL';
   const prevBank = bankSel.value || 'ALL';
 
-  const cats = [...new Set([...getDebtCategoryList(), ...(state.debtTransactions || []).map(t => t.category)])];
+  const cats = [...new Set([...getDebtCategoryList(), ...(state.debtTransactions || []).map(t => t.category)].filter(Boolean))];
   catSel.innerHTML = `<option value="ALL">전체 부채종류</option>` + cats.map(c => `<option value="${c}">${c}</option>`).join('');
   if (cats.includes(prevCat)) catSel.value = prevCat;
 
-  const banks = [...new Set([...getDebtAccountsMap().keys(), ...(state.debtTransactions || []).map(t => t.bank)])];
+  const banks = [...new Set([...getDebtAccountsMap().keys(), ...(state.debtTransactions || []).map(t => t.bank)].filter(Boolean))];
   bankSel.innerHTML = `<option value="ALL">전체 금융사</option>` + banks.map(b => `<option value="${b}">${b}</option>`).join('');
   if (banks.includes(prevBank)) bankSel.value = prevBank;
 }
@@ -1393,6 +1393,56 @@ function isEtcAssetCategoryName(name) {
   return n === '대체/기타자산' || /대체|기타자산/.test(n);
 }
 
+function isRealEstateCategoryName(name) {
+  return String(name || '').trim() === '부동산';
+}
+
+function getRealEstateSubcategoriesMap() {
+  const map = new Map();
+  const addPair = (subName, itemName) => {
+    const s = String(subName || '').trim();
+    const it = String(itemName || '').trim();
+    if (!s) return;
+    if (!map.has(s)) map.set(s, new Set());
+    if (it) map.get(s).add(it);
+  };
+
+  // 1) 설정 › 분류에 등록된 부동산 중분류·소분류
+  const reCat = ((state.categories && state.categories.asset) || []).find(c => c.id === 'ast_re' || c.name === '부동산');
+  const subs = (reCat && Array.isArray(reCat.subcategories) && reCat.subcategories.length)
+    ? reCat.subcategories
+    : [{ name: '오피스텔', items: [] }, { name: '아파트', items: [] }, { name: '토지/분양권', items: [] }];
+  subs.forEach(sub => {
+    const sName = String(sub && sub.name || '').trim();
+    if (!sName) return;
+    const items = Array.isArray(sub.items) ? sub.items : [];
+    if (items.length) {
+      items.forEach(x => addPair(sName, x && x.name ? x.name : x));
+    } else {
+      addPair(sName, sName);
+    }
+  });
+
+  // 2) 기존 부동산 물건·거래의 유형 및 소재지 보존
+  const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate' || g.catId === 'ast_re');
+  ((reGrp && reGrp.items) || []).forEach(it => {
+    const pt = String(it && it.propType || '').trim();
+    const loc = String(it && it.location || '').trim();
+    if (pt && pt !== '부동산') addPair(pt, (loc && loc !== '직접입력') ? loc : pt);
+  });
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || !isRealEstateCategoryName(tx.category)) return;
+    const pt = String(tx.propType || '').trim();
+    const loc = String(tx.location || '').trim();
+    if (pt) addPair(pt, loc || pt);
+  });
+
+  map.forEach((set, k) => {
+    if (!set.size) set.add(k);
+  });
+  return map;
+}
+
 function getEtcAssetSubcategoriesMap() {
   const map = new Map();
   const addPair = (subName, itemName) => {
@@ -1492,8 +1542,8 @@ function getOwnedAssetsForCategory(catName) {
         key,
         id: it.sourceAssetTxId || '',
         name: it.name,
-        bank: it.location || '직접입력',
-        account: '직접입력',
+        bank: (it.propType && it.propType !== '부동산') ? it.propType : '',
+        account: (it.location && it.location !== '직접입력') ? it.location : '',
         buyPrice: Number(it.buyPrice) || Number(it.currentValue) || 0,
         startDate: it.acqDate || '',
         category: '부동산'
@@ -1679,6 +1729,10 @@ function syncAssetCategoryMode(autoApplyDefaults = false, preserveEndDate = null
   if (rateWrap) rateWrap.style.display = isDispose ? 'none' : '';
   if (simWrap) simWrap.style.display = isDispose ? '' : 'none';
 
+  if (autoApplyDefaults) {
+    refreshAssetBankAndAcctDropdowns();
+  }
+
   const nameInp = document.getElementById('assetItemNameInput');
   const dispSel = document.getElementById('assetDisposeTargetSelect');
   const nameLbl = document.getElementById('assetItemNameLabel');
@@ -1689,9 +1743,6 @@ function syncAssetCategoryMode(autoApplyDefaults = false, preserveEndDate = null
     if (isDispose) refreshAssetDisposeTargets();
   }
 
-  if (autoApplyDefaults) {
-    refreshAssetBankAndAcctDropdowns();
-  }
   if (typeof syncAssetMileageModeUI === 'function') syncAssetMileageModeUI(autoApplyDefaults);
   if (typeof syncAssetDepositAmountLabel === 'function') syncAssetDepositAmountLabel();
   updateAssetPreview();
@@ -1701,14 +1752,23 @@ function syncAssetMileageModeUI(autoSetExp = false) {
   const catSel = document.getElementById('assetCatSelect');
   const catName = catSel ? catSel.value : '';
   const isEtc = isEtcAssetCategoryName(catName);
+  const isRe = isRealEstateCategoryName(catName);
   const isDep = isDepositSavingsCategoryName(catName);
   const isMil = isMileageAssetFormMode();
   const isDispose = (document.getElementById('assetActionType') && document.getElementById('assetActionType').value) === 'dispose';
 
   const bankAcctLbl = document.getElementById('assetBankAcctLabel');
-  if (bankAcctLbl) bankAcctLbl.textContent = isEtc ? '하위 분류 (중분류 › 항목)' : '계좌 (금융사 › 계좌)';
+  if (bankAcctLbl) {
+    bankAcctLbl.textContent = isEtc
+      ? '하위 분류 (중분류 › 항목)'
+      : (isRe ? '부동산 유형 (중분류 › 소재지/세부)' : '계좌 (금융사 › 계좌)');
+  }
   const custInp = document.getElementById('assetCustomAcctInput');
-  if (custInp) custInp.placeholder = isEtc ? (isMil ? '항공사명 직접입력 (예: ANA, 델타항공)' : '항목명 직접입력') : '계좌/보관처 직접입력 (선택)';
+  if (custInp) {
+    custInp.placeholder = isRe
+      ? '소재지/세부위치 직접입력 (예: 경기 성남시 판교)'
+      : (isEtc ? (isMil ? '항공사명 직접입력 (예: ANA, 델타항공)' : '항목명 직접입력') : '계좌/보관처 직접입력 (선택)');
+  }
 
   const nameInp = document.getElementById('assetItemNameInput');
   if (nameInp && !isDispose) {
@@ -1780,9 +1840,12 @@ function refreshAssetBankAndAcctDropdowns(preserveBank = null, preserveAcct = nu
   const catVal = catSel ? catSel.value : '';
   const isDep = isDepositSavingsCategoryName(catVal);
   const isEtc = isEtcAssetCategoryName(catVal);
+  const isRe = isRealEstateCategoryName(catVal);
   const bankSel = document.getElementById('assetBankSelect');
   if (!bankSel) return;
-  const acctMap = isEtc ? getEtcAssetSubcategoriesMap() : (isDep ? getDepositAccountsMap() : getDebtAccountsMap());
+  const acctMap = isEtc
+    ? getEtcAssetSubcategoriesMap()
+    : (isRe ? getRealEstateSubcategoriesMap() : (isDep ? getDepositAccountsMap() : getDebtAccountsMap()));
   const banks = [...acctMap.keys()];
   const targetBank = preserveBank || bankSel.value || banks[0] || '';
   bankSel.innerHTML = banks.map(b => `<option value="${b}">${b}</option>`).join('');
@@ -1816,8 +1879,8 @@ function refreshAssetFormDropdowns(preset = null) {
   catSel.innerHTML = cats.map(c => `<option value="${c}">${c}</option>`).join('') + (isDispose ? '' : `<option value="__NEW__">+ 신규 자산종류 입력</option>`);
   if (cats.includes(targetCat) || (!isDispose && targetCat === '__NEW__')) catSel.value = targetCat;
   else if (cats.length) catSel.value = cats[0];
-  syncAssetCategoryMode(false);
   refreshAssetBankAndAcctDropdowns(preset ? preset.bank : null, preset ? preset.account : null);
+  syncAssetCategoryMode(false);
 }
 
 function syncAssetNewCatUI() {
@@ -1835,8 +1898,11 @@ function syncAssetAcctDropdown(preserveAcct = null) {
   const catSel = document.getElementById('assetCatSelect');
   const catVal = catSel ? catSel.value : '';
   const isEtc = isEtcAssetCategoryName(catVal);
-  const acctMap = isEtc ? getEtcAssetSubcategoriesMap() : (isDepositSavingsCategoryName(catVal) ? getDepositAccountsMap() : getDebtAccountsMap());
-  const list = acctMap.has(bank) ? [...acctMap.get(bank)] : [isEtc ? (bank || '기타') : '기본 계좌'];
+  const isRe = isRealEstateCategoryName(catVal);
+  const acctMap = isEtc
+    ? getEtcAssetSubcategoriesMap()
+    : (isRe ? getRealEstateSubcategoriesMap() : (isDepositSavingsCategoryName(catVal) ? getDepositAccountsMap() : getDebtAccountsMap()));
+  const list = acctMap.has(bank) ? [...acctMap.get(bank)] : [(isEtc || isRe) ? (bank || '기타') : '기본 계좌'];
 
   acctSel.innerHTML = list.map(a => `<option value="${a}">${a}</option>`).join('') + `<option value="__CUSTOM__">직접입력</option>`;
   if (preserveAcct && list.includes(preserveAcct)) {
@@ -2011,9 +2077,14 @@ function applyAssetTransactionDelta(tx, sign) {
       if (sign > 0) {
         if ((tx.action || 'acquire') === 'acquire') {
           const existing = reGrp.items.find(it => it.sourceAssetTxId === tx.id || it.name === propName);
+          const rePropType = String(tx.propType || '').trim();
+          const reLoc = String(tx.location || '').trim()
+            || ((tx.account && tx.account !== tx.bank && tx.account !== '직접입력') ? String(tx.account).trim() : '');
           if (existing) {
             existing.buyPrice = Number(tx.amount) || existing.buyPrice;
             existing.currentValue = Number(tx.amount) || existing.currentValue;
+            if (rePropType) existing.propType = rePropType;
+            if (reLoc) existing.location = reLoc;
             if (tx.memo) existing.note = tx.memo;
             existing.sourceAssetTxId = tx.id;
           } else {
@@ -2021,8 +2092,8 @@ function applyAssetTransactionDelta(tx, sign) {
               sourceAssetTxId: tx.id,
               acqDate: tx.date || '',
               name: propName,
-              location: tx.bank || '직접입력',
-              propType: '부동산',
+              location: reLoc || (rePropType ? '직접입력' : (tx.bank || '직접입력')),
+              propType: rePropType || '부동산',
               buyPrice: Number(tx.amount) || 0,
               currentValue: Number(tx.amount) || 0,
               deposit: 0,
@@ -2082,7 +2153,9 @@ function populateAssetFormFromTx(tx, isEdit) {
   setAssetDateValue(isEdit ? (tx.date || getTodayISO()) : getTodayISO());
   syncUserDropdowns({ owner: tx.owner || (state.users[0] && state.users[0].name) || '본인' });
   document.getElementById('assetItemNameInput').value = tx.itemName || '';
-  refreshAssetFormDropdowns({ category: tx.category, bank: tx.bank, account: tx.account });
+  const presetBank = isRealEstateCategoryName(tx.category) ? (tx.propType || tx.bank) : tx.bank;
+  const presetAcct = isRealEstateCategoryName(tx.category) ? (tx.location || tx.account) : tx.account;
+  refreshAssetFormDropdowns({ category: tx.category, bank: presetBank, account: presetAcct });
   const initEnd = (tx.action || 'acquire') === 'dispose' ? '' : (tx.endDate || '');
   setAssetEndDateValue(initEnd);
   const dType = tx.depositType || (/적금/.test(`${tx.account || ''} ${tx.itemName || ''}`) ? 'installment' : 'deposit');
@@ -2129,11 +2202,11 @@ function syncAssetFilterDropdowns() {
   const prevCat = catSel.value || 'ALL';
   const prevBank = bankSel.value || 'ALL';
 
-  const cats = [...new Set([...getAssetCategoryList(), ...(state.assetTransactions || []).map(t => t.category)])];
+  const cats = [...new Set([...getAssetCategoryList(), ...(state.assetTransactions || []).map(t => t.category)].filter(Boolean))];
   catSel.innerHTML = `<option value="ALL">전체 자산종류</option>` + cats.map(c => `<option value="${c}">${c}</option>`).join('');
   if (cats.includes(prevCat)) catSel.value = prevCat;
 
-  const banks = [...new Set([...getDebtAccountsMap().keys(), ...(state.assetTransactions || []).map(t => t.bank)])];
+  const banks = [...new Set([...getDebtAccountsMap().keys(), ...(state.assetTransactions || []).map(t => t.bank)].filter(Boolean))];
   bankSel.innerHTML = `<option value="ALL">전체 금융사</option>` + banks.map(b => `<option value="${b}">${b}</option>`).join('');
   if (banks.includes(prevBank)) bankSel.value = prevBank;
 }
@@ -2452,7 +2525,7 @@ document.getElementById('assetBankSelect').addEventListener('change', () => {
 });
 function autoApplyAssetClassFromAccount() {
   const catSelCur = document.getElementById('assetCatSelect');
-  if (catSelCur && isEtcAssetCategoryName(catSelCur.value)) return;
+  if (catSelCur && (isEtcAssetCategoryName(catSelCur.value) || isRealEstateCategoryName(catSelCur.value))) return;
   const bank = document.getElementById('assetBankSelect').value;
   const acct = document.getElementById('assetAcctSelect').value;
   if (!bank || !acct || acct === '__CUSTOM__') return;
@@ -2560,6 +2633,7 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
 
   const isDisposeAct = action === 'dispose';
   const isEtcCat = isEtcAssetCategoryName(category);
+  const isReCat = isRealEstateCategoryName(category);
   const isMilTx = isEtcCat && /마일리지/i.test(String(bank || '').trim());
   const isPpTx = isEtcCat && !isMilTx && (
     (typeof getPrepaidGroupNamesSet === 'function' && getPrepaidGroupNamesSet().has(String(bank || '').trim()))
@@ -2595,6 +2669,8 @@ document.getElementById('assetEntryForm').addEventListener('submit', e => {
     category,
     bank: isMilTx ? '마일리지' : bank,
     account: finalAccount,
+    propType: isReCat ? bank : '',
+    location: isReCat ? ((finalAccount && finalAccount !== bank && finalAccount !== '직접입력') ? finalAccount : '') : '',
     amount: isMilTx ? 0 : amt,
     miles: isMilTx ? Math.round(amt) : 0,
     isMileageTx: isMilTx,

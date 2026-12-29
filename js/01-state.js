@@ -320,6 +320,9 @@ function normalizeLoadedState(parsed) {
   ensureTaxCategoryRules(parsed);
   ensureTaxRates(parsed);
   ensureSubscriptionsState(parsed);
+  if (!parsed.cashflowConfig || typeof parsed.cashflowConfig !== 'object') {
+    parsed.cashflowConfig = { cmaAccountKey: '', creditLineId: '' };
+  }
   return parsed;
 }
 
@@ -1149,7 +1152,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.60'
+        appVersion: 'v37.61'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
