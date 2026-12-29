@@ -1015,6 +1015,7 @@ function renderSecRecentLogs() {
   const typeSel = document.getElementById('secFilterType');
   const instSel = document.getElementById('secFilterInst');
   const prodSel = document.getElementById('secFilterProd');
+  const acctSel = document.getElementById('secFilterAcct');
   const dateSel = document.getElementById('secFilterDateMode');
   const resetBtn = document.getElementById('secFilterResetBtn');
   const summaryEl = document.getElementById('secFilterSummary');
@@ -1050,6 +1051,30 @@ function renderSecRecentLogs() {
   }
   const fProd = prodSel ? (prodSel.value || 'ALL') : 'ALL';
 
+  // 4번 필터: 상세계좌 목록 (선택된 금융사·상품이 있으면 해당 범위의 상세계좌만 표시)
+  const prevAcct = acctSel ? (acctSel.value || 'ALL') : 'ALL';
+  const acctFromAccounts = (state.investAccounts || [])
+    .filter(a => {
+      if (fInst !== 'ALL' && String(a.institution || '').trim() !== fInst) return false;
+      if (fProd !== 'ALL' && String(a.productName || a.account || '').trim() !== fProd) return false;
+      return true;
+    })
+    .map(a => String(a.account || '').trim());
+  const acctFromTxs = allTxs
+    .filter(t => {
+      if (fInst !== 'ALL' && String(t.institution || '').trim() !== fInst) return false;
+      if (fProd !== 'ALL' && resolveSecTxProductName(t) !== fProd) return false;
+      return true;
+    })
+    .map(t => String(t.account || '').trim());
+  const acctList = [...new Set([...acctFromAccounts, ...acctFromTxs].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
+  if (acctSel) {
+    acctSel.innerHTML = `<option value="ALL">전체 상세계좌</option>` +
+      acctList.map(a => `<option value="${escapeAttrText(a)}">${escapeAttrText(a)}</option>`).join('');
+    acctSel.value = acctList.includes(prevAcct) ? prevAcct : 'ALL';
+  }
+  const fAcct = acctSel ? (acctSel.value || 'ALL') : 'ALL';
+
   const fType = typeSel ? (typeSel.value || 'ALL') : 'ALL';
   const fDateMode = dateSel ? (dateSel.value || 'all') : 'all';
   const fMemoEl = document.getElementById('secFilterMemo');
@@ -1057,7 +1082,7 @@ function renderSecRecentLogs() {
   const fMemoClr = document.getElementById('secFilterMemoClear');
   if (fMemoClr) fMemoClr.style.display = (fMemoEl && fMemoEl.value) ? '' : 'none';
 
-  const hasFilter = fType !== 'ALL' || fInst !== 'ALL' || fProd !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
+  const hasFilter = fType !== 'ALL' || fInst !== 'ALL' || fProd !== 'ALL' || fAcct !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   if (resetBtn) resetBtn.style.display = hasFilter ? '' : 'none';
 
   const curYM = ymKey(state.currentYear, state.currentMonth);
@@ -1090,6 +1115,7 @@ function renderSecRecentLogs() {
     }
     if (fInst !== 'ALL' && String(tx.institution || '').trim() !== fInst) return false;
     if (fProd !== 'ALL' && resolveSecTxProductName(tx) !== fProd) return false;
+    if (fAcct !== 'ALL' && String(tx.account || '').trim() !== fAcct) return false;
     if (fDateMode === 'month' && !(tx.date || '').startsWith(curYM)) return false;
     if (fDateMode === 'prev_month' && !(tx.date || '').startsWith(prevYM)) return false;
     if (fDateMode === 'custom_month' && secFilterCustomMonth && !(tx.date || '').startsWith(secFilterCustomMonth)) return false;
@@ -1378,7 +1404,7 @@ if (secFundAmtEl) secFundAmtEl.addEventListener('input', syncFundQtyFromAmount);
 document.getElementById('secCancelEditBtn').addEventListener('click', resetSecEditMode);
 document.getElementById('secCancelEditTopBtn').addEventListener('click', resetSecEditMode);
 const rerenderSecFilter = () => { if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('sec'); renderSecRecentLogs(); };
-['secFilterType', 'secFilterInst', 'secFilterProd'].forEach(id => {
+['secFilterType', 'secFilterInst', 'secFilterProd', 'secFilterAcct'].forEach(id => {
   const fEl = document.getElementById(id);
   if (fEl) fEl.addEventListener('change', rerenderSecFilter);
 });
@@ -1429,11 +1455,13 @@ if (secFilterResetBtnEl) {
     const tEl = document.getElementById('secFilterType');
     const iEl = document.getElementById('secFilterInst');
     const pEl = document.getElementById('secFilterProd');
+    const aEl = document.getElementById('secFilterAcct');
     const dEl = document.getElementById('secFilterDateMode');
     const mEl = document.getElementById('secFilterMemo');
     if (tEl) tEl.value = 'ALL';
     if (iEl) iEl.value = 'ALL';
     if (pEl) pEl.value = 'ALL';
+    if (aEl) aEl.value = 'ALL';
     if (dEl) dEl.value = 'all';
     if (mEl) mEl.value = '';
     secFilterCustomMonth = '';
