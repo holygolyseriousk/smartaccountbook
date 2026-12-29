@@ -793,8 +793,12 @@ function renderAssetDetailModal() {
         </div>`;
       }
       const nCol = gs.netGain > 0 ? 'var(--col-income)' : (gs.netGain < 0 ? 'var(--col-expense)' : 'var(--text-muted)');
+      const isDeptCard = /백화점/.test(String(gs.group || ''));
+      const deptCardPriceLink = isDeptCard
+        ? `<a href="https://wooh.co.kr/" target="_blank" rel="noopener noreferrer" class="btn-mini" onclick="event.stopPropagation()" style="padding:1px 6px; font-size:10px; text-decoration:none; color:var(--col-teal); border-color:var(--col-teal); line-height:1.3;" title="우현상품권 홈페이지(새 창)에서 백화점상품권 시세 보기">시세보기 ↗</a>`
+        : '';
       return `<div class="etc-discount-card">
-        <div class="etc-discount-card-title"><span>${gs.group}</span><span class="cat-mgr-count">잔액 ${fmtCompact(gs.balance)}</span></div>
+        <div class="etc-discount-card-title"><span style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;"><span>${gs.group}</span>${deptCardPriceLink}</span><span class="cat-mgr-count">잔액 ${fmtCompact(gs.balance)}</span></div>
         <div class="etc-discount-card-main" style="color:${nCol};">순차익 ${gs.netGain >= 0 ? '+' : '-'}${fmtNum(Math.abs(gs.netGain))}원</div>
         <div class="etc-discount-card-sub">할인 +${fmtCompact(gs.discountGain)} · 환매 ${gs.redeemGain >= 0 ? '+' : '-'}${fmtCompact(Math.abs(gs.redeemGain))}</div>
       </div>`;
@@ -811,6 +815,7 @@ function renderAssetDetailModal() {
     let ppHtml = '';
     byGroup.forEach((rows, gName) => {
       const gIsPt = rows[0] && rows[0].isPoint;
+      const gIsDept = /백화점/.test(String(gName || ''));
       const gBal = rows.reduce((s, r) => s + Math.max(0, r.balance), 0);
       const rowsHtml = rows.map(r => {
         const unit = r.isPoint ? 'P' : '원';
@@ -837,7 +842,7 @@ function renderAssetDetailModal() {
           <div class="group-acct-block" style="margin-bottom:4px;">
             <div class="group-acct-head" style="flex-wrap:wrap; gap:6px;">
               <span>
-                <strong>${r.item}</strong>
+                <strong>${r.item}</strong>${(!gIsDept && /백화점/.test(String(r.item || ''))) ? ` <a href="https://wooh.co.kr/" target="_blank" rel="noopener noreferrer" class="btn-mini" onclick="event.stopPropagation()" style="margin-left:4px; padding:1px 6px; font-size:10px; text-decoration:none; color:var(--col-teal); border-color:var(--col-teal); line-height:1.3;" title="우현상품권 홈페이지(새 창)에서 백화점상품권 시세 보기">시세보기 ↗</a>` : ''}
                 <span style="font-size:10.5px; color:var(--text-muted); margin-left:6px; font-weight:600;">${metaSub}</span>
                 ${flows.length ? `<button type="button" class="btn-mini" data-toggle-pp-flows="${r.key.replace(/"/g, '&quot;')}" style="margin-left:5px; padding:1px 6px; font-size:10px;">내역 ${flows.length}건 ▾</button>` : ''}
               </span>
@@ -853,9 +858,12 @@ function renderAssetDetailModal() {
           </div>
         `;
       }).join('');
+      const deptGroupPriceLink = gIsDept
+        ? `<a href="https://wooh.co.kr/" target="_blank" rel="noopener noreferrer" class="btn-mini" onclick="event.stopPropagation()" style="padding:1px 7px; font-size:10.5px; text-decoration:none; color:var(--col-teal); border-color:var(--col-teal); line-height:1.3;" title="우현상품권 홈페이지(새 창)에서 백화점상품권 시세 보기">시세보기 ↗</a>`
+        : '';
       ppHtml += `<div class="group-inst-card" style="margin-bottom:8px;">
         <div class="group-inst-head" style="${gIsPt ? 'border-left:3px solid var(--col-purple);' : ''}">
-          <span>■ ${gName}</span>
+          <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;"><span>■ ${gName}</span>${deptGroupPriceLink}</span>
           <span style="color:${gIsPt ? 'var(--col-purple)' : 'inherit'};">소계 ${fmtNum(gBal)}${gIsPt ? 'P' : '원'}</span>
         </div>
         ${rowsHtml}
