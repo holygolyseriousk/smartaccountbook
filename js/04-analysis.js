@@ -460,6 +460,7 @@ const taxCardCollapsedSet = new Set();
 let taxSettlementDetailOpen = false;
 let taxSalaryHistoryOpen = false;
 let taxSalaryEditYear = null;
+let lastTaxSalaryBaseYear = null;
 
 function getSalaryHistoryMap() {
   if (typeof ensureSalaryHistory === 'function') return ensureSalaryHistory(state);
@@ -665,6 +666,10 @@ function estimateYearEndSettlement({
 
 function renderTaxProgressSubAnalysis() {
   const { currentYear: y, currentMonth: m } = state;
+  if (lastTaxSalaryBaseYear !== y) {
+    lastTaxSalaryBaseYear = y;
+    taxSalaryEditYear = y;
+  }
   const curKey = ymKey(y, m);
   const yearPrefix = `${y}-`;
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
@@ -1062,7 +1067,7 @@ function renderTaxProgressSubAnalysis() {
         <td>${actualCell}</td>
         <td>${netCell}</td>
         <td>
-          <div style="display:inline-flex; gap:3px; justify-content:flex-end;">
+          <div class="tax-sal-hist-actions">
             <button type="button" class="btn-mini" data-edit-sal-year="${yk}" style="padding:2px 6px; font-size:10.5px;">수정</button>
             ${e ? `<button type="button" class="btn-mini" data-del-sal-year="${yk}" style="padding:2px 6px; font-size:10.5px; color:var(--col-expense);">삭제</button>` : ''}
           </div>
@@ -1169,12 +1174,15 @@ function renderTaxProgressSubAnalysis() {
 
       <div class="tax-sal-hist-form">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:7px;">
-          <span style="font-size:11.5px; font-weight:800; color:var(--col-teal);">✏️ ${editYStr}년 연봉·성과금·소급 상세 설정</span>
+          <span id="salHistFormTitle" style="font-size:11.5px; font-weight:800; color:var(--col-teal);">✏️ ${editYStr}년 연봉·성과금·소급 상세 설정</span>
           ${editYearNum !== y ? `<button type="button" class="btn-mini" id="salHistBackToCurYearBtn" style="padding:1.5px 7px; font-size:10.5px;">${y}년으로 돌아가기</button>` : ''}
         </div>
         <div class="tax-sal-hist-grid">
           <div class="tax-sal-hist-field">
-            <label>적용 연도</label>
+            <label class="tax-sal-year-lbl-row">
+              <span>적용 연도</span>
+              <button type="button" class="tax-sal-load-btn" id="salHistLoadYearBtn" style="display:none;">불러오기</button>
+            </label>
             <input type="number" min="2000" max="2100" id="salHistYearInp" value="${editYearNum}" style="text-align:center;" />
           </div>
           <div class="tax-sal-hist-field">
@@ -1199,7 +1207,7 @@ function renderTaxProgressSubAnalysis() {
           </div>
           <div class="tax-sal-hist-field">
             <label>4월 성과금 지급률 (전년 1/n의 %)</label>
-            <input type="number" step="1" min="0" max="2000" id="salHistBonusPctInp" value="${editM.bonusPct > 0 ? editM.bonusPct : ''}" placeholder="예: 150 (150%)" style="text-align:right;" />
+            <input type="number" step="0.1" min="0" max="2000" id="salHistBonusPctInp" value="${editM.bonusPct > 0 ? editM.bonusPct : ''}" placeholder="예: 150 (150%)" style="text-align:right;" />
           </div>
           <div class="tax-sal-hist-field">
             <label>성과금 실지급액 (비움=자동)</label>
@@ -1220,14 +1228,14 @@ function renderTaxProgressSubAnalysis() {
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
           <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">성과금은 <strong>전년도 계약연봉의 1/n 기본급 × x%</strong>로 자동 계산되며(전년 미입력 시 당해 기본급 임시 적용), 연중 소급 달에도 예상 총급여 기준선이 안정적으로 유지됩니다.</span>
           <div style="display:flex; gap:6px;">
-            ${editEntry ? `<button type="button" class="btn-mini" id="salHistDelCurBtn" style="color:var(--col-expense);">삭제</button>` : ''}
+            <button type="button" class="btn-mini" id="salHistDelCurBtn" style="color:var(--col-expense);${editEntry ? '' : ' display:none;'}">삭제</button>
             <button type="button" class="btn-mini accent" id="salHistSaveDetailBtn" style="padding:5px 13px;">${editYStr}년 상세 저장</button>
           </div>
         </div>
       </div>
 
       <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
-        <table class="detail-table" style="min-width:620px;">
+        <table class="detail-table tax-sal-hist-table">
           <thead>
             <tr>
               <th>연도</th>
@@ -1819,6 +1827,7 @@ function renderTaxProgressSubAnalysis() {
         updatedAt: Date.now()
       };
       if (typeof ensureSalaryHistory === 'function') ensureSalaryHistory(state);
+      taxSalaryEditYear = y;
       saveState();
       renderTaxProgressSubAnalysis();
       showToast(`${y}년 계약연봉 ${fmtNum(v)}원이 저장되었습니다.`);
@@ -1901,28 +1910,52 @@ function renderTaxProgressSubAnalysis() {
   const shRetroMoEl = document.getElementById('salHistRetroMoInp');
   const shPrevEl = document.getElementById('salHistPreviewStrip');
 
+  const getValidTypedSalYear = () => {
+    const raw = Math.round(Number(shYearEl && shYearEl.value));
+    return (Number.isFinite(raw) && raw >= 2000 && raw <= 2100) ? raw : editYearNum;
+  };
+  const shLoadYrBtn = document.getElementById('salHistLoadYearBtn');
+  const shTitleEl = document.getElementById('salHistFormTitle');
+  const shDelBtnDyn = document.getElementById('salHistDelCurBtn');
+
   const updateSalHistPreview = () => {
     if (!shPrevEl) return;
-    const yr = Number(shYearEl && shYearEl.value) || editYearNum;
+    const hMapCur = getSalaryHistoryMap();
+    const yr = getValidTypedSalYear();
     const cs = parseNum(shContractEl && shContractEl.value) || 0;
     const divN = Math.max(1, Math.min(24, Number(shDivNEl && shDivNEl.value) || 12));
     const bPct = Math.max(0, Number(shBonusPctEl && shBonusPctEl.value) || 0);
     const bMan = Math.max(0, parseNum(shBonusAmtEl && shBonusAmtEl.value) || 0);
     const rMo = Math.max(0, Math.min(12, Math.round(Number(shRetroMoEl && shRetroMoEl.value) || 0)));
-    const prevE = getSalaryHistoryMap()[String(yr - 1)] || null;
+    const prevE = hMapCur[String(yr - 1)] || null;
+    const targetSaved = hMapCur[String(yr)] || null;
     const mCalc = calcSalaryYearMetrics({
       contractSalary: cs, divN, status: (shStatusEl && shStatusEl.value) || 'confirmed',
       bonusPct: bPct, bonusAmount: bMan, retroMonths: rMo
     }, prevE);
     if (shBonusAmtEl) {
       shBonusAmtEl.placeholder = mCalc.autoBonusAmt > 0
-        ? `자동 ${fmtNum(mCalc.autoBonusAmt)} (${mCalc.bonusBaseSource === 'prev' ? `${yr - 1}년기준` : '당해임시'})`
+        ? `자동 ${fmtNum(mCalc.autoBonusAmt)}원`
         : '자동 계산';
     }
+    if (shTitleEl) shTitleEl.textContent = `✏️ ${yr}년 연봉·성과금·소급 상세 설정`;
     const dynSaveBtn = document.getElementById('salHistSaveDetailBtn');
-    if (dynSaveBtn && yr >= 2000 && yr <= 2100) dynSaveBtn.textContent = `${yr}년 상세 저장`;
+    if (dynSaveBtn) dynSaveBtn.textContent = `${yr}년 상세 저장`;
+    if (shDelBtnDyn) shDelBtnDyn.style.display = targetSaved ? '' : 'none';
+    if (shLoadYrBtn) {
+      const yrDiff = yr !== editYearNum;
+      shLoadYrBtn.style.display = yrDiff ? '' : 'none';
+      if (yrDiff) shLoadYrBtn.textContent = targetSaved ? '불러오기' : '빈칸 전환';
+    }
+    document.querySelectorAll('#taxSalaryHistoryBox [data-sal-div-n]').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.salDivN) === Number(shDivNEl && shDivNEl.value));
+    });
+
+    const diffWarnHtml = (yr !== editYearNum)
+      ? `<span style="width:100%; font-size:10.5px; color:#d97706; font-weight:800;">※ 현재 입력값은 ${editYearNum}년 기준입니다. ${targetSaved ? `(${yr}년 기존 기록 있음 — 상단 [불러오기]로 기존 값 확인)` : `(그대로 저장 시 ${yr}년 신규 생성)`}</span>`
+      : '';
     if (!(cs > 0)) {
-      shPrevEl.innerHTML = `<span style="color:var(--text-muted);">${yr}년 계약연봉을 입력하면 1/${divN} 기본급, 성과금(x%), 전년 대비 인상률 및 소급 차액이 자동 계산됩니다.</span>`;
+      shPrevEl.innerHTML = `<span style="color:var(--text-muted);">${yr}년 계약연봉을 입력하면 1/${divN} 기본급, 성과금(x%), 전년 대비 인상률 및 소급 차액이 자동 계산됩니다.</span>${diffWarnHtml}`;
       return;
     }
     const bonusPrevLabel = mCalc.manualBonus > 0
@@ -1947,8 +1980,28 @@ function renderTaxProgressSubAnalysis() {
       const mSgn = mCalc.monthlyDiff >= 0 ? '+' : '-';
       rightParts.push(`소급(${mCalc.retroMonths}개월) <strong style="color:var(--col-purple);">${mSgn}${fmtNum(Math.abs(mCalc.estRetroAmt))}원</strong> (월 ${mSgn}${fmtNum(Math.abs(mCalc.monthlyDiff))}원)`);
     }
-    shPrevEl.innerHTML = `<span>${leftParts.join(' · ')}</span>${rightParts.length ? `<span>${rightParts.join(' · ')}</span>` : ''}`;
+    shPrevEl.innerHTML = `<span>${leftParts.join(' · ')}</span>${rightParts.length ? `<span>${rightParts.join(' · ')}</span>` : ''}${diffWarnHtml}`;
   };
+
+  const loadSelectedSalYearIntoForm = () => {
+    const yr = getValidTypedSalYear();
+    taxSalaryEditYear = yr;
+    taxSalaryHistoryOpen = true;
+    renderTaxProgressSubAnalysis();
+    const ci = document.getElementById('salHistContractInp');
+    if (ci) ci.focus();
+  };
+  if (shLoadYrBtn) {
+    shLoadYrBtn.addEventListener('click', loadSelectedSalYearIntoForm);
+  }
+  if (shYearEl) {
+    shYearEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        loadSelectedSalYearIntoForm();
+      }
+    });
+  }
 
   if (taxSalaryHistoryOpen) {
     updateSalHistPreview();
@@ -2018,7 +2071,7 @@ function renderTaxProgressSubAnalysis() {
     showToast(`${targetYStr}년 계약연봉 기록이 삭제되었습니다.`);
   };
   const shDelCurBtn = document.getElementById('salHistDelCurBtn');
-  if (shDelCurBtn) shDelCurBtn.addEventListener('click', () => deleteSalYearEntry(editYStr));
+  if (shDelCurBtn) shDelCurBtn.addEventListener('click', () => deleteSalYearEntry(String(getValidTypedSalYear())));
 
   document.querySelectorAll('#taxSalaryHistoryBox [data-edit-sal-year]').forEach(btn => {
     btn.addEventListener('click', () => {
