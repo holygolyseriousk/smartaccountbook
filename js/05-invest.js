@@ -179,6 +179,12 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
     const vBal = Number(ppTs.voucherBalance) || 0;
     const pBal = Number(ppTs.pointBalance) || 0;
     const nGain = Number(ppTs.netVoucherGain) || 0;
+    const milTs = group.mileageTotalStats || {};
+    const milTotalM = Number(milTs.totalMiles) || 0;
+    const milEval = Number(milTs.totalEvalKrw) || 0;
+    const milSoonM = Number(milTs.totalExpiringSoonMiles) || 0;
+    const milActive = (group.mileageItems || []).filter(m => (Number(m.validMiles) || 0) > 0);
+    if (milTotalM > 0) tags.unshift(`마일 ${fmtCompact(milTotalM)}M${milTs.includeInNetWorth ? '' : '(참고)'}`);
     if (fxEval > 0) tags.unshift(`외화 ${fmtCompact(fxEval)}`);
     if (vBal > 0) tags.unshift(`상품권 ${fmtCompact(vBal)}`);
     if (pBal > 0) tags.unshift(`포인트 ${fmtCompact(pBal)}`);
@@ -187,16 +193,17 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
     const combRate = combCost > 0 ? (combGain / combCost) * 100 : 0;
     const profitOut = (items.length > 0 || fxActive.length > 0)
       ? formatPnlBadgeHtml(combGain, combRate, true)
-      : (nGain !== 0 ? `<span class="${pnlToneClass(nGain)}">차익 ${profitSign(nGain)}${fmtCompact(Math.abs(nGain))}원</span>` : ((Number(ppTs.earnedPoints) || 0) > 0 ? `<span style="color:var(--col-purple);">적립 +${fmtCompact(ppTs.earnedPoints)}P</span>` : '<span style="color:var(--text-muted);">잔액 관리</span>'));
+      : (nGain !== 0 ? `<span class="${pnlToneClass(nGain)}">차익 ${profitSign(nGain)}${fmtCompact(Math.abs(nGain))}원</span>` : ((Number(ppTs.earnedPoints) || 0) > 0 ? `<span style="color:var(--col-purple);">적립 +${fmtCompact(ppTs.earnedPoints)}P</span>` : (milEval > 0 ? `<span style="color:#0284c7;">마일 환산 ${fmtCompact(milEval)}원</span>` : '<span style="color:var(--text-muted);">잔액 관리</span>')));
     const cntParts = [];
     if (fxActive.length) cntParts.push(`외화 ${fxActive.length}`);
+    if (milActive.length) cntParts.push(`마일 ${milActive.length}`);
     if (items.length) cntParts.push(`${items.length}종목`);
     if (ppItems.length) cntParts.push(`선불 ${ppItems.length}`);
     return {
       countText: cntParts.length ? cntParts.join(' · ') : `${(group.prepaidItems || []).length}개`,
       profitHtml: profitOut,
       tags: tags.slice(0, 3),
-      taxChip: (Number(fxTs.realizedGain) || 0) > 0 ? `환차익 +${fmtCompact(fxTs.realizedGain)}` : (nGain > 0 ? `누적차익 +${fmtCompact(nGain)}` : ''),
+      taxChip: milSoonM > 0 ? `마일 소멸임박 ${fmtCompact(milSoonM)}M` : ((Number(fxTs.realizedGain) || 0) > 0 ? `환차익 +${fmtCompact(fxTs.realizedGain)}` : (nGain > 0 ? `누적차익 +${fmtCompact(nGain)}` : '')),
       subNote: ''
     };
   }
@@ -769,7 +776,12 @@ function renderAssetDetailModal() {
     const fxUnGain = Math.round(Number(fxData.totalUnrealizedGain) || 0);
     const fxRealGain = Math.round(Number(fxData.totalRealizedGain) || 0);
     const fxUnRate = fxCostTotal > 0 ? (fxUnGain / fxCostTotal) * 100 : 0;
-    const grandTotal = Math.round(sumEval) + Math.round(Number(ppTotal.balance) || 0) + fxEvalTotal;
+    const milData = typeof computeMileageWalletsAsOf === 'function'
+      ? computeMileageWalletsAsOf(cutoffIso, null)
+      : { rowsMap: new Map(), totalMiles: 0, totalEvalKrw: 0, includedEvalKrw: 0, totalExpiredMiles: 0, totalExpiringSoonMiles: 0, unitKrw: 15, includeInNetWorth: false, hasAny: false };
+    const milAll = [...milData.rowsMap.values()];
+    const milIncludedKrw = Math.round(Number(milData.includedEvalKrw) || 0);
+    const grandTotal = Math.round(sumEval) + Math.round(Number(ppTotal.balance) || 0) + fxEvalTotal + milIncludedKrw;
 
     // Subcategory cumulative discount cards
     const discCardsHtml = ppStats.map(gs => {
@@ -941,6 +953,83 @@ function renderAssetDetailModal() {
       ` : ''}
       <div id="inlineFxEditorSlot"></div>
       <div class="fx-wallets-wrap">${fxCardsHtml}</div>
+
+      <div class="etc-section-head" style="margin-top:12px;">
+        <span>■ 항공사 마일리지 <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(기준 ${milData.unitKrw}원/M · 선입선출 유효기간 · ${milData.includeInNetWorth ? '순자산 합산 ON' : '참고용 · 순자산 미합산'})</span></span>
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+          <label class="etc-zero-toggle" title="켜면 마일리지 원화 환산가치가 대체/기타자산 및 총자산·순자산에 합산됩니다"><input type="checkbox" id="etcIncludeMileageChk" ${milData.includeInNetWorth ? 'checked' : ''} /> 순자산 합산</label>
+          <button type="button" class="btn-mini accent" id="openNewMileageBtn">+ 마일리지 적립/사용</button>
+        </div>
+      </div>
+      ${milData.totalMiles > 0 ? `
+        <div class="fx-summary-strip">
+          <span>총 유효 마일 <strong style="color:#0284c7;">${fmtNum(milData.totalMiles)}M</strong></span>
+          <span>환산가치 <strong>${fmtNum(milData.totalEvalKrw)}원</strong> <span style="font-size:10.5px; color:var(--text-muted);">(${milData.includeInNetWorth ? '순자산 포함' : '순자산 미포함'})</span></span>
+          ${milData.totalExpiringSoonMiles > 0 ? `<span style="color:var(--col-expense); font-weight:800;">1년내 소멸임박 ${fmtNum(milData.totalExpiringSoonMiles)}M</span>` : `<span style="color:var(--text-muted);">단가 변경: 설정 › 세율·기준비율</span>`}
+        </div>
+      ` : ''}
+      <div id="inlineMileageEditorSlot"></div>
+      <div class="fx-wallets-wrap">${milAll.length ? milAll.map(mw => {
+        const expPillsHtml = mw.expiryByYear.length
+          ? mw.expiryByYear.map(yb => `<span class="cat-mgr-count" style="margin-right:4px; margin-top:2px;${yb.isSoon ? ' color:var(--col-expense); border-color:var(--col-expense); font-weight:800;' : ''}">${escFx(yb.shortLabel)} ${fmtNum(yb.miles)}M</span>`).join('')
+          : '<span style="color:var(--text-muted);">유효 잔여 마일 없음</span>';
+        const nextExpHtml = mw.nextExpiryDate
+          ? (mw.nextExpiryDDay !== null && mw.nextExpiryDDay <= 365
+              ? `<strong style="color:var(--col-expense);">${mw.nextExpiryDate.slice(2).replace(/-/g, '.')} (D-${mw.nextExpiryDDay})</strong>`
+              : `<strong>${mw.nextExpiryDate.slice(2).replace(/-/g, '.')} (${fmtCompact(mw.nextExpiryMiles)}M)</strong>`)
+          : `<strong style="color:var(--text-muted);">${mw.validMiles > 0 ? '무기한' : '-'}</strong>`;
+        const expiredNote = mw.expiredMiles > 0 ? ` · <span style="color:var(--text-muted);">소멸완료 ${fmtNum(mw.expiredMiles)}M</span>` : '';
+        const evHtml = mw.events.length ? `
+          <div class="cash-flows-box" data-mil-flows="${escFx(mw.key)}" style="display:none;">
+            <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">마일리지 적립 · 사용 내역 (총 ${mw.events.length}건 · 최신순)</div>
+            ${mw.events.slice(0, 50).map(ev => {
+              const isUse = ev.kind === 'use';
+              const expTag = !isUse
+                ? (ev.expDate ? ` · 만기 ${ev.expDate.slice(2).replace(/-/g, '.')}` : ' · 무기한')
+                : '';
+              const remTag = !isUse
+                ? (ev.isExpired
+                    ? ` <span style="font-size:10px; color:var(--col-expense); font-weight:700;">(소멸 ${fmtNum(ev.remMiles)}M)</span>`
+                    : (ev.remMiles < ev.miles
+                        ? ` <span style="font-size:10px; color:var(--text-muted);">(잔여 ${fmtNum(ev.remMiles)}M)</span>`
+                        : ''))
+                : '';
+              return `<div class="cash-flow-row">
+                <span><strong style="color:var(--text-muted); margin-right:5px;">${ev.date}</strong>${escFx(ev.memo)}${expTag}${remTag}</span>
+                <span style="display:inline-flex; align-items:center; gap:5px; white-space:nowrap;">
+                  <strong style="color:${isUse ? 'var(--col-expense)' : '#0284c7'};">${isUse ? '-' : '+'}${fmtNum(ev.miles)}M</strong>
+                  <span style="font-size:10.5px; color:var(--text-muted);">(${fmtCompact(Math.round(ev.miles * mw.unitKrw))}원)</span>
+                  <button type="button" class="btn-mini" data-del-mil-tx="${escFx(ev.id)}" style="padding:1px 5px; font-size:10px; color:var(--col-expense);">삭제</button>
+                </span>
+              </div>`;
+            }).join('')}
+          </div>
+        ` : '';
+        return `
+          <div class="fx-wallet-card" style="border-left:3px solid #0284c7;">
+            <div class="fx-wallet-top">
+              <div class="fx-wallet-title">
+                <span class="fx-cur-badge" style="background:color-mix(in srgb, #0284c7 14%, transparent); color:#0284c7;">마일</span>
+                <strong>${escFx(mw.airline)}</strong>
+                ${mw.events.length ? `<button type="button" class="btn-mini" data-toggle-mil-flows="${escFx(mw.key)}" style="padding:1px 6px; font-size:10px;">내역 ${mw.events.length}건 ▾</button>` : ''}
+              </div>
+              <div class="fx-wallet-actions">
+                <button type="button" class="btn-mini accent" data-open-mil-tx="acquire|${escFx(mw.airline)}">+ 적립</button>
+                <button type="button" class="btn-mini" data-open-mil-tx="dispose|${escFx(mw.airline)}" ${mw.validMiles > 0 ? '' : 'disabled'}>- 사용</button>
+              </div>
+            </div>
+            <div class="fx-wallet-nums">
+              <div><span class="fx-lbl">유효 보유 마일</span><strong class="fx-big" style="color:#0284c7;">${fmtNum(mw.validMiles)}M</strong></div>
+              <div><span class="fx-lbl">환산가치 (${mw.unitKrw}원/M)</span><strong>${fmtNum(mw.evalKrw)}원</strong></div>
+              <div><span class="fx-lbl">가장 빠른 만료</span>${nextExpHtml}</div>
+            </div>
+            <div class="fx-wallet-sub" style="display:flex; flex-wrap:wrap; align-items:center; gap:3px;">
+              <span>연도별 잔여:</span> ${expPillsHtml}${expiredNote}
+            </div>
+            ${evHtml}
+          </div>
+        `;
+      }).join('') : `<div style="padding:10px 8px; text-align:center; font-size:11.5px; color:var(--text-muted);">등록된 항공사 마일리지가 없습니다. [+ 마일리지 적립/사용]으로 보유 마일과 만료일을 등록해 보세요.</div>`}</div>
 
       <div class="etc-section-head" style="margin-top:12px;">
         <span>■ 중분류별 누적 할인 · 환매차익 · 적립 요약 <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(소득 미포함 · 누적 순차익 ${profitSign(ppTotal.netVoucherGain || 0)}${fmtNum(Math.abs(ppTotal.netVoucherGain || 0))}원)</span></span>
@@ -1455,6 +1544,208 @@ function renderAssetDetailModal() {
         renderAssetDetailModal();
         renderAll();
         showToast('외화 거래 내역이 삭제되었습니다.');
+      });
+    });
+
+    // Airline Mileage Drawer & Toggle Events (v37.59)
+    const milIncChkEl = body.querySelector('#etcIncludeMileageChk');
+    if (milIncChkEl) {
+      milIncChkEl.addEventListener('change', () => {
+        if (typeof ensureTaxRates === 'function') ensureTaxRates(state);
+        state.taxRates.includeMileageInNetWorth = !!milIncChkEl.checked;
+        recomputeAllDerivedLedgers();
+        saveState();
+        renderAssetDetailModal();
+        renderAll();
+        showToast(milIncChkEl.checked
+          ? `마일리지 환산가치(${fmtNum(milData.totalEvalKrw)}원)가 총자산·순자산에 합산됩니다.`
+          : '마일리지 환산가치가 총자산·순자산 합산에서 제외되었습니다. (참고용 표시)');
+      });
+    }
+
+    const openMileageDrawer = (mode = 'acquire', presetAirline = '') => {
+      const slot = body.querySelector('#inlineMileageEditorSlot');
+      if (!slot) return;
+      const isUse = mode === 'dispose';
+      const defaultAirlines = ['대한항공', '아시아나항공'];
+      const knownAirlines = [...new Set([...defaultAirlines, ...milAll.map(w => w.airline)].filter(Boolean))];
+      const selAir = (presetAirline && knownAirlines.includes(presetAirline))
+        ? presetAirline
+        : (presetAirline ? '__CUSTOM__' : (knownAirlines[0] || '대한항공'));
+      const todayStr = getTodayISO();
+      const defExp = typeof getDefaultMileageExpiryDate === 'function' ? getDefaultMileageExpiryDate(todayStr) : '';
+      const curUnit = Number(milData.unitKrw) || 0;
+
+      slot.innerHTML = `
+        <div class="etc-inline-drawer" style="border-left:3.5px solid #0284c7; margin-bottom:9px;">
+          <div class="card-bill-pay-drawer-head">
+            <span>✈️ 항공사 마일리지 ${isUse ? '사용 (-M · FIFO 차감)' : '적립 · 보유분 등록 (+M)'}</span>
+            <button type="button" class="btn-mini" id="closeMilDrawerBtn">닫기 ✕</button>
+          </div>
+          <div class="svc-seg" id="milModeSeg" style="margin-bottom:8px;">
+            <button type="button" class="svc-seg-btn ${!isUse ? 'active' : ''}" data-mil-mode="acquire">적립 / 보유분 등록 (+M)</button>
+            <button type="button" class="svc-seg-btn ${isUse ? 'active' : ''}" data-mil-mode="dispose">마일리지 사용 (-M)</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>항공사</label>
+              <select id="milAirlineSel">
+                ${knownAirlines.map(a => `<option value="${escFx(a)}" ${selAir === a ? 'selected' : ''}>${escFx(a)}</option>`).join('')}
+                <option value="__CUSTOM__" ${selAir === '__CUSTOM__' ? 'selected' : ''}>+ 직접 입력</option>
+              </select>
+            </div>
+            <div class="tax-extra-field" id="milCustomAirWrap" style="${selAir === '__CUSTOM__' ? '' : 'display:none;'}">
+              <label>항공사명 직접입력</label>
+              <input type="text" id="milCustomAirInp" value="${selAir === '__CUSTOM__' ? escFx(presetAirline) : ''}" placeholder="예: ANA, 델타항공" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field">
+              <label>${isUse ? '사용일' : '적립일'}</label>
+              <input type="date" id="milDateInp" value="${todayStr}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field">
+              <label>${isUse ? '사용 마일 (M)' : '적립 마일 (M)'}</label>
+              <input type="text" inputmode="numeric" id="milAmtInp" placeholder="예: 3,500" />
+            </div>
+            ${!isUse ? `
+              <div class="tax-extra-field">
+                <label style="display:flex; justify-content:space-between; align-items:center;">
+                  <span>유효기간 만료일</span>
+                  <span style="display:inline-flex; gap:3px;">
+                    <button type="button" id="milExp10YBtn" style="border:none; background:transparent; color:#0284c7; font-size:10px; font-weight:800; cursor:pointer; padding:0;">+10년말</button>
+                    <button type="button" id="milExpNoneBtn" style="border:none; background:transparent; color:var(--text-muted); font-size:10px; font-weight:700; cursor:pointer; padding:0;">무기한</button>
+                  </span>
+                </label>
+                <input type="date" id="milExpDateInp" value="${defExp}" style="text-align:left;" />
+              </div>
+            ` : ''}
+            <div class="tax-extra-field" style="grid-column: span ${isUse ? 2 : 3};">
+              <label>메모 (선택)</label>
+              <input type="text" id="milMemoInp" placeholder="${isUse ? '예: 도쿄 왕복 보너스 발권, 좌석 승급' : '예: 법인카드 12월 적립, 2028년 소멸예정 보유분'}" style="text-align:left;" />
+            </div>
+          </div>
+          <div id="milTradePreview" style="margin-top:6px; font-size:11px; font-weight:700; color:#0284c7;"></div>
+          <div class="tax-extra-actions" style="margin-top:8px;">
+            <span style="font-size:10.5px; color:var(--text-muted);">${isUse ? '유효기간이 가장 빨리 도래하는 적립분부터 선입선출(FIFO)로 자동 차감됩니다.' : '기존 18만 마일은 대한항공 앱의 소멸예정 연도별로 나눠 넣으면 만료일까지 정확히 추적됩니다.'}</span>
+            <button type="button" class="btn-mini accent" id="milSaveBtn" style="padding:5px 14px;">저장하기</button>
+          </div>
+        </div>
+      `;
+
+      const airSel = slot.querySelector('#milAirlineSel');
+      const custWrap = slot.querySelector('#milCustomAirWrap');
+      const custInp = slot.querySelector('#milCustomAirInp');
+      const dtInp = slot.querySelector('#milDateInp');
+      const amtInp = slot.querySelector('#milAmtInp');
+      const expInp = slot.querySelector('#milExpDateInp');
+      const prevEl = slot.querySelector('#milTradePreview');
+      let expManuallyEdited = false;
+
+      const getAirName = () => airSel.value === '__CUSTOM__' ? (custInp.value || '').trim() : airSel.value;
+      const updatePrev = () => {
+        const m = parseNum(amtInp.value) || 0;
+        const krw = Math.round(m * curUnit);
+        const airNm = getAirName() || '대한항공';
+        const curW = milAll.find(w => w.airline === airNm);
+        if (m <= 0) {
+          prevEl.textContent = curW ? `현재 ${airNm} 유효 보유: ${fmtNum(curW.validMiles)}M (환산 ${fmtNum(curW.evalKrw)}원)` : '';
+          return;
+        }
+        if (isUse) {
+          const curM = curW ? curW.validMiles : 0;
+          const afterM = Math.max(0, curM - m);
+          prevEl.innerHTML = `<span style="color:var(--col-expense);">-${fmtNum(m)}M 사용</span> (환산 약 ${fmtNum(krw)}원) · 사용 후 잔여 <strong>${fmtNum(afterM)}M</strong>${curM < m ? ' <span style="color:var(--col-expense);">(보유 마일 초과)</span>' : ''}`;
+        } else {
+          const expTxt = (expInp && expInp.value) ? `만료 ${expInp.value}` : '유효기간 무기한';
+          prevEl.innerHTML = `<span style="color:#0284c7;">+${fmtNum(m)}M 적립</span> (환산 약 <strong>${fmtNum(krw)}원</strong> · ${curUnit}원/M 기준 · ${expTxt})`;
+        }
+      };
+
+      slot.querySelectorAll('#milModeSeg .svc-seg-btn').forEach(b => {
+        b.addEventListener('click', () => openMileageDrawer(b.dataset.milMode, getAirName()));
+      });
+      slot.querySelector('#closeMilDrawerBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+      airSel.addEventListener('change', () => {
+        custWrap.style.display = airSel.value === '__CUSTOM__' ? '' : 'none';
+        if (airSel.value === '__CUSTOM__') custInp.focus();
+        updatePrev();
+      });
+      if (custInp) custInp.addEventListener('input', updatePrev);
+      dtInp.addEventListener('change', () => {
+        if (!isUse && expInp && !expManuallyEdited && typeof getDefaultMileageExpiryDate === 'function') {
+          expInp.value = getDefaultMileageExpiryDate(dtInp.value);
+        }
+        updatePrev();
+      });
+      if (expInp) {
+        expInp.addEventListener('change', () => { expManuallyEdited = true; updatePrev(); });
+      }
+      const btn10Y = slot.querySelector('#milExp10YBtn');
+      if (btn10Y && expInp) {
+        btn10Y.addEventListener('click', () => {
+          expInp.value = typeof getDefaultMileageExpiryDate === 'function' ? getDefaultMileageExpiryDate(dtInp.value) : '';
+          expManuallyEdited = false;
+          updatePrev();
+        });
+      }
+      const btnNone = slot.querySelector('#milExpNoneBtn');
+      if (btnNone && expInp) {
+        btnNone.addEventListener('click', () => {
+          expInp.value = '';
+          expManuallyEdited = true;
+          updatePrev();
+        });
+      }
+      amtInp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(amtInp.value, false);
+        if (amtInp.value !== fmt) amtInp.value = fmt;
+        updatePrev();
+      });
+      amtInp.focus();
+      updatePrev();
+
+      slot.querySelector('#milSaveBtn').addEventListener('click', () => {
+        const airNm = getAirName();
+        const mVal = parseNum(amtInp.value) || 0;
+        const dt = (dtInp.value || '').trim() || getTodayISO();
+        const expDt = (!isUse && expInp) ? (expInp.value || '').trim() : '';
+        const memo = (slot.querySelector('#milMemoInp').value || '').trim();
+        if (!airNm) { showToast('항공사명을 입력하세요.'); return; }
+        if (!(mVal > 0)) { showToast('마일리지 수량(M)을 입력하세요.'); return; }
+        saveMileageTransaction({ action: mode, airline: airNm, date: dt, endDate: expDt, miles: mVal, memo });
+        renderAssetDetailModal();
+        renderAll();
+        showToast(isUse
+          ? `${airNm} ${fmtNum(mVal)}M 사용이 FIFO 만료순으로 차감되었습니다.`
+          : `${airNm} ${fmtNum(mVal)}M 적립이 저장되었습니다.${expDt ? ` (만료 ${expDt})` : ' (무기한)'}`);
+      });
+    };
+
+    const newMilBtn = body.querySelector('#openNewMileageBtn');
+    if (newMilBtn) newMilBtn.addEventListener('click', () => openMileageDrawer('acquire', ''));
+    body.querySelectorAll('[data-open-mil-tx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const raw = btn.dataset.openMilTx || '';
+        const idx = raw.indexOf('|');
+        openMileageDrawer(raw.slice(0, idx), raw.slice(idx + 1));
+      });
+    });
+    body.querySelectorAll('[data-toggle-mil-flows]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.toggleMilFlows;
+        const box = [...body.querySelectorAll('[data-mil-flows]')].find(el => el.dataset.milFlows === k);
+        if (box) box.style.display = box.style.display === 'none' ? '' : 'none';
+      });
+    });
+    body.querySelectorAll('[data-del-mil-tx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.delMilTx;
+        if (!confirm('이 마일리지 내역을 삭제하시겠습니까?')) return;
+        state.assetTransactions = (state.assetTransactions || []).filter(t => t && t.id !== id);
+        recomputeAllDerivedLedgers();
+        saveState();
+        renderAssetDetailModal();
+        renderAll();
+        showToast('마일리지 내역이 삭제되었습니다.');
       });
     });
 

@@ -236,6 +236,9 @@ function syncTaxRatesModalUI() {
     else thrEl.value = fmtNum(tr.finTaxThreshold);
   }
   setVal('setRentConvRateInput', Number(state.rentConversionRate ?? 0));
+  setVal('setMileageUnitKrwInput', Number(tr.mileageUnitKrw ?? 15));
+  const milIncChk = document.getElementById('setMileageIncludeNetWorthChk');
+  if (milIncChk) milIncChk.checked = !!tr.includeMileageInNetWorth;
 
   const box = document.getElementById('retroDivTaxPreviewBox');
   const forBtn = document.getElementById('applyRetroForDivTaxBtn');
@@ -590,7 +593,8 @@ function renderSettings() {
 
   const trBadge = typeof getEffectiveTaxRates === 'function' ? getEffectiveTaxRates() : { domDividendTaxPct: 15.4, forDividendTaxPct: 15.0 };
   const rentBadge = document.getElementById('tileRentSummary');
-  if (rentBadge) rentBadge.textContent = `배당 ${trBadge.domDividendTaxPct}%/${trBadge.forDividendTaxPct}% · 전환 ${Number(state.rentConversionRate ?? 0)}%`;
+  const milUnitBadge = Number(trBadge.mileageUnitKrw ?? 15);
+  if (rentBadge) rentBadge.textContent = `배당 ${trBadge.domDividendTaxPct}%/${trBadge.forDividendTaxPct}% · 전환 ${Number(state.rentConversionRate ?? 0)}% · 마일 ${milUnitBadge}원`;
 
   ensureTaxCategoryRules(state);
   const taxRuleCount = ['medical', 'transit', 'culture', 'market', 'education', 'donation', 'rent', 'excluded']
@@ -736,17 +740,23 @@ document.getElementById('saveRentConvRateBtn').addEventListener('click', () => {
   const lowRate = Number(document.getElementById('setLowDepTaxRateInput') && document.getElementById('setLowDepTaxRateInput').value);
   const finThr = parseNum(document.getElementById('setFinTaxThresholdInput') && document.getElementById('setFinTaxThresholdInput').value);
   const rentVal = Number(document.getElementById('setRentConvRateInput').value);
+  const milInpEl = document.getElementById('setMileageUnitKrwInput');
+  const milUnitVal = milInpEl ? Number(milInpEl.value) : 15;
+  const milIncludeChk = !!(document.getElementById('setMileageIncludeNetWorthChk') && document.getElementById('setMileageIncludeNetWorthChk').checked);
   if (isNaN(domRate) || domRate < 0 || domRate > 100) { showToast('올바른 국내 배당·이자 세율(0~100%)을 입력하세요.'); return; }
   if (isNaN(forRate) || forRate < 0 || forRate > 100) { showToast('올바른 해외 배당 세율(0~100%)을 입력하세요.'); return; }
   if (isNaN(lowRate) || lowRate < 0 || lowRate > 100) { showToast('올바른 저율과세 세율(0~100%)을 입력하세요.'); return; }
   if (isNaN(finThr) || finThr < 0) { showToast('올바른 금융소득종합과세 기준금액을 입력하세요.'); return; }
   if (isNaN(rentVal) || rentVal < 0) { showToast('올바른 전월세전환율을 입력하세요.'); return; }
+  if (isNaN(milUnitVal) || milUnitVal < 0 || milUnitVal > 10000) { showToast('올바른 마일리지 환산단가(0~10,000원/M)를 입력하세요.'); return; }
 
   state.taxRates = {
     domDividendTaxPct: domRate,
     forDividendTaxPct: forRate,
     lowDepositTaxPct: lowRate,
-    finTaxThreshold: Math.round(finThr)
+    finTaxThreshold: Math.round(finThr),
+    mileageUnitKrw: milUnitVal,
+    includeMileageInNetWorth: milIncludeChk
   };
   state.rentConversionRate = rentVal;
   recomputeAllDerivedLedgers();
@@ -757,7 +767,7 @@ document.getElementById('saveRentConvRateBtn').addEventListener('click', () => {
   }
   renderAll();
   syncTaxRatesModalUI();
-  showToast(`세율·기준비율 저장 완료 (국내 ${domRate}% · 해외 ${forRate}% · 종소세 ${fmtCompact(finThr)} · 전환 ${rentVal}%)`);
+  showToast(`세율·기준비율 저장 완료 (마일리지 ${milUnitVal}원/M · 순자산 ${milIncludeChk ? '합산' : '제외'})`);
 });
 
 const resetTaxRatesBtn = document.getElementById('resetTaxRatesDefaultBtn');
@@ -765,7 +775,7 @@ if (resetTaxRatesBtn) {
   resetTaxRatesBtn.addEventListener('click', () => {
     const def = typeof getDefaultTaxRates === 'function'
       ? getDefaultTaxRates()
-      : { domDividendTaxPct: 15.4, forDividendTaxPct: 15.0, lowDepositTaxPct: 1.4, finTaxThreshold: 20000000 };
+      : { domDividendTaxPct: 15.4, forDividendTaxPct: 15.0, lowDepositTaxPct: 1.4, finTaxThreshold: 20000000, mileageUnitKrw: 15, includeMileageInNetWorth: false };
     state.taxRates = def;
     recomputeAllDerivedLedgers();
     saveState();
@@ -1817,7 +1827,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.58',
+    appVersion: 'v37.59',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -2001,7 +2011,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.58',
+    appVersion: 'v37.59',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -2475,7 +2485,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.58',
+    appVersion: 'v37.59',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },

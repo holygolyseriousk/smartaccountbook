@@ -70,7 +70,9 @@ function getEffectiveTaxRates() {
     domDividendTaxPct: Math.min(100, toNonNeg(cur.domDividendTaxPct, 15.4)),
     forDividendTaxPct: Math.min(100, toNonNeg(cur.forDividendTaxPct, 15.0)),
     lowDepositTaxPct: Math.min(100, toNonNeg(cur.lowDepositTaxPct, 1.4)),
-    finTaxThreshold: Math.max(0, Math.round(toNonNeg(cur.finTaxThreshold, 20000000)))
+    finTaxThreshold: Math.max(0, Math.round(toNonNeg(cur.finTaxThreshold, 20000000))),
+    mileageUnitKrw: Math.min(10000, toNonNeg(cur.mileageUnitKrw, 15)),
+    includeMileageInNetWorth: cur.includeMileageInNetWorth === true
   };
 }
 
@@ -3649,7 +3651,7 @@ function getPrepaidGroupNamesSet() {
   const etcCat = getEtcAssetCategoryObj();
   ((etcCat && etcCat.subcategories) || []).forEach(sub => {
     const nm = String(sub && sub.name || '').trim();
-    if (nm && !(typeof isInvestmentEtcSubName === 'function' ? isInvestmentEtcSubName(nm) : /금현물|디지털자산|가상자산|코인/i.test(nm))) {
+    if (nm && !/마일리지/i.test(nm) && !(typeof isInvestmentEtcSubName === 'function' ? isInvestmentEtcSubName(nm) : /금현물|디지털자산|가상자산|코인/i.test(nm))) {
       names.add(nm);
     }
   });
@@ -3664,6 +3666,7 @@ function getPointGroupSubName() {
 
 function isPrepaidAssetTx(tx) {
   if (!tx) return false;
+  if (typeof isMileageAssetTx === 'function' && isMileageAssetTx(tx)) return false;
   if (tx.isPrepaidItem || tx.isVoucherRedeem || tx.isPrepaidSnapshot) return true;
   if (tx.category === '대체/기타자산' || tx.category === '상품권/선불') {
     const ppGroups = getPrepaidGroupNamesSet();
@@ -4233,8 +4236,7 @@ function recomputeNonSecAssetDetails() {
     if (tx.date && tx.date > cutoffIso) return;
     const gType = classifyGroup(tx.category);
     if (!gType) return;
-    if (gType === 'etc' && isPrepaidAssetTx(tx)) return;
-    if (gType === 'etc' && isPrepaidAssetTx(tx)) return;
+    if (gType === 'etc' && (isPrepaidAssetTx(tx) || isMileageAssetTx(tx))) return;
 
     const act = tx.action || 'acquire';
     const dir = act === 'dispose' ? -1 : 1;
@@ -4372,6 +4374,9 @@ function recomputeNonSecAssetDetails() {
   if (etcGrp) {
     const prepaid = computePrepaidAssetAccountsAsOf(cutoffIso, null);
     const fxData = typeof computeFxWalletsAsOf === 'function' ? computeFxWalletsAsOf(cutoffIso, null) : { rowsMap: new Map(), totalEvalKrw: 0, totalCostKrw: 0, totalUnrealizedGain: 0, totalRealizedGain: 0, hasAny: false };
+    const milData = typeof computeMileageWalletsAsOf === 'function'
+      ? computeMileageWalletsAsOf(cutoffIso, null)
+      : { rowsMap: new Map(), totalMiles: 0, totalEvalKrw: 0, includedEvalKrw: 0, totalExpiredMiles: 0, totalExpiringSoonMiles: 0, unitKrw: 15, includeInNetWorth: false, hasAny: false };
     etcGrp.items = [...etcMap.values()].filter(it => !it.isDisposed && it.curPrice > 0);
     etcGrp.disposedItems = [...etcMap.values()].filter(it => it.isDisposed);
     etcGrp.prepaidItems = [...prepaid.rowsMap.values()];
@@ -4385,6 +4390,17 @@ function recomputeNonSecAssetDetails() {
       realizedGain: fxData.totalRealizedGain,
       hasAny: fxData.hasAny
     };
+    etcGrp.mileageItems = [...milData.rowsMap.values()];
+    etcGrp.mileageTotalStats = {
+      totalMiles: milData.totalMiles,
+      totalEvalKrw: milData.totalEvalKrw,
+      includedEvalKrw: milData.includedEvalKrw,
+      totalExpiredMiles: milData.totalExpiredMiles,
+      totalExpiringSoonMiles: milData.totalExpiringSoonMiles,
+      unitKrw: milData.unitKrw,
+      includeInNetWorth: milData.includeInNetWorth,
+      hasAny: milData.hasAny
+    };
   }
 
   // Sync active deposit/cash/etc totals to Dashboard for current YM
@@ -4394,7 +4410,8 @@ function recomputeNonSecAssetDetails() {
     const cat = (state.categories.asset || []).find(c => c.id === catId);
     const hasPrepaid = grp.type === 'etc' && ((grp.prepaidItems && grp.prepaidItems.length > 0) || (grp.prepaidTotalStats && grp.prepaidTotalStats.balance > 0));
     const hasFx = grp.type === 'etc' && ((grp.fxItems && grp.fxItems.length > 0) || (grp.fxTotalStats && grp.fxTotalStats.hasAny));
-    if (cat && (grp.items.length || (grp.disposedItems && grp.disposedItems.length) || hasPrepaid || hasFx)) {
+    const hasMileage = grp.type === 'etc' && ((grp.mileageItems && grp.mileageItems.length > 0) || (grp.mileageTotalStats && grp.mileageTotalStats.hasAny));
+    if (cat && (grp.items.length || (grp.disposedItems && grp.disposedItems.length) || hasPrepaid || hasFx || hasMileage)) {
       cat.history = cat.history || {};
       cat.history[curKey] = calcAssetGroupTotal(grp);
     }
@@ -5543,6 +5560,7 @@ function computeNonSecAssetTotalsAsOf(cutoffIso) {
     if (tx.date && tx.date > cutoffIso) return;
     const gType = classifyGroup(tx.category);
     if (!gType) return;
+    if (gType === 'etc' && (isPrepaidAssetTx(tx) || isMileageAssetTx(tx))) return;
     const act = tx.action || 'acquire';
     const dir = act === 'dispose' ? -1 : 1;
     const amt = Number(tx.amount) || 0;
@@ -5601,10 +5619,11 @@ function computeNonSecAssetTotalsAsOf(cutoffIso) {
   const linkedCashAsOf = computeLinkedCashAccountsAsOf(cutoffIso, null);
   const prepaidAsOf = computePrepaidAssetAccountsAsOf(cutoffIso, null);
   const fxAsOf = typeof computeFxWalletsAsOf === 'function' ? computeFxWalletsAsOf(cutoffIso, null) : { totalEvalKrw: 0, hasAny: false };
+  const milAsOf = typeof computeMileageWalletsAsOf === 'function' ? computeMileageWalletsAsOf(cutoffIso, null) : { includedEvalKrw: 0, hasAny: false };
   return {
     ast_dep: { val: sumMap(depMap), has: hasDep },
     ast_cash: { val: linkedCashAsOf.total, has: linkedCashAsOf.hasAny },
-    ast_etc: { val: sumMap(etcMap) + prepaidAsOf.total + (fxAsOf.totalEvalKrw || 0), has: hasEtc || prepaidAsOf.hasAny || fxAsOf.hasAny }
+    ast_etc: { val: sumMap(etcMap) + prepaidAsOf.total + (fxAsOf.totalEvalKrw || 0) + (milAsOf.includedEvalKrw || 0), has: hasEtc || prepaidAsOf.hasAny || fxAsOf.hasAny || milAsOf.hasAny }
   };
 }
 
@@ -8323,4 +8342,248 @@ function reconcileCmaBalanceWithInterest(institution, account, targetBalance, da
   recomputeAllDerivedLedgers();
   saveState();
   return { ok: true, interestAmt: diff, prevCash: curCash, nextCash: tgt };
+}
+
+
+/* ================= AIRLINE MILEAGE FIFO EXPIRATION ENGINE (v37.59) ================= */
+function isMileageAssetTx(tx) {
+  if (!tx) return false;
+  if (tx.isMileageTx) return true;
+  if (String(tx.category || '').trim() === '마일리지') return true;
+  if (String(tx.category || '').trim() === '대체/기타자산' && /마일리지/i.test(String(tx.bank || '').trim())) return true;
+  return false;
+}
+
+function getDefaultMileageExpiryDate(acqDateIso) {
+  const iso = String(acqDateIso || getTodayISO()).trim();
+  const y = Number(iso.slice(0, 4));
+  if (!Number.isFinite(y) || y < 1990) return '';
+  return `${y + 10}-12-31`;
+}
+
+function saveMileageTransaction({ action = 'acquire', airline = '대한항공', date = '', endDate = '', miles = 0, owner = '', memo = '' }) {
+  const act = action === 'dispose' ? 'dispose' : 'acquire';
+  const air = String(airline || '').trim() || '대한항공';
+  const mVal = Math.round(Math.max(0, Number(miles) || 0));
+  if (!(mVal > 0)) return null;
+  if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const dt = String(date || '').trim() || getTodayISO();
+  const expDt = act === 'dispose' ? '' : String(endDate || '').trim();
+  const txObj = {
+    id: `atx_mil_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    action: act,
+    date: dt,
+    endDate: expDt,
+    owner: String(owner || primaryUser).trim() || primaryUser,
+    category: '대체/기타자산',
+    bank: '마일리지',
+    account: air,
+    itemName: air,
+    amount: 0,
+    miles: mVal,
+    rate: 0,
+    isMileageTx: true,
+    memo: String(memo || '').trim() || (act === 'dispose' ? `${air} 마일리지 사용` : `${air} 마일리지 적립`),
+    createdAt: Date.now()
+  };
+  state.assetTransactions.push(txObj);
+  recomputeAllDerivedLedgers();
+  saveState();
+  return txObj;
+}
+
+function computeMileageWalletsAsOf(cutoffIso, filterUserFn = null) {
+  const refIso = String(cutoffIso || getTodayISO()).trim();
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+  const tr = getEffectiveTaxRates();
+  const unitKrw = Math.max(0, Number(tr.mileageUnitKrw ?? 15) || 0);
+  const includeInNetWorth = !!tr.includeMileageInNetWorth;
+
+  const txsByAirline = new Map();
+  (state.assetTransactions || []).forEach(tx => {
+    if (!isMileageAssetTx(tx)) return;
+    if (tx.date && refIso && tx.date > refIso) return;
+    if (!passUser(tx.owner)) return;
+    const air = String(tx.account || tx.itemName || '대한항공').trim() || '대한항공';
+    if (!txsByAirline.has(air)) txsByAirline.set(air, []);
+    txsByAirline.get(air).push(tx);
+  });
+
+  const rowsMap = new Map();
+  let totalMiles = 0;
+  let totalEvalKrw = 0;
+  let totalExpiredMiles = 0;
+  let totalExpiringSoonMiles = 0;
+  let hasAny = false;
+
+  const refDayNum = isoToUtcDayNum(refIso);
+
+  txsByAirline.forEach((rawList, airline) => {
+    const sorted = rawList.slice().sort((a, b) =>
+      (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
+    );
+    const lots = [];
+    const lotById = new Map();
+    const eventsLog = [];
+    let earnedSum = 0;
+    let usedSum = 0;
+
+    sorted.forEach(tx => {
+      const mVal = Math.round(Math.max(0, Number(tx.miles) || Number(tx.amount) || 0));
+      if (!(mVal > 0)) return;
+      const act = (tx.action || 'acquire') === 'dispose' ? 'dispose' : 'acquire';
+      const dt = String(tx.date || '').trim() || refIso;
+      if (act === 'acquire') {
+        const expDate = String(tx.endDate || '').trim();
+        const lot = {
+          id: tx.id,
+          acqDate: dt,
+          expDate,
+          origMiles: mVal,
+          remMiles: mVal,
+          memo: tx.memo || ''
+        };
+        lots.push(lot);
+        lotById.set(tx.id, lot);
+        earnedSum += mVal;
+        eventsLog.push({
+          id: tx.id,
+          kind: 'earn',
+          date: dt,
+          expDate,
+          miles: mVal,
+          memo: tx.memo || '마일리지 적립',
+          lotRef: lot
+        });
+      } else {
+        // FIFO deduction: consume earliest expiring valid lot first (non-expiring '' last)
+        lots.sort((a, b) => {
+          const ea = a.expDate || '9999-12-31';
+          const eb = b.expDate || '9999-12-31';
+          if (ea !== eb) return ea.localeCompare(eb);
+          return (a.acqDate || '').localeCompare(b.acqDate || '');
+        });
+        let remToUse = mVal;
+        for (let i = 0; i < lots.length && remToUse > 0; i++) {
+          const lot = lots[i];
+          if (lot.remMiles <= 0) continue;
+          if (lot.expDate && lot.expDate < dt) continue; // already expired before usage date
+          const take = Math.min(lot.remMiles, remToUse);
+          lot.remMiles -= take;
+          remToUse -= take;
+        }
+        usedSum += mVal;
+        eventsLog.push({
+          id: tx.id,
+          kind: 'use',
+          date: dt,
+          expDate: '',
+          miles: mVal,
+          memo: tx.memo || '마일리지 사용',
+          lotRef: null
+        });
+      }
+    });
+
+    let validMiles = 0;
+    let expiredMiles = 0;
+    let expiringSoonMiles = 0;
+    let nextExpiryDate = '';
+    let nextExpiryMiles = 0;
+    let nextExpiryDDay = null;
+    const expiryYearMap = new Map();
+
+    lots.forEach(lot => {
+      if (lot.remMiles <= 0) return;
+      const isExpired = !!(lot.expDate && lot.expDate < refIso);
+      if (isExpired) {
+        expiredMiles += lot.remMiles;
+        return;
+      }
+      validMiles += lot.remMiles;
+      const expDayNum = lot.expDate ? isoToUtcDayNum(lot.expDate) : NaN;
+      const dDay = (Number.isFinite(expDayNum) && Number.isFinite(refDayNum)) ? (expDayNum - refDayNum) : null;
+      const isSoon = dDay !== null && dDay >= 0 && dDay <= 365;
+      if (isSoon) expiringSoonMiles += lot.remMiles;
+
+      if (lot.expDate) {
+        if (!nextExpiryDate || lot.expDate < nextExpiryDate) {
+          nextExpiryDate = lot.expDate;
+          nextExpiryMiles = lot.remMiles;
+          nextExpiryDDay = dDay;
+        } else if (lot.expDate === nextExpiryDate) {
+          nextExpiryMiles += lot.remMiles;
+        }
+      }
+
+      const yKey = lot.expDate ? lot.expDate.slice(0, 4) : '9999';
+      if (!expiryYearMap.has(yKey)) {
+        expiryYearMap.set(yKey, {
+          yearKey: yKey,
+          label: yKey === '9999' ? '무기한' : `${yKey}년 만료`,
+          shortLabel: yKey === '9999' ? '무기한' : `${yKey}년`,
+          miles: 0,
+          earliestDate: lot.expDate || '',
+          isSoon: false
+        });
+      }
+      const yb = expiryYearMap.get(yKey);
+      yb.miles += lot.remMiles;
+      if (lot.expDate && (!yb.earliestDate || lot.expDate < yb.earliestDate)) yb.earliestDate = lot.expDate;
+      if (isSoon) yb.isSoon = true;
+    });
+
+    const expiryByYear = [...expiryYearMap.values()]
+      .sort((a, b) => a.yearKey.localeCompare(b.yearKey))
+      .map(b => ({ ...b, evalKrw: Math.round(b.miles * unitKrw) }));
+
+    const evalKrw = Math.round(validMiles * unitKrw);
+    const finalizedEvents = eventsLog.map(ev => ({
+      id: ev.id,
+      kind: ev.kind,
+      date: ev.date,
+      expDate: ev.expDate,
+      miles: ev.miles,
+      memo: ev.memo,
+      remMiles: ev.lotRef ? ev.lotRef.remMiles : 0,
+      isExpired: !!(ev.lotRef && ev.lotRef.remMiles > 0 && ev.lotRef.expDate && ev.lotRef.expDate < refIso)
+    })).reverse();
+
+    if (finalizedEvents.length > 0) hasAny = true;
+    totalMiles += validMiles;
+    totalEvalKrw += evalKrw;
+    totalExpiredMiles += expiredMiles;
+    totalExpiringSoonMiles += expiringSoonMiles;
+
+    rowsMap.set(airline, {
+      key: airline,
+      airline,
+      validMiles,
+      expiredMiles,
+      expiringSoonMiles,
+      earnedSum,
+      usedSum,
+      evalKrw,
+      unitKrw,
+      nextExpiryDate,
+      nextExpiryMiles,
+      nextExpiryDDay,
+      expiryByYear,
+      events: finalizedEvents
+    });
+  });
+
+  return {
+    rowsMap,
+    totalMiles,
+    totalEvalKrw,
+    includedEvalKrw: includeInNetWorth ? totalEvalKrw : 0,
+    totalExpiredMiles,
+    totalExpiringSoonMiles,
+    unitKrw,
+    includeInNetWorth,
+    hasAny
+  };
 }

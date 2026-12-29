@@ -1439,7 +1439,7 @@ function getOwnedAssetsForCategory(catName) {
     const disposes = (state.assetTransactions || []).filter(t => (t.action || 'acquire') === 'dispose' && t.category === catName);
     (state.assetTransactions || []).forEach(tx => {
       if ((tx.action || 'acquire') !== 'acquire' || tx.category !== catName) return;
-      if (tx.isBalanceSnapshot || tx.isPrepaidSnapshot || tx.isPrepaidItem || tx.isCardBillPayment || tx.isVoucherRedeem) return;
+      if (tx.isBalanceSnapshot || tx.isPrepaidSnapshot || tx.isPrepaidItem || tx.isCardBillPayment || tx.isVoucherRedeem || tx.isMileageTx) return;
       if (tx.date && tx.date > cutoffIso) return;
       if (isDepositSavingsCategoryName(catName) && tx.endDate && tx.endDate <= cutoffIso) return;
       const isDisp = disposes.some(d =>
@@ -1732,6 +1732,7 @@ function updateAssetPreview() {
 }
 
 function applyAssetTransactionDelta(tx, sign) {
+  if (tx && tx.isMileageTx) return;
   const txYM = (tx.date || '').slice(0, 7) || ymKey(state.currentYear, state.currentMonth);
   const curYM = ymKey(state.currentYear, state.currentMonth);
   const actionDir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
@@ -1948,7 +1949,7 @@ function renderAssetRecentLogs() {
 
   list.sort((a, b) => (a.date !== b.date ? (b.date || '').localeCompare(a.date || '') : (b.createdAt || 0) - (a.createdAt || 0)));
 
-  const netSum = list.reduce((s, t) => s + ((t.action || 'acquire') === 'dispose' ? -1 : 1) * (Number(t.amount) || 0), 0);
+  const netSum = list.reduce((s, t) => s + (t.isMileageTx ? 0 : (((t.action || 'acquire') === 'dispose' ? -1 : 1) * (Number(t.amount) || 0))), 0);
   const summaryEl = document.getElementById('assetFilterSummary');
   if (summaryEl) summaryEl.textContent = `${list.length}건 · 순합계 ${fmtNum(netSum)}원`;
 
@@ -1984,13 +1985,16 @@ function renderAssetRecentLogs() {
       depBadgesHtml += `<span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">선불 기준점</span>`;
     } else if (tx.isCardBillPayment && Number(tx.earnedPoints) > 0) {
       depBadgesHtml += `<span class="cat-mgr-count" style="color:var(--col-purple); border-color:var(--col-purple);">+${fmtNum(tx.earnedPoints)}P</span>`;
+    } else if (tx.isMileageTx) {
+      depBadgesHtml += `<span class="cat-mgr-count" style="color:#0284c7; border-color:#0284c7;">마일리지${!isDispose && !tx.endDate ? ' · 무기한' : ''}</span>`;
     }
     const ratePart = Number(tx.rate) > 0 ? ` · 연 ${Number(tx.rate).toFixed(2)}%` : '';
+    const milAmtDisp = tx.isMileageTx ? `${isDispose ? '-' : '+'}${fmtNum(Number(tx.miles) || 0)}M` : `${isDispose ? '-' : '+'}${fmtNum(tx.amount)}원`;
     return `
       <div class="log-row-item ${editingAssetTxId === tx.id ? 'editing-row' : ''}" data-edit-assettx="${tx.id}">
         <div class="log-left">
           <div class="log-top-line">
-            <span class="tx-badge" style="background:${isDispose ? 'var(--col-expense)' : 'var(--col-teal)'};">${ASSET_ACTION_LABELS[act]}</span>
+            <span class="tx-badge" style="background:${isDispose ? 'var(--col-expense)' : (tx.isMileageTx ? '#0284c7' : 'var(--col-teal)')};">${tx.isMileageTx ? (isDispose ? '사용' : '적립') : ASSET_ACTION_LABELS[act]}</span>
             <span class="tx-badge" style="background:var(--col-slate);">${escapeHtml(tx.category)}</span>${depBadgesHtml}
             <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${escapeHtml((!isDispose && tx.endDate) ? `${tx.date} ~ ${tx.endDate}` : tx.date)}</span>${((tx.date || '').slice(0, 7) > ymKey(state.currentYear, state.currentMonth)) ? '<span class="future-pill">예정</span>' : ''}
             <strong>${escapeHtml(tx.itemName || tx.category)}</strong>
@@ -2001,7 +2005,7 @@ function renderAssetRecentLogs() {
           </div>
         </div>
         <div class="log-right">
-          <div class="log-amount" style="color:${isDispose ? 'var(--col-expense)' : 'var(--col-teal)'};">${isDispose ? '-' : '+'}${fmtNum(tx.amount)}원</div>
+          <div class="log-amount" style="color:${isDispose ? 'var(--col-expense)' : (tx.isMileageTx ? '#0284c7' : 'var(--col-teal)')};">${milAmtDisp}</div>
           <button type="button" class="btn-copy" data-copy-assettx="${tx.id}">복사</button>
           <button type="button" class="btn-danger" data-del-assettx="${tx.id}">삭제</button>
         </div>
@@ -2015,6 +2019,7 @@ function renderAssetRecentLogs() {
     if (tx.isCardBillPayment) return '카드대금 출금 내역은 [수지분석 → 지출 분석 → 출금완료] 버튼에서 수정하거나, 여기서 삭제 후 재등록하세요.';
     if (tx.isVoucherRedeem) return `${(tx.isPointCashback || /포인트/.test(tx.bank || '')) ? '포인트 계좌캐시백' : '상품권 환매/매도'} 내역은 여기서 삭제 후 [투자분석 → 대체/기타자산]에서 다시 입력하세요.`;
     if (tx.isPrepaidSnapshot) return '상품권/포인트 잔고 기준점은 [투자분석 → 대체/기타자산 → 잔고 갱신]에서 새로 설정하거나 여기서 삭제하세요.';
+    if (tx.isMileageTx) return '항공사 마일리지 내역은 [투자분석 → 대체/기타자산 → 항공사 마일리지]에서 등록·관리하거나 여기서 삭제하세요.';
     if (tx.isBalanceSnapshot) return '통장 잔고 기준점은 [투자분석 → 유동성 → 잔고 갱신]에서 새로 설정하거나 여기서 삭제하세요.';
     return '';
   };
@@ -2057,13 +2062,14 @@ function renderAssetRecentLogs() {
       };
       if (tx && typeof openDeleteConfirmModal === 'function') {
         const act = tx.action || 'acquire';
-        const actLbl = tx.isVoucherRedeem ? ((tx.isPointCashback || /포인트/.test(tx.bank || '')) ? '포인트 계좌캐시백' : '상품권 환매/매도') : (tx.isPrepaidSnapshot ? '상품권/포인트 기준점' : (tx.isCardBillPayment ? `카드대금 출금${Number(tx.earnedPoints) > 0 ? ` (+${fmtNum(tx.earnedPoints)}P)` : ''}` : (tx.isBalanceSnapshot ? '잔고 기준점' : (ASSET_ACTION_LABELS[act] || act))));
+        const actLbl = tx.isMileageTx ? (act === 'dispose' ? '마일리지 사용' : '마일리지 적립') : (tx.isVoucherRedeem ? ((tx.isPointCashback || /포인트/.test(tx.bank || '')) ? '포인트 계좌캐시백' : '상품권 환매/매도') : (tx.isPrepaidSnapshot ? '상품권/포인트 기준점' : (tx.isCardBillPayment ? `카드대금 출금${Number(tx.earnedPoints) > 0 ? ` (+${fmtNum(tx.earnedPoints)}P)` : ''}` : (tx.isBalanceSnapshot ? '잔고 기준점' : (ASSET_ACTION_LABELS[act] || act)))));
+        const delValDisp = tx.isMileageTx ? `${act === 'dispose' ? '-' : '+'}${fmtNum(Number(tx.miles) || 0)}M` : `${act === 'dispose' ? '-' : '+'}${fmtNum(tx.amount)}원`;
         openDeleteConfirmModal({
           tag: '자산 삭제',
           title: '자산 내역을 삭제할까요?',
           rows: [
             { label: '날짜', value: tx.date || '-' },
-            { label: '구분 / 금액', value: `${actLbl} · ${act === 'dispose' ? '-' : '+'}${fmtNum(tx.amount)}원`, highlight: true },
+            { label: '구분 / 금액', value: `${actLbl} · ${delValDisp}`, highlight: true },
             { label: '금융사 · 계좌', value: `${tx.bank || ''} · ${tx.account || ''}`.trim() },
             { label: '자산종류 · 자산명', value: `${tx.category || ''}${tx.itemName ? ` › ${tx.itemName}` : ''}` },
             { label: '적요 (메모)', value: (tx.memo || '').trim() || '-' }

@@ -136,7 +136,10 @@ function calcAssetGroupTotal(group) {
   const fxSum = group.type === 'etc'
     ? (group.fxItems || []).reduce((s, it) => s + Math.max(0, Number(it.evalKrw) || 0), 0)
     : 0;
-  return stockSum + cashSum + npsSum + prepaidSum + fxSum;
+  const mileageSum = group.type === 'etc'
+    ? Math.max(0, Number(group.mileageTotalStats && group.mileageTotalStats.includedEvalKrw) || 0)
+    : 0;
+  return stockSum + cashSum + npsSum + prepaidSum + fxSum + mileageSum;
 }
 
 function getDefaultTaxCategoryRules() {
@@ -186,7 +189,9 @@ function getDefaultTaxRates() {
     domDividendTaxPct: 15.4,
     forDividendTaxPct: 15.0,
     lowDepositTaxPct: 1.4,
-    finTaxThreshold: 20000000
+    finTaxThreshold: 20000000,
+    mileageUnitKrw: 15,
+    includeMileageInNetWorth: false
   };
 }
 
@@ -202,7 +207,9 @@ function ensureTaxRates(targetState) {
     domDividendTaxPct: Math.min(100, toNonNeg(cur.domDividendTaxPct, def.domDividendTaxPct)),
     forDividendTaxPct: Math.min(100, toNonNeg(cur.forDividendTaxPct, def.forDividendTaxPct)),
     lowDepositTaxPct: Math.min(100, toNonNeg(cur.lowDepositTaxPct, def.lowDepositTaxPct)),
-    finTaxThreshold: Math.max(0, Math.round(toNonNeg(cur.finTaxThreshold, def.finTaxThreshold)))
+    finTaxThreshold: Math.max(0, Math.round(toNonNeg(cur.finTaxThreshold, def.finTaxThreshold))),
+    mileageUnitKrw: Math.min(10000, toNonNeg(cur.mileageUnitKrw, def.mileageUnitKrw)),
+    includeMileageInNetWorth: cur.includeMileageInNetWorth === true
   };
   return targetState.taxRates;
 }
@@ -879,7 +886,7 @@ function ensureCashAndTransferPaymentMethods(targetState = state) {
   let hasPointSub = false;
   etcSubs.forEach(sub => {
     const sName = String(sub && sub.name || '').trim();
-    if (!sName || isInvestmentEtcSubName(sName)) return;
+    if (!sName || isInvestmentEtcSubName(sName) || /마일리지/i.test(sName)) return;
     const isPointSub = /포인트/.test(sName);
     if (isPointSub) {
       hasPointSub = true;
@@ -1142,7 +1149,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.58'
+        appVersion: 'v37.59'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
