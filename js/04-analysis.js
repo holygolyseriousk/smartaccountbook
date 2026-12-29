@@ -476,14 +476,18 @@ function calcSalaryYearMetrics(entry, prevEntry = null) {
   const manualBonus = Math.max(0, Math.round(Number(entry && entry.bonusAmount) || 0));
   const retroMonths = Math.max(0, Math.min(12, Math.round(Number(entry && entry.retroMonths) || 0)));
   const baseUnit = (cs > 0 && divN > 0) ? Math.round(cs / divN) : 0;
-  const autoBonusAmt = (baseUnit > 0 && bonusPct > 0) ? Math.round(baseUnit * (bonusPct / 100)) : 0;
-  const bonusAmt = manualBonus > 0 ? manualBonus : autoBonusAmt;
-  const totalPlannedComp = cs + bonusAmt;
 
   const prevCs = Math.max(0, Math.round(Number(prevEntry && prevEntry.contractSalary) || 0));
   const prevRawN = Number(prevEntry && prevEntry.divN);
   const prevDivN = (Number.isFinite(prevRawN) && prevRawN >= 1 && prevRawN <= 24) ? prevRawN : 12;
   const prevBaseUnit = (prevCs > 0 && prevDivN > 0) ? Math.round(prevCs / prevDivN) : 0;
+
+  // v37.64: 4월 성과금 월 기본급 기준 = 전년도 계약연봉의 1/n 기본급 (전년 미입력 시 당해 기본급 임시 폴백)
+  const bonusBaseSource = prevBaseUnit > 0 ? 'prev' : (baseUnit > 0 ? 'current_fallback' : 'none');
+  const bonusBaseUnit = prevBaseUnit > 0 ? prevBaseUnit : baseUnit;
+  const autoBonusAmt = (bonusBaseUnit > 0 && bonusPct > 0) ? Math.round(bonusBaseUnit * (bonusPct / 100)) : 0;
+  const bonusAmt = manualBonus > 0 ? manualBonus : autoBonusAmt;
+  const totalPlannedComp = cs + bonusAmt;
 
   const raiseAmt = (prevCs > 0 && cs > 0) ? (cs - prevCs) : null;
   const raisePct = (prevCs > 0 && cs > 0) ? ((cs - prevCs) / prevCs) * 100 : null;
@@ -497,6 +501,8 @@ function calcSalaryYearMetrics(entry, prevEntry = null) {
     status,
     bonusPct,
     manualBonus,
+    bonusBaseSource,
+    bonusBaseUnit,
     autoBonusAmt,
     bonusAmt,
     baseUnit,
@@ -504,6 +510,7 @@ function calcSalaryYearMetrics(entry, prevEntry = null) {
     retroMonths,
     memo: String((entry && entry.memo) || '').trim(),
     prevCs,
+    prevDivN,
     prevBaseUnit,
     raiseAmt,
     raisePct,
@@ -1027,8 +1034,14 @@ function renderTaxProgressSubAnalysis() {
     const raiseCell = hm.raisePct !== null
       ? `<span style="font-weight:800; color:${hm.raiseAmt >= 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${hm.raiseAmt >= 0 ? '+' : '-'}${Math.abs(hm.raisePct).toFixed(1)}%</span><div style="font-size:10px; color:var(--text-muted);">${hm.raiseAmt >= 0 ? '+' : '-'}${fmtCompact(Math.abs(hm.raiseAmt))}</div>`
       : `<span style="color:var(--text-muted);">-</span>`;
+    const bonusBaseTag = hm.bonusBaseSource === 'prev'
+      ? `${Number(yk) - 1}년 기본급 ${hm.bonusPct}%`
+      : `당해 기본급 ${hm.bonusPct}% (전년미입력)`;
+    const bonusTip = (hm.bonusPct > 0 && hm.bonusBaseUnit > 0)
+      ? ` title="${hm.bonusBaseSource === 'prev' ? `${Number(yk) - 1}년` : `${yk}년(임시)`} 기본급 ${fmtNum(hm.bonusBaseUnit)}원 × ${hm.bonusPct}% = ${fmtNum(hm.autoBonusAmt)}원"`
+      : '';
     const bonusCell = hm.bonusAmt > 0
-      ? `<div style="font-weight:700; color:var(--col-asset);">${fmtNum(hm.bonusAmt)}원</div><div style="font-size:10px; color:var(--text-muted);">${hm.bonusPct > 0 ? `기본급 ${hm.bonusPct}%` : '직접입력'}${hm.manualBonus > 0 && hm.bonusPct > 0 ? ' (보정)' : ''}</div>`
+      ? `<div style="font-weight:700; color:var(--col-asset);"${bonusTip}>${fmtNum(hm.bonusAmt)}원</div><div style="font-size:10px; color:var(--text-muted);">${hm.bonusPct > 0 ? bonusBaseTag : '직접입력'}${hm.manualBonus > 0 && hm.bonusPct > 0 ? ' (보정)' : ''}</div>`
       : `<span style="color:var(--text-muted);">-</span>`;
     const plannedCell = hm.hasContract
       ? `<span class="td-main">${fmtNum(hm.totalPlannedComp)}원</span>`
@@ -1185,7 +1198,7 @@ function renderTaxProgressSubAnalysis() {
             </select>
           </div>
           <div class="tax-sal-hist-field">
-            <label>4월 성과금 지급률 (1/n의 %)</label>
+            <label>4월 성과금 지급률 (전년 1/n의 %)</label>
             <input type="number" step="1" min="0" max="2000" id="salHistBonusPctInp" value="${editM.bonusPct > 0 ? editM.bonusPct : ''}" placeholder="예: 150 (150%)" style="text-align:right;" />
           </div>
           <div class="tax-sal-hist-field">
@@ -1205,7 +1218,7 @@ function renderTaxProgressSubAnalysis() {
         <div class="tax-sal-preview-strip" id="salHistPreviewStrip"></div>
 
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
-          <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">성과금은 <strong>(계약연봉 ÷ n) × x%</strong>로 자동 계산되며, 연중 소급 달에도 예상 총급여 기준선이 안정적으로 유지됩니다.</span>
+          <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">성과금은 <strong>전년도 계약연봉의 1/n 기본급 × x%</strong>로 자동 계산되며(전년 미입력 시 당해 기본급 임시 적용), 연중 소급 달에도 예상 총급여 기준선이 안정적으로 유지됩니다.</span>
           <div style="display:flex; gap:6px;">
             ${editEntry ? `<button type="button" class="btn-mini" id="salHistDelCurBtn" style="color:var(--col-expense);">삭제</button>` : ''}
             <button type="button" class="btn-mini accent" id="salHistSaveDetailBtn" style="padding:5px 13px;">${editYStr}년 상세 저장</button>
@@ -1902,7 +1915,9 @@ function renderTaxProgressSubAnalysis() {
       bonusPct: bPct, bonusAmount: bMan, retroMonths: rMo
     }, prevE);
     if (shBonusAmtEl) {
-      shBonusAmtEl.placeholder = mCalc.autoBonusAmt > 0 ? `자동 ${fmtNum(mCalc.autoBonusAmt)}` : '자동 계산';
+      shBonusAmtEl.placeholder = mCalc.autoBonusAmt > 0
+        ? `자동 ${fmtNum(mCalc.autoBonusAmt)} (${mCalc.bonusBaseSource === 'prev' ? `${yr - 1}년기준` : '당해임시'})`
+        : '자동 계산';
     }
     const dynSaveBtn = document.getElementById('salHistSaveDetailBtn');
     if (dynSaveBtn && yr >= 2000 && yr <= 2100) dynSaveBtn.textContent = `${yr}년 상세 저장`;
@@ -1910,9 +1925,16 @@ function renderTaxProgressSubAnalysis() {
       shPrevEl.innerHTML = `<span style="color:var(--text-muted);">${yr}년 계약연봉을 입력하면 1/${divN} 기본급, 성과금(x%), 전년 대비 인상률 및 소급 차액이 자동 계산됩니다.</span>`;
       return;
     }
+    const bonusPrevLabel = mCalc.manualBonus > 0
+      ? `성과금(직접보정) <strong style="color:var(--col-asset);">${fmtNum(mCalc.bonusAmt)}원</strong>`
+      : (mCalc.bonusAmt > 0
+        ? (mCalc.bonusBaseSource === 'prev'
+          ? `성과금(${yr - 1}년 기본급 ${fmtCompact(mCalc.prevBaseUnit)} × ${mCalc.bonusPct}%) <strong style="color:var(--col-asset);">${fmtNum(mCalc.bonusAmt)}원</strong>`
+          : `성과금(당해임시 ${mCalc.bonusPct}% · ${yr - 1}년 미입력) <strong style="color:var(--col-asset);">${fmtNum(mCalc.bonusAmt)}원</strong>`)
+        : '성과금 0원');
     const leftParts = [
       `1/${mCalc.divN} 기본급 <strong style="color:var(--col-teal);">${fmtNum(mCalc.baseUnit)}원</strong>`,
-      mCalc.bonusAmt > 0 ? `성과금(${mCalc.bonusPct > 0 ? `${mCalc.bonusPct}%` : '직접'}) <strong style="color:var(--col-asset);">${fmtNum(mCalc.bonusAmt)}원</strong>` : '성과금 0원',
+      bonusPrevLabel,
       `연간 총보상 <strong style="color:var(--text);">${fmtNum(mCalc.totalPlannedComp)}원</strong>`
     ];
     const rightParts = [];
