@@ -7,15 +7,15 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="자산관리" />
-  <title>가계자산관리앱 v37.56</title>
+  <title>가계자산관리앱 v37.57</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="stylesheet" href="css/01-base.css?v=37.56" />
-  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.56" />
-  <link rel="stylesheet" href="css/03-input-modals.css?v=37.56" />
-  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.56" />
-  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.56" />
-  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.56" />
+  <link rel="stylesheet" href="css/01-base.css?v=37.57" />
+  <link rel="stylesheet" href="css/02-analysis-invest.css?v=37.57" />
+  <link rel="stylesheet" href="css/03-input-modals.css?v=37.57" />
+  <link rel="stylesheet" href="css/04-modern-theme.css?v=37.57" />
+  <link rel="stylesheet" href="css/05-settings-modals.css?v=37.57" />
+  <link rel="stylesheet" href="css/06-income-tax-payroll.css?v=37.57" />
 </head>
 <body>
   <!-- TOP HEADER -->
@@ -29,7 +29,7 @@
       <button id="dateTriggerBtn" class="date-trigger" type="button" title="기준 날짜 선택">
         <span id="headerDateLabel">2026.12</span>
       </button>
-      <span class="version-text">v37.56</span>
+      <span class="version-text">v37.57</span>
     </div>
   </header>
 
@@ -92,6 +92,7 @@
           <div id="expEditBanner" class="edit-mode-banner" style="display:none;">
             <span class="edit-banner-lead"><svg class="inline-ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span id="expEditBannerText">선택한 지출 내역을 수정 중입니다.</span></span>
             <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+              <button type="button" class="btn-mini" id="expToggleProxySettleBtn" style="color:var(--col-teal); border-color:rgba(13,148,136,0.48); font-weight:800;">대리결제 정산</button>
               <button type="button" class="btn-mini" id="expToggleCancelPanelBtn" style="color:var(--col-expense); border-color:rgba(225,29,72,0.45); font-weight:800;">결제취소</button>
               <button type="button" class="btn-mini" id="expCancelEditTopBtn">수정 취소</button>
             </div>
@@ -125,6 +126,69 @@
             <div class="exp-cancel-actions">
               <button type="button" class="btn-outline" id="expUndoCancelBtn" style="display:none; padding:6px 12px; font-size:12px;">취소 해제 (원복)</button>
               <button type="button" class="btn-primary" id="expApplyCancelBtn" style="padding:6px 14px; font-size:12px; background:var(--col-expense); border-color:var(--col-expense);">결제취소 적용</button>
+            </div>
+          </div>
+
+          <div id="expProxySettlePanel" class="exp-cancel-panel" style="display:none; border-color:rgba(13,148,136,0.42); background:color-mix(in srgb, var(--col-teal) 6%, var(--surface));">
+            <div class="exp-cancel-panel-head">
+              <span class="exp-cancel-panel-title" id="expProxySettleTitle" style="color:var(--col-teal);">🤝 대리결제 정산 (인원 분할 · 결제정산 입금)</span>
+              <button type="button" class="btn-mini" id="expCloseProxySettleBtn">닫기</button>
+            </div>
+            <div id="expProxyExistingBox" style="display:none; margin-bottom:8px; padding:6px 9px; border-radius:7px; background:var(--surface-2); border:1px solid var(--border); font-size:11px; color:var(--text-sub); line-height:1.45;"></div>
+            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-bottom:8px;">
+              <span style="font-size:11px; font-weight:800; color:var(--text-sub); margin-right:2px;">분할 인원</span>
+              <button type="button" class="btn-mini exp-proxy-split-btn" data-proxy-n="1">전액 (1명)</button>
+              <button type="button" class="btn-mini exp-proxy-split-btn" data-proxy-n="2">2명 (1/2)</button>
+              <button type="button" class="btn-mini exp-proxy-split-btn" data-proxy-n="3">3명 (2/3)</button>
+              <button type="button" class="btn-mini exp-proxy-split-btn" data-proxy-n="4">4명 (3/4)</button>
+              <button type="button" class="btn-mini exp-proxy-split-btn" data-proxy-n="5">5명 (4/5)</button>
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:700; color:var(--text-muted); margin-left:2px;">
+                직접
+                <input type="number" id="expProxySplitNInput" min="1" max="99" value="2" style="width:52px; height:28px; padding:2px 6px; text-align:center; font-weight:800; font-size:12px; border:1px solid var(--border-strong); border-radius:6px; background:var(--surface); color:var(--text);" />
+                명
+              </label>
+            </div>
+            <div class="exp-cancel-grid">
+              <div class="field">
+                <div class="field-label-row">
+                  <label>정산 입금일</label>
+                  <button type="button" id="expProxyDateTodayBtn" class="mini-today-pill">오늘</button>
+                </div>
+                <button type="button" id="expProxyDateBtn" class="date-wheel-btn compact-date">
+                  <span id="expProxyDateDisplay">26.12.29(화)</span>
+                </button>
+                <input type="hidden" id="expProxyDateVal" />
+              </div>
+              <div class="field">
+                <div class="field-label-row">
+                  <label>정산 실입금액 (원 · 수정 가능)</label>
+                  <button type="button" id="expProxyRecalcAmtBtn" class="mini-today-pill">자동계산</button>
+                </div>
+                <input type="text" inputmode="numeric" data-comma-input="int" id="expProxyAmtInput" placeholder="0" style="text-align:right; font-variant-numeric:tabular-nums; font-weight:800; height:36px;" />
+              </div>
+            </div>
+            <div class="exp-cancel-grid" style="margin-top:7px;">
+              <div class="field">
+                <label>입금 계좌 (통장 · CMA 잔고 + 연동)</label>
+                <select id="expProxyAcctSel" style="height:36px;"></select>
+              </div>
+              <div class="field">
+                <label>정산 사용자 분류 (지출분할 · 결제정산 공통)</label>
+                <select id="expProxyUserSel" style="height:36px;"></select>
+              </div>
+            </div>
+            <div class="field" style="margin-top:7px;">
+              <label>정산 메모 (선택 · 비우면 원본 메모 기준 자동 생성)</label>
+              <input type="text" id="expProxyMemoInput" placeholder="예: 팀 회식 대리결제 정산 (3명 분할)" style="height:34px;" />
+            </div>
+            <label style="display:flex; align-items:center; gap:6px; margin-top:8px; font-size:11.5px; font-weight:700; color:var(--text-sub); cursor:pointer;">
+              <input type="checkbox" id="expProxySplitExpChk" checked style="width:15px; height:15px; accent-color:var(--col-teal);" />
+              <span id="expProxySplitExpLbl">원본 지출을 내 몫(본인)과 대리결제 몫으로 자동 분할·변경</span>
+            </label>
+            <div id="expProxyPreviewTxt" class="exp-cancel-preview" style="margin-top:7px; border-left:3px solid var(--col-teal);"></div>
+            <div class="exp-cancel-actions">
+              <span style="font-size:10.5px; color:var(--text-muted); font-weight:600; flex:1;">수입 [양도·기타소득 › 결제정산] 등록 (연말정산 제외 · 카드대금/실적 합계 유지)</span>
+              <button type="button" class="btn-primary" id="expApplyProxySettleBtn" style="padding:6px 14px; font-size:12px; background:var(--col-teal); border-color:var(--col-teal);">정산 반영하기</button>
             </div>
           </div>
 
@@ -2555,21 +2619,21 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/01-state.js?v=37.56"></script>
-  <script src="js/02-ledger-utils.js?v=37.56"></script>
-  <script src="js/03-dashboard.js?v=37.56"></script>
-  <script src="js/04-analysis.js?v=37.56"></script>
-  <script src="js/05-invest.js?v=37.56"></script>
-  <script src="js/06-input-expense.js?v=37.56"></script>
-  <script src="js/07-input-income-payroll.js?v=37.56"></script>
-  <script src="js/08-input-asset-debt.js?v=37.56"></script>
-  <script src="js/09-input-securities.js?v=37.56"></script>
-  <script src="js/10-settings-cat-acct.js?v=37.56"></script>
-  <script src="js/16-crypto-vault.js?v=37.56"></script>
-  <script src="js/11-settings-user-data.js?v=37.56"></script>
-  <script src="js/13-cashflow.js?v=37.56"></script>
-  <script src="js/14-debt-analysis.js?v=37.56"></script>
-  <script src="js/15-fire-insights.js?v=37.56"></script>
-  <script src="js/12-app-init.js?v=37.56"></script>
+  <script src="js/01-state.js?v=37.57"></script>
+  <script src="js/02-ledger-utils.js?v=37.57"></script>
+  <script src="js/03-dashboard.js?v=37.57"></script>
+  <script src="js/04-analysis.js?v=37.57"></script>
+  <script src="js/05-invest.js?v=37.57"></script>
+  <script src="js/06-input-expense.js?v=37.57"></script>
+  <script src="js/07-input-income-payroll.js?v=37.57"></script>
+  <script src="js/08-input-asset-debt.js?v=37.57"></script>
+  <script src="js/09-input-securities.js?v=37.57"></script>
+  <script src="js/10-settings-cat-acct.js?v=37.57"></script>
+  <script src="js/16-crypto-vault.js?v=37.57"></script>
+  <script src="js/11-settings-user-data.js?v=37.57"></script>
+  <script src="js/13-cashflow.js?v=37.57"></script>
+  <script src="js/14-debt-analysis.js?v=37.57"></script>
+  <script src="js/15-fire-insights.js?v=37.57"></script>
+  <script src="js/12-app-init.js?v=37.57"></script>
 </body>
 </html>

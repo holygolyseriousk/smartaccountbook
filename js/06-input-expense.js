@@ -1762,6 +1762,7 @@ function updateExpCancelPreview() {
 }
 
 function openExpCancelPanel(tx) {
+  if (typeof closeExpProxySettlePanel === 'function') closeExpProxySettlePanel();
   const panel = document.getElementById('expCancelPanel');
   if (!panel || !tx) return;
   const cInfo = getExpenseCancellationInfo(tx);
@@ -1791,6 +1792,7 @@ function resetExpEditMode() {
   editingExpTxId = null;
   document.getElementById('expEditBanner').style.display = 'none';
   closeExpCancelPanel();
+  if (typeof closeExpProxySettlePanel === 'function') closeExpProxySettlePanel();
   document.getElementById('expCancelEditBtn').style.display = 'none';
   document.getElementById('expSubmitBtn').textContent = '내역 저장하기';
   setExpDateValue(getTodayISO());
@@ -1834,6 +1836,13 @@ function startEditExpTx(txId) {
   if (togCancelBtn) {
     togCancelBtn.textContent = cInfoEdit.isCancelled ? '결제취소 관리' : '결제취소';
   }
+  const togProxyBtn = document.getElementById('expToggleProxySettleBtn');
+  if (togProxyBtn) {
+    togProxyBtn.style.display = tx.isVoucherCharge ? 'none' : '';
+    const linkedPrx = typeof getLinkedProxySettlementsForExp === 'function' ? getLinkedProxySettlementsForExp(tx) : [];
+    togProxyBtn.textContent = (tx.isProxySettled || linkedPrx.length > 0) ? '대리결제 정산(추가)' : '대리결제 정산';
+  }
+  if (typeof closeExpProxySettlePanel === 'function') closeExpProxySettlePanel();
   if (cInfoEdit.isCancelled) openExpCancelPanel(tx);
   else closeExpCancelPanel();
   document.getElementById('expCancelEditBtn').style.display = '';
@@ -2096,6 +2105,9 @@ function renderExpRecentLogs() {
         ? `<span class="cancel-pill">결제취소 ${cInfo.cancelDate}</span>`
         : `<span class="cancel-pill partial">부분취소 -${fmtNum(cInfo.cancelAmount)}원 (${cInfo.cancelDate})</span>`)
       : '';
+    const proxyBadge = tx.isProxySettled
+      ? `<span class="voucher-charge-pill" style="background:rgba(13,148,136,0.14); color:var(--col-teal); border-color:rgba(13,148,136,0.35);">정산완료</span>`
+      : '';
     const effNetAmt = cInfo.isCancelled ? Math.max(0, (Number(tx.netAmount) || 0) - cInfo.cancelAmount) : (Number(tx.netAmount) || 0);
     const amtHtml = cInfo.isFullCancel
       ? `<div class="log-amount cancelled-amt">-${fmtNum(tx.netAmount)}원</div>`
@@ -2107,7 +2119,7 @@ function renderExpRecentLogs() {
             <span class="tx-badge" data-quick-exp-cat="${escE(tx.cat1)}" style="background:${getExpenseCatBadgeColor(tx.cat1)}; cursor:pointer;" title="클릭하여 '${escE(tx.cat1)}' 카테고리만 필터">${escE(tx.cat1)}</span>
             <span class="${tx.date === todayIso ? 'log-date-today' : ''}" style="font-size:11px; color:var(--text-muted); font-weight:700;">${escE(tx.date)}</span>
             <strong>${escE(tx.cat2)} › ${escE(tx.cat3)}</strong>
-            <span style="font-size:11px; color:var(--text-muted);">(${escE(tx.user)})</span>${overseasBadge}${vChargeBadge}${cancelBadge}
+            <span style="font-size:11px; color:var(--text-muted);">(${escE(tx.user)})</span>${overseasBadge}${vChargeBadge}${proxyBadge}${cancelBadge}
           </div>
           <div class="log-sub-line">${escE(tx.payInst)} · ${escE(tx.payProd)}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}${tx.memo ? ` | ${escE(tx.memo)}` : ''}</div>
         </div>
@@ -2143,6 +2155,7 @@ function renderExpRecentLogs() {
       editingExpTxId = null;
       document.getElementById('expEditBanner').style.display = 'none';
       closeExpCancelPanel();
+      if (typeof closeExpProxySettlePanel === 'function') closeExpProxySettlePanel();
       document.getElementById('expCancelEditBtn').style.display = 'none';
       document.getElementById('expSubmitBtn').textContent = '내역 저장하기';
       setExpDateValue(getTodayISO());
@@ -2592,5 +2605,461 @@ const openSubBatchFromExpBtnEl = document.getElementById('openSubBatchFromExpBtn
 if (openSubBatchFromExpBtnEl) {
   openSubBatchFromExpBtnEl.addEventListener('click', () => {
     if (typeof openSubscriptionModal === 'function') openSubscriptionModal('batch');
+  });
+}
+
+
+/* ================= PROXY PAYMENT SETTLEMENT ENGINE (v37.57 · 대리결제 분할·정산) ================= */
+const LAST_PROXY_PAYOUT_ACCT_KEY = 'smartview_last_proxy_payout_acct';
+
+function ensureProxySettleIncomeSubcat() {
+  if (!state || !state.categories || !Array.isArray(state.categories.income)) return;
+  const capIncCat = state.categories.income.find(c => c && (c.id === 'inc_4' || c.name === '양도·기타소득'));
+  if (!capIncCat) return;
+  if (!Array.isArray(capIncCat.subcategories)) capIncCat.subcategories = [];
+  if (!capIncCat.subcategories.some(m => m && m.name === '결제정산')) {
+    const etcAt = capIncCat.subcategories.findIndex(m => m && m.name === '기타/중고거래');
+    const subObj = { id: `mid_prx_${Date.now().toString(36)}`, name: '결제정산', items: [] };
+    if (etcAt >= 0) capIncCat.subcategories.splice(etcAt, 0, subObj);
+    else capIncCat.subcategories.push(subObj);
+  }
+}
+
+function resolveDefaultProxyUserName() {
+  const users = Array.isArray(state.users) ? state.users.map(u => String((u && u.name) || '').trim()).filter(Boolean) : [];
+  const exactProxy = users.find(u => u === '대리결제');
+  if (exactProxy) return exactProxy;
+  const likeProxy = users.find(u => /대리/.test(u));
+  if (likeProxy) return likeProxy;
+  const likeBiz = users.find(u => /회사|경비|정산/.test(u));
+  if (likeBiz) return likeBiz;
+  const likeEtc = users.find(u => u === '기타');
+  if (likeEtc) return likeEtc;
+  return '대리결제';
+}
+
+function getLinkedProxySettlementsForExp(tx) {
+  if (!tx) return [];
+  const list = state.incomeTransactions || [];
+  return list.filter(it => {
+    if (!it || !it.isProxySettlement) return false;
+    if (it.sourceProxyExpId && it.sourceProxyExpId === tx.id) return true;
+    if (tx.proxyGroupId && it.proxyGroupId && it.proxyGroupId === tx.proxyGroupId) return true;
+    return false;
+  });
+}
+
+function getEffectiveExpenseNetForProxy(tx) {
+  if (!tx) return 0;
+  const net = Math.max(0, Number(tx.netAmount) || 0);
+  const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false, cancelAmount: 0 };
+  if (cInfo.isCancelled) return Math.max(0, net - (Number(cInfo.cancelAmount) || 0));
+  return net;
+}
+
+function calcProxySettleAmountByN(totalNet, splitN) {
+  const tot = Math.max(0, Math.round(Number(totalNet) || 0));
+  const n = Math.max(1, Math.min(99, Math.round(Number(splitN) || 1)));
+  if (n <= 1) return { splitN: 1, myShare: 0, settleAmt: tot };
+  const myShare = Math.round(tot / n);
+  const settleAmt = Math.max(0, tot - myShare);
+  return { splitN: n, myShare, settleAmt };
+}
+
+function setExpProxyDateValue(iso) {
+  const val = iso || getTodayISO();
+  const vEl = document.getElementById('expProxyDateVal');
+  const dEl = document.getElementById('expProxyDateDisplay');
+  if (vEl) vEl.value = val;
+  if (dEl) dEl.textContent = formatCompactDateDisplay(val);
+  updateExpProxySettlePreview();
+}
+
+function syncExpProxySplitPillUI(activeN) {
+  document.querySelectorAll('.exp-proxy-split-btn').forEach(btn => {
+    const n = Number(btn.dataset.proxyN) || 1;
+    btn.classList.toggle('accent', n === activeN);
+  });
+}
+
+function applyExpProxySplitN(nVal, updateAmtInput = true) {
+  const n = Math.max(1, Math.min(99, Math.round(Number(nVal) || 1)));
+  const nInp = document.getElementById('expProxySplitNInput');
+  if (nInp && Number(nInp.value) !== n) nInp.value = String(n);
+  syncExpProxySplitPillUI(n);
+  if (updateAmtInput && editingExpTxId) {
+    const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+    if (tx) {
+      const effNet = getEffectiveExpenseNetForProxy(tx);
+      const { settleAmt } = calcProxySettleAmountByN(effNet, n);
+      setCommaVal('expProxyAmtInput', settleAmt, false);
+    }
+  }
+  updateExpProxySettlePreview();
+}
+
+function updateExpProxySettlePreview() {
+  const box = document.getElementById('expProxyPreviewTxt');
+  if (!box || !editingExpTxId) return;
+  const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+  if (!tx) return;
+
+  const effNet = getEffectiveExpenseNetForProxy(tx);
+  const splitN = Math.max(1, Math.min(99, Math.round(Number(document.getElementById('expProxySplitNInput')?.value) || 1)));
+  const settleAmt = Math.max(0, parseNum(document.getElementById('expProxyAmtInput')?.value) || 0);
+  const proxyUser = (document.getElementById('expProxyUserSel')?.value || resolveDefaultProxyUserName()).trim();
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const myUser = (tx.user && tx.user !== proxyUser) ? tx.user : primaryUser;
+  const acctVal = (document.getElementById('expProxyAcctSel')?.value || '').trim();
+  const acctLabel = acctVal ? acctVal.replace('|', ' ') : '입금계좌 미지정';
+  const doSplit = !!document.getElementById('expProxySplitExpChk')?.checked;
+  const settleDate = document.getElementById('expProxyDateVal')?.value || getTodayISO();
+  const escP = s => (typeof escapeHtml === 'function' ? escapeHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+
+  const lblEl = document.getElementById('expProxySplitExpLbl');
+  if (lblEl) {
+    lblEl.textContent = (splitN === 1 || settleAmt >= effNet)
+      ? `원본 지출의 사용자를 [${proxyUser}]로 변경 (전액 대리결제 처리)`
+      : `원본 지출을 [${myUser}] 내 몫과 [${proxyUser}] 대리결제 몫으로 자동 분할`;
+  }
+
+  if (!(settleAmt > 0)) {
+    box.innerHTML = `<span style="color:var(--col-expense);">정산 실입금액을 1원 이상 입력하세요.</span>`;
+    return;
+  }
+
+  let expLine = '';
+  if (!doSplit) {
+    expLine = `원본 지출 금액·사용자 유지 (${escP(tx.user || primaryUser)} · ${fmtNum(effNet)}원) · 정산완료 표시만 반영`;
+  } else if (settleAmt >= effNet) {
+    expLine = `<strong>[전액 대리결제]</strong> 원본 지출 사용자 → <strong style="color:var(--col-teal);">${escP(proxyUser)}</strong> 변경 (${fmtNum(effNet)}원 유지)`;
+  } else {
+    const myShare = effNet - settleAmt;
+    expLine = `<strong>[지출 자동 분할]</strong> ${escP(myUser)} <strong>${fmtNum(myShare)}원</strong> + ${escP(proxyUser)} <strong style="color:var(--col-teal);">${fmtNum(settleAmt)}원</strong> (카드대금·실적·혜택 합계 동일)`;
+  }
+
+  const incLine = `<strong>[결제정산 입금]</strong> ${escP(settleDate)} · 양도·기타소득 › 결제정산 <strong style="color:var(--col-income);">+${fmtNum(settleAmt)}원</strong> (${escP(proxyUser)} · ${escP(acctLabel)} · 연말정산 제외)`;
+  box.innerHTML = `<div>${expLine}</div><div style="margin-top:3px;">${incLine}</div>`;
+}
+
+function openExpProxySettlePanel(tx) {
+  const panel = document.getElementById('expProxySettlePanel');
+  if (!panel || !tx) return;
+  if (tx.isVoucherCharge) {
+    showToast('상품권·선불 충전 내역은 대리결제 정산 대상이 아닙니다.');
+    return;
+  }
+  const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false, isFullCancel: false };
+  if (cInfo.isFullCancel) {
+    showToast('전액 결제취소된 내역은 대리결제 정산할 수 없습니다.');
+    return;
+  }
+
+  closeExpCancelPanel();
+  ensureProxySettleIncomeSubcat();
+  panel.style.display = '';
+
+  const effNet = getEffectiveExpenseNetForProxy(tx);
+  const escP = s => (typeof escapeHtml === 'function' ? escapeHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
+
+  // 1. Populate payout account dropdown (banks + CMA)
+  const acctSel = document.getElementById('expProxyAcctSel');
+  if (acctSel) {
+    const liqAccts = typeof getRegisteredLiquidAccounts === 'function' ? getRegisteredLiquidAccounts(true) : [];
+    let lastSavedAcct = '';
+    try { lastSavedAcct = localStorage.getItem(LAST_PROXY_PAYOUT_ACCT_KEY) || ''; } catch (e) {}
+    const hasLast = lastSavedAcct && liqAccts.some(a => `${a.bank}|${a.account}` === lastSavedAcct);
+    const defaultAcct = hasLast
+      ? lastSavedAcct
+      : (() => {
+          const cmaFirst = liqAccts.find(a => a.isSecurities && /CMA/i.test(a.account));
+          if (cmaFirst) return `${cmaFirst.bank}|${cmaFirst.account}`;
+          const nonCash = liqAccts.find(a => a.bank !== '현금');
+          return nonCash ? `${nonCash.bank}|${nonCash.account}` : '';
+        })();
+
+    acctSel.innerHTML = `<option value="">입금 계좌 미지정</option>` + liqAccts.map(a => {
+      const val = `${a.bank}|${a.account}`;
+      const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
+      const balTxt = live ? ` (잔고 ${fmtNum(live.balance)}원)` : '';
+      return `<option value="${escP(val)}"${val === defaultAcct ? ' selected' : ''}>${escP(a.bank)} · ${escP(a.account)}${a.isSecurities ? ' [CMA]' : ''}${balTxt}</option>`;
+    }).join('');
+  }
+
+  // 2. Populate proxy user dropdown
+  const defaultProxyUser = resolveDefaultProxyUserName();
+  const userSel = document.getElementById('expProxyUserSel');
+  if (userSel) {
+    const uNames = [...new Set([...(state.users || []).map(u => String((u && u.name) || '').trim()), defaultProxyUser].filter(Boolean))];
+    userSel.innerHTML = uNames.map(u => `<option value="${escP(u)}"${u === defaultProxyUser ? ' selected' : ''}>${escP(u)}</option>`).join('');
+    userSel.value = defaultProxyUser;
+  }
+
+  // 3. Existing linked settlements info
+  const existingBox = document.getElementById('expProxyExistingBox');
+  const linkedIncs = getLinkedProxySettlementsForExp(tx);
+  const alreadySettledSum = linkedIncs.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+  if (existingBox) {
+    if (linkedIncs.length > 0) {
+      existingBox.style.display = '';
+      const rem = Math.max(0, effNet - alreadySettledSum);
+      const rowsTxt = linkedIncs.map(it => `${escP(it.date)} +${fmtNum(it.amount)}원 (${escP(it.bank ? `${it.bank} ${it.account}` : '계좌미지정')})`).join(' / ');
+      existingBox.innerHTML = `<strong style="color:var(--col-teal);">✓ 기등록 결제정산 ${linkedIncs.length}건 (합계 +${fmtNum(alreadySettledSum)}원${tx.user === defaultProxyUser && rem > 0 ? ` · 미정산 잔액 ${fmtNum(rem)}원` : ''})</strong><br>${rowsTxt}`;
+    } else {
+      existingBox.style.display = 'none';
+      existingBox.innerHTML = '';
+    }
+  }
+
+  // 4. Default split mode & checkbox state
+  const isAlreadyProxyUser = (tx.user || '') === defaultProxyUser;
+  const splitChk = document.getElementById('expProxySplitExpChk');
+  if (splitChk) {
+    splitChk.checked = !isAlreadyProxyUser && !cInfo.isCancelled;
+    splitChk.disabled = !!cInfo.isCancelled;
+  }
+
+  const memoInp = document.getElementById('expProxyMemoInput');
+  if (memoInp) memoInp.value = '';
+
+  const initN = isAlreadyProxyUser ? 1 : 2;
+  setExpProxyDateValue(getTodayISO());
+  applyExpProxySplitN(initN, true);
+
+  // If already proxy user and partially settled previously, default remaining amount
+  if (isAlreadyProxyUser && alreadySettledSum > 0 && effNet > alreadySettledSum) {
+    setCommaVal('expProxyAmtInput', effNet - alreadySettledSum, false);
+    updateExpProxySettlePreview();
+  }
+}
+
+function closeExpProxySettlePanel() {
+  const panel = document.getElementById('expProxySettlePanel');
+  if (panel) panel.style.display = 'none';
+}
+
+const expToggleProxySettleBtnEl = document.getElementById('expToggleProxySettleBtn');
+if (expToggleProxySettleBtnEl) {
+  expToggleProxySettleBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+    if (!tx) return;
+    const panel = document.getElementById('expProxySettlePanel');
+    if (panel && panel.style.display !== 'none') closeExpProxySettlePanel();
+    else openExpProxySettlePanel(tx);
+  });
+}
+
+const expCloseProxySettleBtnEl = document.getElementById('expCloseProxySettleBtn');
+if (expCloseProxySettleBtnEl) expCloseProxySettleBtnEl.addEventListener('click', closeExpProxySettlePanel);
+
+document.querySelectorAll('.exp-proxy-split-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    applyExpProxySplitN(Number(btn.dataset.proxyN) || 1, true);
+  });
+});
+
+const expProxySplitNInputEl = document.getElementById('expProxySplitNInput');
+if (expProxySplitNInputEl) {
+  expProxySplitNInputEl.addEventListener('input', () => {
+    const rawN = parseInt(expProxySplitNInputEl.value, 10);
+    if (Number.isFinite(rawN) && rawN >= 1) {
+      applyExpProxySplitN(Math.min(99, rawN), true);
+    }
+  });
+}
+
+const expProxyDateBtnEl = document.getElementById('expProxyDateBtn');
+if (expProxyDateBtnEl) {
+  expProxyDateBtnEl.addEventListener('click', () => {
+    const cur = document.getElementById('expProxyDateVal')?.value || getTodayISO();
+    openFullDatePicker(cur, iso => setExpProxyDateValue(iso));
+  });
+}
+const expProxyDateTodayBtnEl = document.getElementById('expProxyDateTodayBtn');
+if (expProxyDateTodayBtnEl) expProxyDateTodayBtnEl.addEventListener('click', () => setExpProxyDateValue(getTodayISO()));
+
+const expProxyRecalcAmtBtnEl = document.getElementById('expProxyRecalcAmtBtn');
+if (expProxyRecalcAmtBtnEl) {
+  expProxyRecalcAmtBtnEl.addEventListener('click', () => {
+    const curN = Math.max(1, Math.min(99, Math.round(Number(document.getElementById('expProxySplitNInput')?.value) || 1)));
+    applyExpProxySplitN(curN, true);
+  });
+}
+
+['expProxyAmtInput', 'expProxyAcctSel', 'expProxyUserSel', 'expProxySplitExpChk'].forEach(elId => {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.addEventListener(elId === 'expProxyAmtInput' ? 'input' : 'change', updateExpProxySettlePreview);
+});
+
+const expApplyProxySettleBtnEl = document.getElementById('expApplyProxySettleBtn');
+if (expApplyProxySettleBtnEl) {
+  expApplyProxySettleBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const idx = (state.expenseTransactions || []).findIndex(t => t.id === editingExpTxId);
+    if (idx < 0) return;
+    const tx = state.expenseTransactions[idx];
+    if (tx.isVoucherCharge) {
+      showToast('상품권·선불 충전 내역은 대리결제 정산 대상이 아닙니다.');
+      return;
+    }
+    const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false, isFullCancel: false };
+    if (cInfo.isFullCancel) {
+      showToast('전액 취소된 지출은 정산할 수 없습니다.');
+      return;
+    }
+
+    const effNet = getEffectiveExpenseNetForProxy(tx);
+    const splitN = Math.max(1, Math.min(99, Math.round(Number(document.getElementById('expProxySplitNInput')?.value) || 1)));
+    const settleAmt = Math.round(Math.max(0, parseNum(document.getElementById('expProxyAmtInput')?.value) || 0));
+    if (!(settleAmt > 0)) {
+      showToast('정산 실입금액을 1원 이상 입력하세요.');
+      return;
+    }
+
+    const settleDate = document.getElementById('expProxyDateVal')?.value || getTodayISO();
+    const acctVal = (document.getElementById('expProxyAcctSel')?.value || '').trim();
+    const [payoutBank, payoutAcct] = acctVal ? acctVal.split('|') : ['', ''];
+    const proxyUser = (document.getElementById('expProxyUserSel')?.value || resolveDefaultProxyUserName()).trim() || '대리결제';
+    const doSplit = !!document.getElementById('expProxySplitExpChk')?.checked && !cInfo.isCancelled;
+    const customMemo = (document.getElementById('expProxyMemoInput')?.value || '').trim();
+
+    if (acctVal) {
+      try { localStorage.setItem(LAST_PROXY_PAYOUT_ACCT_KEY, acctVal); } catch (e) {}
+    }
+
+    // Ensure proxyUser exists in state.users if user explicitly picked '대리결제'
+    if (Array.isArray(state.users) && !state.users.some(u => u && u.name === proxyUser)) {
+      state.users.push({ id: `usr_${Date.now().toString(36)}`, name: proxyUser, color: '#0d9488', note: '대리결제 정산용' });
+    }
+    ensureProxySettleIncomeSubcat();
+
+    const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+    const baseMemo = String(tx.memo || '').trim();
+    const baseLabel = baseMemo || [tx.cat2, tx.cat3].filter(Boolean).join(' ') || tx.cat1 || '대리결제';
+    const groupId = tx.proxyGroupId || `prxg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newIncId = `itx_prx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let sourceExpId = tx.id;
+    let actionSummary = '';
+
+    if (doSplit) {
+      if (settleAmt >= effNet) {
+        // 전액 대리결제: 원본 지출의 사용자만 대리결제로 전환 (금액/카드대금/실적/혜택 100% 보존)
+        tx.user = proxyUser;
+        tx.isProxyExpense = true;
+        tx.isProxySettled = true;
+        tx.proxySplitN = 1;
+        tx.proxyGroupId = groupId;
+        sourceExpId = tx.id;
+        actionSummary = `원본 지출 → [${proxyUser}] 전액 전환`;
+      } else {
+        // N명 분할: 원본 지출을 내 몫(본인) + 대리결제 몫 2건으로 정확히 분할 (합계 100% 보존)
+        const origNet = Math.max(0, Number(tx.netAmount) || 0);
+        const origDisc = tx.discountApplied ? Math.max(0, Number(tx.discountAmt) || 0) : 0;
+        const origBen = Math.max(0, Number(tx.benefit) || 0);
+        const origForeign = tx.isOverseas ? Math.max(0, Number(tx.foreignAmt) || 0) : 0;
+
+        const proxyNet = settleAmt;
+        const myNet = origNet - proxyNet;
+        const ratio = origNet > 0 ? (proxyNet / origNet) : 0;
+
+        const proxyDisc = origDisc > 0 ? Math.round(origDisc * ratio) : 0;
+        const myDisc = Math.max(0, origDisc - proxyDisc);
+        const proxyAmt = proxyNet + proxyDisc;
+        const myAmt = myNet + myDisc;
+
+        const proxyBen = origBen > 0 ? Math.round(origBen * ratio) : 0;
+        const myBen = Math.max(0, origBen - proxyBen);
+
+        const proxyForeign = origForeign > 0 ? Number((origForeign * ratio).toFixed(2)) : 0;
+        const myForeign = origForeign > 0 ? Number(Math.max(0, origForeign - proxyForeign).toFixed(2)) : 0;
+
+        const myUser = (tx.user && tx.user !== proxyUser) ? tx.user : primaryUser;
+        const { settleAmt: exactAutoAmt } = calcProxySettleAmountByN(origNet, splitN);
+        const isExactSplit = splitN >= 2 && exactAutoAmt === proxyNet;
+        const myTag = isExactSplit ? `(내 몫 1/${splitN})` : '(내 몫)';
+        const proxyTag = isExactSplit ? `(대리결제 ${splitN - 1}/${splitN})` : '(대리결제)';
+
+        applyExpenseTransactionDelta(tx, -1);
+
+        const proxyTx = JSON.parse(JSON.stringify(tx));
+        proxyTx.id = `etx_prx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        proxyTx.user = proxyUser;
+        proxyTx.amount = proxyAmt;
+        proxyTx.discountAmt = proxyDisc;
+        proxyTx.discountApplied = proxyDisc > 0;
+        proxyTx.netAmount = proxyNet;
+        proxyTx.benefit = proxyBen;
+        proxyTx.benefitAuto = false;
+        if (proxyTx.isOverseas) proxyTx.foreignAmt = proxyForeign;
+        proxyTx.memo = baseMemo ? `${baseMemo} ${proxyTag}` : proxyTag;
+        proxyTx.isProxyExpense = true;
+        proxyTx.isProxySettled = true;
+        proxyTx.proxySplitN = splitN;
+        proxyTx.proxyGroupId = groupId;
+        proxyTx.createdAt = (Number(tx.createdAt) || Date.now()) + 1;
+
+        tx.user = myUser;
+        tx.amount = myAmt;
+        tx.discountAmt = myDisc;
+        tx.discountApplied = myDisc > 0;
+        tx.netAmount = myNet;
+        tx.benefit = myBen;
+        tx.benefitAuto = false;
+        if (tx.isOverseas) tx.foreignAmt = myForeign;
+        tx.memo = baseMemo ? `${baseMemo} ${myTag}` : myTag;
+        tx.proxyGroupId = groupId;
+
+        state.expenseTransactions.splice(idx + 1, 0, proxyTx);
+        applyExpenseTransactionDelta(tx, +1);
+        applyExpenseTransactionDelta(proxyTx, +1);
+        sourceExpId = proxyTx.id;
+        actionSummary = `지출 분할(${myUser} ${fmtNum(myNet)}원 / ${proxyUser} ${fmtNum(proxyNet)}원)`;
+      }
+    } else {
+      tx.isProxySettled = true;
+      tx.proxyGroupId = groupId;
+      sourceExpId = tx.id;
+      actionSummary = `기존 지출 정산완료 표시`;
+    }
+
+    const splitNote = splitN >= 2 ? ` (${splitN}명 분할)` : ' (전액)';
+    const finalIncMemo = customMemo || `[대리결제 정산] ${baseLabel}${splitNote}`;
+
+    if (!Array.isArray(state.incomeTransactions)) state.incomeTransactions = [];
+    state.incomeTransactions.push({
+      id: newIncId,
+      date: settleDate,
+      user: proxyUser,
+      cat1: '양도·기타소득',
+      cat2: '결제정산',
+      bank: payoutBank || '',
+      account: payoutAcct || '',
+      amount: settleAmt,
+      includeTax: false,
+      isProxySettlement: true,
+      sourceProxyExpId: sourceExpId,
+      proxyGroupId: groupId,
+      memo: finalIncMemo,
+      createdAt: Date.now()
+    });
+
+    if (typeof recomputeAllDerivedLedgers === 'function') {
+      recomputeAllDerivedLedgers();
+    } else {
+      recomputeCardInstallmentDebt();
+      if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
+      if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+      if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+      if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
+    }
+
+    saveState();
+    resetExpEditMode();
+    renderAll();
+
+    const acctToast = payoutBank ? ` → ${payoutBank} ${payoutAcct}` : '';
+    showToast(`대리결제 정산 완료: ${actionSummary} · 결제정산 +${fmtNum(settleAmt)}원${acctToast}`, { duration: 4200 });
   });
 }

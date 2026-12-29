@@ -65,7 +65,7 @@ const INCOME_CAT_TREE = {
   '근로소득': ['정기급여', '상여/성과급', '초과/수당', '기타근로'],
   '금융소득': ['배당금', '채권이자', '예적금 이자', 'CMA/RP 이자'],
   '사업소득': ['임대월세', '전월세전환 가상수익', '부업/프리랜서', '관리비정산'],
-  '양도·기타소득': ['증권 매매차익', '부동산 양도차익', '외화 환차익', '세금환급', '기타/중고거래'],
+  '양도·기타소득': ['증권 매매차익', '부동산 양도차익', '외화 환차익', '세금환급', '결제정산', '기타/중고거래'],
   '연금소득': ['국민연금(공적연금)', '연금저축', 'IRP/퇴직연금']
 };
 
@@ -443,7 +443,7 @@ function ensureCategoryHierarchy(targetState) {
       }
     });
   });
-  // v36.86: Ensure '외화 환차익' subcategory exists under '양도·기타소득' (inc_4)
+  // v36.86 / v37.57: Ensure '외화 환차익' & '결제정산' subcategories exist under '양도·기타소득' (inc_4)
   const capIncCat = (targetState.categories.income || []).find(c => c.id === 'inc_4' || c.name === '양도·기타소득');
   if (capIncCat && Array.isArray(capIncCat.subcategories)) {
     if (!capIncCat.subcategories.some(m => m && m.name === '외화 환차익')) {
@@ -451,6 +451,12 @@ function ensureCategoryHierarchy(targetState) {
       const fxSub = { id: mkId('mid'), name: '외화 환차익', items: [] };
       if (insertAt >= 0) capIncCat.subcategories.splice(insertAt, 0, fxSub);
       else capIncCat.subcategories.push(fxSub);
+    }
+    if (!capIncCat.subcategories.some(m => m && m.name === '결제정산')) {
+      const etcAt = capIncCat.subcategories.findIndex(m => m && m.name === '기타/중고거래');
+      const prxSub = { id: mkId('mid'), name: '결제정산', items: [] };
+      if (etcAt >= 0) capIncCat.subcategories.splice(etcAt, 0, prxSub);
+      else capIncCat.subcategories.push(prxSub);
     }
   }
   ensureTaxCategoryRules(targetState);
@@ -1136,7 +1142,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.56'
+        appVersion: 'v37.57'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
