@@ -1186,10 +1186,15 @@ function isCardIncludedInRecommend(prod, instName = '', cardType = '신용카드
 function computeCardRecommendations(ctx) {
   const { dateIso, cat1, cat2, cat3, netAmt, isOverseas, excludeTxId } = ctx;
   const effDate = dateIso || getTodayISO();
-  const [dy, dm] = effDate.split('-').map(Number);
+  const [dy, dm, dd] = effDate.split('-').map(Number);
   const targetY = dy || state.currentYear;
   const targetM = dm || state.currentMonth;
   const targetYM = ymKey(targetY, targetM);
+  const daysInMonth = new Date(targetY, targetM, 0).getDate() || 30;
+  const dayOfMonth = Math.max(1, Math.min(daysInMonth, dd || new Date().getDate()));
+  const remainingDays = Math.max(0, daysInMonth - dayOfMonth);
+  const monthProgressPct = Math.round((dayOfMonth / daysInMonth) * 100);
+  const monthPhase = dayOfMonth >= 21 ? 'late' : (dayOfMonth >= 11 ? 'mid' : 'early');
 
   // Single-pass index of current-month transactions per card (fast even for 10,000+ rows)
   const monthTxsByCard = new Map();
@@ -1318,25 +1323,35 @@ function computeCardRecommendations(ctx) {
 
         let nextTierIdx = -1;
         let nextTier = null;
+        let curMetTier = null;
         for (let i = 0; i < posTiers.length; i++) {
           if (curPerfAmt < Number(posTiers[i].amount)) {
             nextTierIdx = i;
             nextTier = posTiers[i];
             break;
           }
+          curMetTier = posTiers[i];
         }
         const tierGap = nextTier ? Math.max(0, Number(nextTier.amount) - curPerfAmt) : 0;
         const willCrossTier = !!(nextTier && countsForPerf && netAmt > 0 && curPerfAmt + netAmt >= Number(nextTier.amount));
         const progressPct = nextTier && Number(nextTier.amount) > 0 ? Math.min(100, (curPerfAmt / Number(nextTier.amount)) * 100) : 100;
+        const curMetTotalLimit = Number(curMetTier && curMetTier.totalLimit) || 0;
+        const nextTierTotalLimit = Number(nextTier && nextTier.totalLimit) || 0;
+        const nextTierLimitGain = nextTier ? Math.max(0, nextTierTotalLimit - curMetTotalLimit) : 0;
 
+        // v37.70: 월말(21일~말일)로 갈수록 실적 구간 채우기 가중치 강화
+        const lateMult = monthPhase === 'late' ? 1.45 : (monthPhase === 'mid' ? 1.15 : 1.0);
         let perfScore = 0;
         if (countsForPerf && nextTier && tierGap > 0) {
-          perfScore += willCrossTier ? 120000 : 0;
-          perfScore += curPerfAmt > 0 ? 18000 : 0;
-          perfScore += nextTierIdx === 0 ? 10000 : 0;
-          perfScore += Math.round(progressPct * 500);
-          perfScore += Math.max(0, 35000 - Math.round(tierGap / 20));
-          perfScore += Math.round(rankBen * 1.5);
+          let basePerfScore = 0;
+          basePerfScore += willCrossTier ? (monthPhase === 'late' ? 160000 : 120000) : 0;
+          basePerfScore += curPerfAmt > 0 ? 18000 : 0;
+          basePerfScore += nextTierIdx === 0 ? 10000 : 0;
+          basePerfScore += Math.round(progressPct * 500);
+          basePerfScore += Math.max(0, 35000 - Math.round(tierGap / 20));
+          basePerfScore += Math.min(30000, Math.round(nextTierLimitGain * 1.2));
+          basePerfScore += Math.round(rankBen * 1.5);
+          perfScore = Math.round(basePerfScore * lateMult);
         }
 
         candidates.push({
@@ -1347,18 +1362,32 @@ function computeCardRecommendations(ctx) {
           bType,
           bTypeLabel,
           isFixedMode,
+          exemptCardTotalLimit,
           rate,
           fixedAmt,
           actualBen,
           rankBen,
           effRate,
           isSpecificMatch,
+          matchedSvcName: (matchedSvc && matchedSvc.bc && matchedSvc.bc.name) || '',
           benStatusNote,
+          remSvcLimit: Number.isFinite(remSvcLimit) ? remSvcLimit : null,
+          remCardLimit: Number.isFinite(remCardLimit) ? remCardLimit : null,
+          usedMonthCount,
+          monthlyCountLimit,
+          tierMissed: !!tierStatus.missed,
+          tierLabel: tierStatus.label || '',
+          isNoPerf: !!tierStatus.isNoPerf,
+          cardTotalLimit,
+          isBillBasis,
           countsForPerf,
           matchedPerfExcl,
           curPerfAmt,
+          curMetTier,
           nextTier,
           nextTierStep: nextTierIdx >= 0 ? nextTierIdx + 1 : 0,
+          nextTierLimitGain,
+          posTiers: posTiers.map(t => ({ amount: Number(t.amount) || 0, totalLimit: Number(t.totalLimit) || 0 })),
           tierGap,
           willCrossTier,
           progressPct,
@@ -1415,7 +1444,20 @@ function computeCardRecommendations(ctx) {
     }
   }
 
-  return { picks, totalCardCount, excludedCardCount, activeCardCount: candidates.length, targetYM };
+  return {
+    picks,
+    candidates,
+    totalCardCount,
+    excludedCardCount,
+    activeCardCount: candidates.length,
+    targetYM,
+    dateIso: effDate,
+    dayOfMonth,
+    daysInMonth,
+    remainingDays,
+    monthProgressPct,
+    monthPhase
+  };
 }
 
 function renderExpCardRecommendations(ctx) {
@@ -1492,12 +1534,21 @@ function renderExpCardRecommendations(ctx) {
     }).join('')}</div>`;
   }
 
+  const latePhaseBadge = res.monthPhase === 'late'
+    ? `<span class="exp-rec-phase-pill" title="월말 구간(${res.dayOfMonth}일 · 잔여 ${res.remainingDays}일): 실적 구간 채우기 비중 자동 상승">월말 실적집중 D-${res.remainingDays}</span>`
+    : '';
+  const aiIsOpen = typeof isExpCardAiPanelOpen === 'function' && isExpCardAiPanelOpen();
+
   box.innerHTML = `
     <div class="exp-rec-head">
-      <span>✨ 맞춤 카드 추천 <span class="exp-rec-meta">(${res.targetYM} · ${subTitle})</span></span>
-      <button type="button" class="btn-mini" id="expRecManageCardsBtn">추천카드 설정</button>
+      <span>✨ 맞춤 카드 추천 <span class="exp-rec-meta">(${res.targetYM} · ${subTitle})</span>${latePhaseBadge}</span>
+      <div class="exp-rec-head-actions">
+        <button type="button" class="btn-mini exp-rec-ai-trigger-btn ${aiIsOpen ? 'is-open' : ''}" id="expRecAiAnalyzeBtn" title="보유 카드 전체 혜택·월말 실적패턴·예정 고정비를 Gemini AI로 심층 비교">✦ AI 심층분석</button>
+        <button type="button" class="btn-mini" id="expRecManageCardsBtn">추천카드 설정</button>
+      </div>
     </div>
     ${cardsHtml}
+    <div id="expRecAiPanelSlot"></div>
   `;
 
   box.querySelectorAll('.exp-rec-card').forEach(btn => {
@@ -1514,6 +1565,21 @@ function renderExpCardRecommendations(ctx) {
       }
     });
   });
+
+  const aiBtn = box.querySelector('#expRecAiAnalyzeBtn');
+  const aiSlot = box.querySelector('#expRecAiPanelSlot');
+  if (typeof renderExpCardAiPanelInto === 'function' && aiSlot) {
+    renderExpCardAiPanelInto(aiSlot, ctx, res);
+  }
+  if (aiBtn) {
+    aiBtn.addEventListener('click', () => {
+      if (typeof triggerExpCardAiAnalysis === 'function') {
+        triggerExpCardAiAnalysis(ctx, res);
+      } else {
+        showToast('AI 분석 모듈을 불러오는 중입니다. 새로고침 후 다시 시도하세요.');
+      }
+    });
+  }
 
   const cfgBtn = box.querySelector('#expRecManageCardsBtn');
   if (cfgBtn) {
