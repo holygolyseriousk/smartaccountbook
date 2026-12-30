@@ -338,9 +338,9 @@ function renderDashboard() {
   }
 }
 
-/* ================= DASHBOARD ANNUAL GRAPHICAL ANALYSIS (v36.55 · v37.73 대분류 색상 누적) ================= */
+/* ================= DASHBOARD ANNUAL GRAPHICAL ANALYSIS (v36.55 · v37.74 소득 대분류 + 지출 2그룹 누적) ================= */
 let dashAnnualMode = 'cashflow'; // 'cashflow' | 'networth' | 'breakdown'
-let dashAnnualBarStyle = 'stacked'; // 'stacked' (대분류 누적) | 'total' (합계 2색)
+let dashAnnualBarStyle = 'grouped'; // 'grouped' (지출 2그룹 · 기본) | 'stacked' (대분류 전체) | 'total' (합계 2색)
 let dashAnnualHighlightCat = null; // { sec: 'income' | 'expense', name: string } | null
 let dashAnnualYearOverride = null;
 let dashAnnualSelectedMonth = null;
@@ -369,11 +369,24 @@ const DASH_ANNUAL_EXP_COLOR_MAP = {
 const DASH_ANNUAL_EXP_FALLBACK = ['#fb7185', '#fb923c', '#a855f7', '#d97706', '#94a3b8'];
 const DASH_ANNUAL_EXP_ORDER = ['주거/통신', '식비', '교통/차량', '생활/의료', '쇼핑', '여가/취미', '세금/납부'];
 
+// v37.74: 지출 2그룹 묶음 — 하단 '필수·고정' (주거/통신 · 세금/납부 · 생활/의료) vs 상단 '변동·소비' (나머지 전체)
+const DASH_ANNUAL_EXP_ESSENTIAL_SET = new Set(['주거/통신', '세금/납부', '생활/의료']);
+const DASH_ANNUAL_EXP_GROUP_ORDER = ['필수·고정', '변동·소비'];
+const DASH_ANNUAL_EXP_GROUP_META = {
+  '필수·고정': { color: '#64748b', desc: '주거/통신 · 세금/납부 · 생활/의료' },
+  '변동·소비': { color: '#f43f5e', desc: '식비 · 교통/차량 · 여가/취미 · 쇼핑 등' }
+};
+
+function getAnnualExpGroupName(catName) {
+  return DASH_ANNUAL_EXP_ESSENTIAL_SET.has(catName) ? '필수·고정' : '변동·소비';
+}
+
 function getAnnualCatColor(secKey, catName, extraIdx = 0) {
   if (secKey === 'income') {
     if (DASH_ANNUAL_INC_COLOR_MAP[catName]) return DASH_ANNUAL_INC_COLOR_MAP[catName];
     return DASH_ANNUAL_INC_FALLBACK[Math.abs(extraIdx) % DASH_ANNUAL_INC_FALLBACK.length];
   }
+  if (DASH_ANNUAL_EXP_GROUP_META[catName]) return DASH_ANNUAL_EXP_GROUP_META[catName].color;
   if (DASH_ANNUAL_EXP_COLOR_MAP[catName]) return DASH_ANNUAL_EXP_COLOR_MAP[catName];
   return DASH_ANNUAL_EXP_FALLBACK[Math.abs(extraIdx) % DASH_ANNUAL_EXP_FALLBACK.length];
 }
@@ -505,6 +518,7 @@ function computeAnnualDashboardData(targetYear) {
   const expCatList = state.categories.expense || [];
   const incYearTotals = {};
   const expYearTotals = {};
+  const expGroupYearTotals = { '필수·고정': 0, '변동·소비': 0 };
   const monthsData = [];
 
   for (let mo = 1; mo <= 12; mo++) {
@@ -531,12 +545,16 @@ function computeAnnualDashboardData(targetYear) {
     });
 
     const expByCat = {};
+    const expByGroup = { '필수·고정': 0, '변동·소비': 0 };
     let expFromCats = 0;
     expCatList.forEach(c => {
       const ev = Math.max(0, getFilteredCatValue('expense', c, targetYear, mo));
       if (ev > 0) {
         expByCat[c.name] = ev;
         expYearTotals[c.name] = (expYearTotals[c.name] || 0) + ev;
+        const gName = getAnnualExpGroupName(c.name);
+        expByGroup[gName] = (expByGroup[gName] || 0) + ev;
+        expGroupYearTotals[gName] = (expGroupYearTotals[gName] || 0) + ev;
         expFromCats += ev;
       }
     });
@@ -624,6 +642,7 @@ function computeAnnualDashboardData(targetYear) {
       exp,
       incByCat,
       expByCat,
+      expByGroup,
       netSave,
       cashNetSave,
       depSave,
@@ -661,7 +680,16 @@ function computeAnnualDashboardData(targetYear) {
     color: getAnnualCatColor('expense', name, DASH_ANNUAL_EXP_COLOR_MAP[name] ? 0 : expExtraIdx++)
   }));
 
-  // Quarterly aggregation (수입·지출 비교 + 대분류별 합계 + 실제 저축액)
+  const expGroupLegend = DASH_ANNUAL_EXP_GROUP_ORDER
+    .filter(gn => (expGroupYearTotals[gn] || 0) > 0)
+    .map(gn => ({
+      name: gn,
+      total: expGroupYearTotals[gn] || 0,
+      color: DASH_ANNUAL_EXP_GROUP_META[gn].color,
+      desc: DASH_ANNUAL_EXP_GROUP_META[gn].desc
+    }));
+
+  // Quarterly aggregation (수입·지출 비교 + 대분류별/2그룹 합계 + 실제 저축액)
   const quarters = [0, 1, 2, 3].map(qi => {
     const slice = monthsData.slice(qi * 3, qi * 3 + 3);
     const qInc = slice.reduce((s, d) => s + d.inc, 0);
@@ -671,9 +699,11 @@ function computeAnnualDashboardData(targetYear) {
     const qActualSave = slice.reduce((s, d) => s + (Number(d.actualSave) || 0), 0);
     const qIncByCat = {};
     const qExpByCat = {};
+    const qExpByGroup = { '필수·고정': 0, '변동·소비': 0 };
     slice.forEach(d => {
       Object.entries(d.incByCat || {}).forEach(([cn, v]) => { qIncByCat[cn] = (qIncByCat[cn] || 0) + v; });
       Object.entries(d.expByCat || {}).forEach(([cn, v]) => { qExpByCat[cn] = (qExpByCat[cn] || 0) + v; });
+      Object.entries(d.expByGroup || {}).forEach(([gn, v]) => { qExpByGroup[gn] = (qExpByGroup[gn] || 0) + v; });
     });
     return {
       label: `${qi + 1}분기`,
@@ -683,12 +713,13 @@ function computeAnnualDashboardData(targetYear) {
       exp: qExp,
       incByCat: qIncByCat,
       expByCat: qExpByCat,
+      expByGroup: qExpByGroup,
       netSave: qInc - qExp,
       actualSave: qActualSave
     };
   });
 
-  return { targetYear, maxStockMonth, monthsData, expCats, quarters, incLegend, expLegend };
+  return { targetYear, maxStockMonth, monthsData, expCats, quarters, incLegend, expLegend, expGroupLegend };
 }
 
 function buildStackedBarSvgGroup({ clipId, barX, barW, baseY, maxV, plotH, segments, secKey, colLabel, totalVal, isSel, hlCat, rx = 3 }) {
@@ -715,7 +746,7 @@ function buildStackedBarSvgGroup({ clipId, barX, barW, baseY, maxV, plotH, segme
     if (isHlActive) op = isThisHl ? 1.0 : 0.16;
 
     const pct = sumVals > 0 ? ((seg.val / sumVals) * 100).toFixed(1) : '0.0';
-    const segTip = `${colLabel} · ${seg.name}: ${fmtNum(seg.val)}원 (${pct}%)`;
+    const segTip = `${colLabel} · ${seg.name}: ${fmtNum(seg.val)}원 (${pct}%)${seg.detailNote ? ` [${seg.detailNote}]` : ''}`;
     return `<rect x="${barX.toFixed(1)}" y="${segY.toFixed(2)}" width="${barW.toFixed(1)}" height="${segH.toFixed(2)}" fill="${seg.color}" fill-opacity="${op}" stroke="var(--surface)" stroke-width="${isThisHl ? '1.1' : '0.55'}"><title>${_escDash(segTip)}</title></rect>`;
   });
 
@@ -723,11 +754,21 @@ function buildStackedBarSvgGroup({ clipId, barX, barW, baseY, maxV, plotH, segme
   return { defs, rects, topY };
 }
 
+function buildExpGroupDetailNote(expByCatMap, groupName) {
+  const parts = Object.entries(expByCatMap || {})
+    .filter(([cn, v]) => v > 0 && getAnnualExpGroupName(cn) === groupName)
+    .sort((a, b) => b[1] - a[1])
+    .map(([cn, v]) => `${cn} ${fmtCompact(v)}`);
+  return parts.join(' · ');
+}
+
 function buildAnnualCashflowSvg(monthsData, selectedMo, opts = {}) {
-  const barStyle = opts.barStyle || 'stacked';
+  const barStyle = opts.barStyle || 'grouped';
+  const isMultiSeg = barStyle === 'grouped' || barStyle === 'stacked';
   const incLegend = Array.isArray(opts.incLegend) ? opts.incLegend : [];
   const expLegend = Array.isArray(opts.expLegend) ? opts.expLegend : [];
-  const hlCat = (barStyle === 'stacked' && opts.highlightCat) ? opts.highlightCat : null;
+  const expGroupLegend = Array.isArray(opts.expGroupLegend) ? opts.expGroupLegend : [];
+  const hlCat = (isMultiSeg && opts.highlightCat) ? opts.highlightCat : null;
 
   const W = 1120, H = 218, padL = 18, padR = 18, padT = 32, padB = 28;
   const plotW = W - padL - padR;
@@ -762,18 +803,25 @@ function buildAnnualCashflowSvg(monthsData, selectedMo, opts = {}) {
     let incBarsHtml = '';
     let expBarsHtml = '';
 
-    if (barStyle === 'stacked') {
+    if (isMultiSeg) {
       const incSegs = incLegend.map(item => ({
         name: item.name,
         color: item.color,
         isVirtual: !!item.isVirtual,
         val: Math.max(0, Number((d.incByCat || {})[item.name]) || 0)
       })).filter(s => s.val > 0);
-      const expSegs = expLegend.map(item => ({
-        name: item.name,
-        color: item.color,
-        val: Math.max(0, Number((d.expByCat || {})[item.name]) || 0)
-      })).filter(s => s.val > 0);
+      const expSegs = barStyle === 'grouped'
+        ? expGroupLegend.map(item => ({
+            name: item.name,
+            color: item.color,
+            val: Math.max(0, Number((d.expByGroup || {})[item.name]) || 0),
+            detailNote: buildExpGroupDetailNote(d.expByCat, item.name)
+          })).filter(s => s.val > 0)
+        : expLegend.map(item => ({
+            name: item.name,
+            color: item.color,
+            val: Math.max(0, Number((d.expByCat || {})[item.name]) || 0)
+          })).filter(s => s.val > 0);
 
       const incBuilt = buildStackedBarSvgGroup({
         clipId: `cfIncClip_${i}`,
@@ -841,9 +889,10 @@ function buildAnnualCashflowSvg(monthsData, selectedMo, opts = {}) {
 
     let topLabel = '';
     if (hlCat) {
+      const expSrcMap = barStyle === 'grouped' ? (d.expByGroup || {}) : (d.expByCat || {});
       const hlVal = hlCat.sec === 'income'
         ? Math.max(0, Number((d.incByCat || {})[hlCat.name]) || 0)
-        : Math.max(0, Number((d.expByCat || {})[hlCat.name]) || 0);
+        : Math.max(0, Number(expSrcMap[hlCat.name]) || 0);
       if (hlVal > 0) {
         const hlCol = getAnnualCatColor(hlCat.sec, hlCat.name);
         const topAnchorY = Math.min(incTopY, expTopY);
@@ -979,10 +1028,12 @@ function buildAnnualNetWorthSvg(monthsData, selectedMo) {
 }
 
 function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp, hasVirtual = false, opts = {}) {
-  const barStyle = opts.barStyle || 'stacked';
+  const barStyle = opts.barStyle || 'grouped';
+  const isMultiSeg = barStyle === 'grouped' || barStyle === 'stacked';
   const incLegend = Array.isArray(opts.incLegend) ? opts.incLegend : [];
   const expLegend = Array.isArray(opts.expLegend) ? opts.expLegend : [];
-  const hlCat = (barStyle === 'stacked' && opts.highlightCat) ? opts.highlightCat : null;
+  const expGroupLegend = Array.isArray(opts.expGroupLegend) ? opts.expGroupLegend : [];
+  const hlCat = (isMultiSeg && opts.highlightCat) ? opts.highlightCat : null;
 
   const top5 = expCats.slice(0, 5);
   const top5Html = top5.length
@@ -1023,18 +1074,25 @@ function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp, hasVirtual = 
     let qIncBars = '', qExpBars = '';
     let qIncTopY = baseY, qExpTopY = baseY;
 
-    if (barStyle === 'stacked') {
+    if (isMultiSeg) {
       const qIncSegs = incLegend.map(item => ({
         name: item.name,
         color: item.color,
         isVirtual: !!item.isVirtual,
         val: Math.max(0, Number((q.incByCat || {})[item.name]) || 0)
       })).filter(s => s.val > 0);
-      const qExpSegs = expLegend.map(item => ({
-        name: item.name,
-        color: item.color,
-        val: Math.max(0, Number((q.expByCat || {})[item.name]) || 0)
-      })).filter(s => s.val > 0);
+      const qExpSegs = barStyle === 'grouped'
+        ? expGroupLegend.map(item => ({
+            name: item.name,
+            color: item.color,
+            val: Math.max(0, Number((q.expByGroup || {})[item.name]) || 0),
+            detailNote: buildExpGroupDetailNote(q.expByCat, item.name)
+          })).filter(s => s.val > 0)
+        : expLegend.map(item => ({
+            name: item.name,
+            color: item.color,
+            val: Math.max(0, Number((q.expByCat || {})[item.name]) || 0)
+          })).filter(s => s.val > 0);
 
       const qiBuilt = buildStackedBarSvgGroup({
         clipId: `qIncClip_${i}`,
@@ -1108,7 +1166,8 @@ function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp, hasVirtual = 
 
   const styleToggleHtml = `
     <div class="dash-ann-style-seg" title="분기 막대그래프 표시 방식 전환">
-      <button type="button" class="dash-ann-style-btn ${barStyle === 'stacked' ? 'active' : ''}" data-ann-barstyle="stacked">대분류 누적</button>
+      <button type="button" class="dash-ann-style-btn ${barStyle === 'grouped' ? 'active' : ''}" data-ann-barstyle="grouped">지출 2그룹</button>
+      <button type="button" class="dash-ann-style-btn ${barStyle === 'stacked' ? 'active' : ''}" data-ann-barstyle="stacked">대분류 전체</button>
       <button type="button" class="dash-ann-style-btn ${barStyle === 'total' ? 'active' : ''}" data-ann-barstyle="total">합계 2색</button>
     </div>
   `;
@@ -1419,7 +1478,7 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
         </div>
         <div class="dash-ann-detail-card">
           <div class="dash-ann-detail-title">
-            <span style="color:var(--col-expense);">■ ${mo}월 지출 상세 (${expItems.length}건)</span>
+            <span style="color:var(--col-expense);">■ ${mo}월 지출 상세 (${expItems.length}건)${selRow.exp > 0 && selRow.expByGroup ? ` <span style="font-size:10.5px; color:var(--text-muted); font-weight:700;">(필수 ${fmtCompact(selRow.expByGroup['필수·고정'] || 0)} · 소비 ${fmtCompact(selRow.expByGroup['변동·소비'] || 0)})</span>` : ''}</span>
             <span style="color:var(--col-expense);">-${fmtNum(selRow.exp)}원</span>
           </div>
           ${expCatChips ? `<div class="dash-ann-cat-chips">${expCatChips}</div>` : ''}
@@ -1444,10 +1503,11 @@ function renderDashboardAnnualAnalysis() {
 
   const targetYear = dashAnnualYearOverride || Number(state.currentYear) || new Date().getFullYear();
   const data = computeAnnualDashboardData(targetYear);
-  const { monthsData, expCats, quarters, incLegend, expLegend } = data;
-  // Clear highlight if selected category has no data in the current targetYear
+  const { monthsData, expCats, quarters, incLegend, expLegend, expGroupLegend } = data;
+  const activeExpLegend = dashAnnualBarStyle === 'grouped' ? expGroupLegend : expLegend;
+  // Clear highlight if selected category has no data in the current targetYear/style
   if (dashAnnualHighlightCat) {
-    const legPool = dashAnnualHighlightCat.sec === 'income' ? incLegend : expLegend;
+    const legPool = dashAnnualHighlightCat.sec === 'income' ? incLegend : activeExpLegend;
     if (!legPool.some(item => item.name === dashAnnualHighlightCat.name)) {
       dashAnnualHighlightCat = null;
     }
@@ -1544,6 +1604,7 @@ function renderDashboardAnnualAnalysis() {
       barStyle: dashAnnualBarStyle,
       incLegend,
       expLegend,
+      expGroupLegend,
       highlightCat: dashAnnualHighlightCat
     });
   } else {
@@ -1569,30 +1630,32 @@ function renderDashboardAnnualAnalysis() {
         <div class="dash-ann-kpi-sub">총수입 대비 · 수지차액 ${netSaveRate.toFixed(1)}%</div>
       </div>
     `;
-    const isStackedBar = dashAnnualBarStyle === 'stacked';
-    const hlCat = isStackedBar ? dashAnnualHighlightCat : null;
+    const isMultiSegBar = dashAnnualBarStyle === 'grouped' || dashAnnualBarStyle === 'stacked';
+    const hlCat = isMultiSegBar ? dashAnnualHighlightCat : null;
     let stackedLegendHtml = '';
-    if (isStackedBar) {
-      const renderChips = (secKey, list) => list.map(item => {
+    if (isMultiSegBar) {
+      const renderChips = (secKey, list, showDesc = false) => list.map(item => {
         const isAct = hlCat && hlCat.sec === secKey && hlCat.name === item.name;
         const isDim = hlCat && !isAct;
-        return `<button type="button" class="dash-ann-leg-chip ${isAct ? 'is-active' : (isDim ? 'is-dim' : '')}" data-ann-hl-sec="${secKey}" data-ann-hl-name="${_escDash(item.name)}" style="--chip-col:${item.color};" title="${_escDash(item.name)} 연간 ${fmtNum(item.total)}원 · 클릭하여 이 대분류만 강조"><span class="dash-ann-leg-dot" style="background:${item.color};"></span><span>${_escDash(item.name)}</span></button>`;
+        const subDesc = (showDesc && item.desc) ? ` <span style="font-size:9.5px; color:var(--text-muted); font-weight:600;">(${_escDash(item.desc)})</span>` : '';
+        return `<button type="button" class="dash-ann-leg-chip ${isAct ? 'is-active' : (isDim ? 'is-dim' : '')}" data-ann-hl-sec="${secKey}" data-ann-hl-name="${_escDash(item.name)}" style="--chip-col:${item.color};" title="${_escDash(item.name)}${item.desc ? ` (${_escDash(item.desc)})` : ''} · 연간 ${fmtNum(item.total)}원 · 클릭하여 강조"><span class="dash-ann-leg-dot" style="background:${item.color};"></span><span>${_escDash(item.name)}${subDesc}</span></button>`;
       }).join('');
 
       let hlBannerHtml = '';
       if (hlCat) {
-        const legArr = hlCat.sec === 'income' ? incLegend : expLegend;
+        const legArr = hlCat.sec === 'income' ? incLegend : activeExpLegend;
         const matchedItem = legArr.find(x => x.name === hlCat.name);
         const hlCol = matchedItem ? matchedItem.color : getAnnualCatColor(hlCat.sec, hlCat.name);
         const hlYrSum = matchedItem ? matchedItem.total : 0;
         const hlMoAvg = Math.round(hlYrSum / 12);
         const baseTot = hlCat.sec === 'income' ? (totCashInc + totVirt) : totExp;
         const hlShare = baseTot > 0 ? ((hlYrSum / baseTot) * 100).toFixed(1) : '0.0';
+        const hlDesc = (matchedItem && matchedItem.desc) ? ` <span style="font-size:10px; color:var(--text-muted); font-weight:600;">(${_escDash(matchedItem.desc)})</span>` : '';
         hlBannerHtml = `
           <div class="dash-ann-hl-banner" style="--hl-col:${hlCol};">
             <span>
               <span class="dash-ann-leg-dot" style="background:${hlCol}; display:inline-block; margin-right:5px; vertical-align:middle;"></span>
-              <strong>${hlCat.sec === 'income' ? '수입' : '지출'} › ${_escDash(hlCat.name)}</strong> 집중 보기 ·
+              <strong>${hlCat.sec === 'income' ? '수입' : '지출'} › ${_escDash(hlCat.name)}</strong>${hlDesc} 집중 보기 ·
               연간 <strong>${fmtNum(hlYrSum)}원</strong> (비중 ${hlShare}% · 월평균 ${fmtNum(hlMoAvg)}원)
             </span>
             <button type="button" class="btn-mini" id="dashAnnClearHlBtn">강조 해제 ✕</button>
@@ -1602,25 +1665,26 @@ function renderDashboardAnnualAnalysis() {
 
       stackedLegendHtml = `
         <div class="dash-ann-cat-legend-wrap">
-          ${incLegend.length ? `<div class="dash-ann-cat-legend-row"><span class="dash-ann-cat-legend-lbl" style="color:var(--col-income);">수입</span>${renderChips('income', incLegend)}<span style="margin-left:auto; display:inline-flex; align-items:center; gap:4px; font-size:10.5px; font-weight:700; color:var(--col-purple);"><span class="dash-legend-dot" style="background:var(--col-purple); border-radius:999px;"></span>실제 저축</span></div>` : ''}
-          ${expLegend.length ? `<div class="dash-ann-cat-legend-row"><span class="dash-ann-cat-legend-lbl" style="color:var(--col-expense);">지출</span>${renderChips('expense', expLegend)}</div>` : ''}
+          ${incLegend.length ? `<div class="dash-ann-cat-legend-row"><span class="dash-ann-cat-legend-lbl" style="color:var(--col-income);">수입</span>${renderChips('income', incLegend, false)}<span style="margin-left:auto; display:inline-flex; align-items:center; gap:4px; font-size:10.5px; font-weight:700; color:var(--col-purple);"><span class="dash-legend-dot" style="background:var(--col-purple); border-radius:999px;"></span>실제 저축</span></div>` : ''}
+          ${activeExpLegend.length ? `<div class="dash-ann-cat-legend-row"><span class="dash-ann-cat-legend-lbl" style="color:var(--col-expense);">지출</span>${renderChips('expense', activeExpLegend, dashAnnualBarStyle === 'grouped')}</div>` : ''}
         </div>
         ${hlBannerHtml}
       `;
     }
 
     const styleToggleHtml = `
-      <div class="dash-ann-style-seg" title="대분류별 누적 색상과 합계 2색 전환">
-        <button type="button" class="dash-ann-style-btn ${isStackedBar ? 'active' : ''}" data-ann-barstyle="stacked">대분류 누적</button>
-        <button type="button" class="dash-ann-style-btn ${!isStackedBar ? 'active' : ''}" data-ann-barstyle="total">합계 2색</button>
+      <div class="dash-ann-style-seg" title="지출 2그룹(필수·변동) / 대분류 전체 / 합계 2색 전환">
+        <button type="button" class="dash-ann-style-btn ${dashAnnualBarStyle === 'grouped' ? 'active' : ''}" data-ann-barstyle="grouped">지출 2그룹</button>
+        <button type="button" class="dash-ann-style-btn ${dashAnnualBarStyle === 'stacked' ? 'active' : ''}" data-ann-barstyle="stacked">대분류 전체</button>
+        <button type="button" class="dash-ann-style-btn ${dashAnnualBarStyle === 'total' ? 'active' : ''}" data-ann-barstyle="total">합계 2색</button>
       </div>
     `;
 
     chartBodyHtml = `
       <div class="dash-annual-chart-box">
         <div class="dash-annual-legend">
-          ${isStackedBar
-            ? `<span style="font-size:11px; color:var(--text-muted); font-weight:600;">대분류 칩 클릭 시 해당 항목만 강조 · 월 막대 클릭 시 상세 확인</span>`
+          ${isMultiSegBar
+            ? `<span style="font-size:11px; color:var(--text-muted); font-weight:600;">${dashAnnualBarStyle === 'grouped' ? '수입 대분류 + 지출 2그룹(필수·변동) · 칩 클릭 시 강조' : '수입·지출 대분류 전체 · 칩 클릭 시 강조'}</span>`
             : `<div class="dash-legend-items">
                 <span><span class="dash-legend-dot" style="background:var(--col-income);"></span>월 수입</span>
                 ${hasVirtual ? `<span><span class="dash-legend-dot" style="background:var(--col-debt); opacity:0.82;"></span>가상수익 (장부)</span>` : ''}
@@ -1631,7 +1695,7 @@ function renderDashboardAnnualAnalysis() {
           ${styleToggleHtml}
         </div>
         ${stackedLegendHtml}
-        ${buildAnnualCashflowSvg(monthsData, selMo, { barStyle: dashAnnualBarStyle, incLegend, expLegend, highlightCat: hlCat })}
+        ${buildAnnualCashflowSvg(monthsData, selMo, { barStyle: dashAnnualBarStyle, incLegend, expLegend, expGroupLegend, highlightCat: hlCat })}
       </div>
     `;
   }
@@ -1669,7 +1733,8 @@ function renderDashboardAnnualAnalysis() {
 
   host.querySelectorAll('[data-ann-barstyle]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const nextStyle = btn.dataset.annBarstyle === 'total' ? 'total' : 'stacked';
+      const raw = btn.dataset.annBarstyle;
+      const nextStyle = (raw === 'total' || raw === 'stacked' || raw === 'grouped') ? raw : 'grouped';
       if (dashAnnualBarStyle !== nextStyle) {
         dashAnnualBarStyle = nextStyle;
         if (nextStyle === 'total') dashAnnualHighlightCat = null;
