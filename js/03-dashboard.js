@@ -338,10 +338,57 @@ function renderDashboard() {
   }
 }
 
-/* ================= DASHBOARD ANNUAL GRAPHICAL ANALYSIS (v36.55) ================= */
+/* ================= DASHBOARD ANNUAL GRAPHICAL ANALYSIS (v36.55 · v37.73 대분류 색상 누적) ================= */
 let dashAnnualMode = 'cashflow'; // 'cashflow' | 'networth' | 'breakdown'
+let dashAnnualBarStyle = 'stacked'; // 'stacked' (대분류 누적) | 'total' (합계 2색)
+let dashAnnualHighlightCat = null; // { sec: 'income' | 'expense', name: string } | null
 let dashAnnualYearOverride = null;
 let dashAnnualSelectedMonth = null;
+
+// 소득(한색 계열 5색) · 지출(난색/대비 계열 7색) 대분류 고정 팔레트 및 하단 기준선 정렬 순서
+const DASH_ANNUAL_INC_COLOR_MAP = {
+  '근로소득': '#10b981',
+  '사업소득': '#14b8a6',
+  '금융소득': '#0ea5e9',
+  '연금소득': '#06b6d4',
+  '양도·기타소득': '#3b82f6',
+  '가상수익': '#f59e0b'
+};
+const DASH_ANNUAL_INC_FALLBACK = ['#22c55e', '#0284c7', '#0d9488', '#6366f1', '#38bdf8'];
+const DASH_ANNUAL_INC_ORDER = ['근로소득', '사업소득', '금융소득', '연금소득', '양도·기타소득', '가상수익'];
+
+const DASH_ANNUAL_EXP_COLOR_MAP = {
+  '주거/통신': '#64748b',
+  '식비': '#f43f5e',
+  '교통/차량': '#f97316',
+  '생활/의료': '#ec4899',
+  '쇼핑': '#eab308',
+  '여가/취미': '#8b5cf6',
+  '세금/납부': '#dc2626'
+};
+const DASH_ANNUAL_EXP_FALLBACK = ['#fb7185', '#fb923c', '#a855f7', '#d97706', '#94a3b8'];
+const DASH_ANNUAL_EXP_ORDER = ['주거/통신', '식비', '교통/차량', '생활/의료', '쇼핑', '여가/취미', '세금/납부'];
+
+function getAnnualCatColor(secKey, catName, extraIdx = 0) {
+  if (secKey === 'income') {
+    if (DASH_ANNUAL_INC_COLOR_MAP[catName]) return DASH_ANNUAL_INC_COLOR_MAP[catName];
+    return DASH_ANNUAL_INC_FALLBACK[Math.abs(extraIdx) % DASH_ANNUAL_INC_FALLBACK.length];
+  }
+  if (DASH_ANNUAL_EXP_COLOR_MAP[catName]) return DASH_ANNUAL_EXP_COLOR_MAP[catName];
+  return DASH_ANNUAL_EXP_FALLBACK[Math.abs(extraIdx) % DASH_ANNUAL_EXP_FALLBACK.length];
+}
+
+function sortAnnualCatNames(secKey, names) {
+  const orderRef = secKey === 'income' ? DASH_ANNUAL_INC_ORDER : DASH_ANNUAL_EXP_ORDER;
+  return names.slice().sort((a, b) => {
+    const ia = orderRef.indexOf(a);
+    const ib = orderRef.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return a === '가상수익' ? 1 : -1;
+    if (ib >= 0) return b === '가상수익' ? -1 : 1;
+    return a.localeCompare(b, 'ko');
+  });
+}
 
 // v37.35: 연간 실제 저축액 월별 집계 (예적금 순납입 + 개인연금 순입금 · 회사 퇴직연금 DC 및 퇴직금 전용 IRP 제외)
 function isEmployerRetirementAccount(accInfo, tx = null) {
@@ -453,13 +500,55 @@ function computeAnnualDashboardData(targetYear) {
 
   const maxStockMonth = targetYear < curY ? 12 : (targetYear === curY ? curM : 0);
   const { depByMo, penByMo } = computeAnnualActualSavingsByMonth(targetYear);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const incCatList = state.categories.income || [];
+  const expCatList = state.categories.expense || [];
+  const incYearTotals = {};
+  const expYearTotals = {};
   const monthsData = [];
 
   for (let mo = 1; mo <= 12; mo++) {
+    const ymStr = ymKey(targetYear, mo);
+    const virtByCat = {};
+    (state.virtualIncomeTransactions || []).forEach(v => {
+      if (!v || !(v.date || '').startsWith(ymStr)) return;
+      if (ufActive && !isUserSelected(v.user || primaryUser)) return;
+      const cn = v.cat1 || '사업소득';
+      virtByCat[cn] = (virtByCat[cn] || 0) + (Number(v.amount) || 0);
+    });
+
+    const incByCat = {};
+    let cashIncFromCats = 0;
+    incCatList.forEach(c => {
+      const rawV = Math.max(0, getFilteredCatValue('income', c, targetYear, mo));
+      const vSub = Math.max(0, virtByCat[c.name] || 0);
+      const netCashV = Math.max(0, rawV - vSub);
+      if (netCashV > 0) {
+        incByCat[c.name] = netCashV;
+        incYearTotals[c.name] = (incYearTotals[c.name] || 0) + netCashV;
+        cashIncFromCats += netCashV;
+      }
+    });
+
+    const expByCat = {};
+    let expFromCats = 0;
+    expCatList.forEach(c => {
+      const ev = Math.max(0, getFilteredCatValue('expense', c, targetYear, mo));
+      if (ev > 0) {
+        expByCat[c.name] = ev;
+        expYearTotals[c.name] = (expYearTotals[c.name] || 0) + ev;
+        expFromCats += ev;
+      }
+    });
+
     const inc = getFilteredSectionTotal('income', targetYear, mo);
     const virtInc = ufActive
       ? getFilteredVirtualIncomeForMonth(targetYear, mo)
       : (typeof getVirtualIncomeForMonth === 'function' ? getVirtualIncomeForMonth(targetYear, mo) : 0);
+    if (virtInc > 0) {
+      incByCat['가상수익'] = virtInc;
+      incYearTotals['가상수익'] = (incYearTotals['가상수익'] || 0) + virtInc;
+    }
     const cashInc = Math.max(0, inc - virtInc);
     const exp = getFilteredSectionTotal('expense', targetYear, mo);
     const netSave = inc - exp; // 수지차액 (수입 - 지출 산식 유지)
@@ -533,6 +622,8 @@ function computeAnnualDashboardData(targetYear) {
       virtInc,
       cashInc,
       exp,
+      incByCat,
+      expByCat,
       netSave,
       cashNetSave,
       depSave,
@@ -553,7 +644,24 @@ function computeAnnualDashboardData(targetYear) {
     return { name: c.name, total: yrSum };
   }).filter(x => x.total > 0).sort((a, b) => b.total - a.total);
 
-  // Quarterly aggregation (수입·지출 비교 + 실제 저축액)
+  // Active major-category metadata (ordered bottom-to-top, with fixed cool/warm palette)
+  const incLegendNames = sortAnnualCatNames('income', Object.keys(incYearTotals).filter(k => incYearTotals[k] > 0));
+  const expLegendNames = sortAnnualCatNames('expense', Object.keys(expYearTotals).filter(k => expYearTotals[k] > 0));
+  let incExtraIdx = 0;
+  const incLegend = incLegendNames.map(name => ({
+    name,
+    total: incYearTotals[name] || 0,
+    isVirtual: name === '가상수익',
+    color: getAnnualCatColor('income', name, DASH_ANNUAL_INC_COLOR_MAP[name] ? 0 : incExtraIdx++)
+  }));
+  let expExtraIdx = 0;
+  const expLegend = expLegendNames.map(name => ({
+    name,
+    total: expYearTotals[name] || 0,
+    color: getAnnualCatColor('expense', name, DASH_ANNUAL_EXP_COLOR_MAP[name] ? 0 : expExtraIdx++)
+  }));
+
+  // Quarterly aggregation (수입·지출 비교 + 대분류별 합계 + 실제 저축액)
   const quarters = [0, 1, 2, 3].map(qi => {
     const slice = monthsData.slice(qi * 3, qi * 3 + 3);
     const qInc = slice.reduce((s, d) => s + d.inc, 0);
@@ -561,22 +669,67 @@ function computeAnnualDashboardData(targetYear) {
     const qCashInc = slice.reduce((s, d) => s + (Number(d.cashInc) || 0), 0);
     const qExp = slice.reduce((s, d) => s + d.exp, 0);
     const qActualSave = slice.reduce((s, d) => s + (Number(d.actualSave) || 0), 0);
+    const qIncByCat = {};
+    const qExpByCat = {};
+    slice.forEach(d => {
+      Object.entries(d.incByCat || {}).forEach(([cn, v]) => { qIncByCat[cn] = (qIncByCat[cn] || 0) + v; });
+      Object.entries(d.expByCat || {}).forEach(([cn, v]) => { qExpByCat[cn] = (qExpByCat[cn] || 0) + v; });
+    });
     return {
       label: `${qi + 1}분기`,
       inc: qInc,
       virtInc: qVirt,
       cashInc: qCashInc,
       exp: qExp,
+      incByCat: qIncByCat,
+      expByCat: qExpByCat,
       netSave: qInc - qExp,
       actualSave: qActualSave
     };
   });
 
-  return { targetYear, maxStockMonth, monthsData, expCats, quarters };
+  return { targetYear, maxStockMonth, monthsData, expCats, quarters, incLegend, expLegend };
 }
 
-function buildAnnualCashflowSvg(monthsData, selectedMo) {
-  const W = 1120, H = 214, padL = 18, padR = 18, padT = 32, padB = 28;
+function buildStackedBarSvgGroup({ clipId, barX, barW, baseY, maxV, plotH, segments, secKey, colLabel, totalVal, isSel, hlCat, rx = 3 }) {
+  const posSegs = (segments || []).filter(s => s.val > 0);
+  if (!posSegs.length || !(totalVal > 0)) return { defs: '', rects: '', topY: baseY };
+
+  const totalH = Math.max(2, (totalVal / maxV) * plotH);
+  const topY = baseY - totalH;
+  const sumVals = posSegs.reduce((s, x) => s + x.val, 0) || totalVal;
+
+  const defs = `<clipPath id="${clipId}"><rect x="${barX.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${totalH.toFixed(1)}" rx="${rx}"/></clipPath>`;
+
+  let curBottom = baseY;
+  const rectsArr = posSegs.map((seg, idx) => {
+    const isLast = idx === posSegs.length - 1;
+    const segH = isLast ? Math.max(0.8, curBottom - topY) : Math.max(0.8, (seg.val / sumVals) * totalH);
+    const segY = isLast ? topY : (curBottom - segH);
+    curBottom = segY;
+
+    const isHlActive = !!hlCat;
+    const isThisHl = isHlActive && hlCat.sec === secKey && hlCat.name === seg.name;
+    let op = isSel ? 0.96 : 0.84;
+    if (seg.isVirtual) op = isSel ? 0.86 : 0.70;
+    if (isHlActive) op = isThisHl ? 1.0 : 0.16;
+
+    const pct = sumVals > 0 ? ((seg.val / sumVals) * 100).toFixed(1) : '0.0';
+    const segTip = `${colLabel} · ${seg.name}: ${fmtNum(seg.val)}원 (${pct}%)`;
+    return `<rect x="${barX.toFixed(1)}" y="${segY.toFixed(2)}" width="${barW.toFixed(1)}" height="${segH.toFixed(2)}" fill="${seg.color}" fill-opacity="${op}" stroke="var(--surface)" stroke-width="${isThisHl ? '1.1' : '0.55'}"><title>${_escDash(segTip)}</title></rect>`;
+  });
+
+  const rects = `<g clip-path="url(#${clipId})">${rectsArr.join('')}</g>`;
+  return { defs, rects, topY };
+}
+
+function buildAnnualCashflowSvg(monthsData, selectedMo, opts = {}) {
+  const barStyle = opts.barStyle || 'stacked';
+  const incLegend = Array.isArray(opts.incLegend) ? opts.incLegend : [];
+  const expLegend = Array.isArray(opts.expLegend) ? opts.expLegend : [];
+  const hlCat = (barStyle === 'stacked' && opts.highlightCat) ? opts.highlightCat : null;
+
+  const W = 1120, H = 218, padL = 18, padR = 18, padT = 32, padB = 28;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const colW = plotW / 12;
@@ -591,22 +744,93 @@ function buildAnnualCashflowSvg(monthsData, selectedMo) {
     return `<line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>`;
   }).join('');
 
+  const clipDefs = [];
   const savePts = [];
   const colsHtml = monthsData.map((d, i) => {
     const cx = padL + colW * i + colW / 2;
     const isSel = d.month === selectedMo;
-    const barW = Math.min(18, colW * 0.28);
+    const barW = Math.min(20, colW * 0.30);
 
     const cashVal = Math.max(0, Number(d.cashInc) || 0);
     const virtVal = Math.max(0, Number(d.virtInc) || 0);
     const incTot = cashVal + virtVal;
-    const cashH = cashVal > 0 ? Math.max(2, (cashVal / maxV) * plotH) : 0;
-    const virtH = virtVal > 0 ? Math.max(2, (virtVal / maxV) * plotH) : 0;
-    const expH = d.exp > 0 ? Math.max(2, (d.exp / maxV) * plotH) : 0;
-    const cashY = baseY - cashH;
-    const virtY = cashY - virtH;
-    const incTopY = virtH > 0 ? virtY : cashY;
-    const expY = baseY - expH;
+    const incBarX = cx - barW - 1.5;
+    const expBarX = cx + 1.5;
+
+    let incTopY = baseY;
+    let expTopY = baseY;
+    let incBarsHtml = '';
+    let expBarsHtml = '';
+
+    if (barStyle === 'stacked') {
+      const incSegs = incLegend.map(item => ({
+        name: item.name,
+        color: item.color,
+        isVirtual: !!item.isVirtual,
+        val: Math.max(0, Number((d.incByCat || {})[item.name]) || 0)
+      })).filter(s => s.val > 0);
+      const expSegs = expLegend.map(item => ({
+        name: item.name,
+        color: item.color,
+        val: Math.max(0, Number((d.expByCat || {})[item.name]) || 0)
+      })).filter(s => s.val > 0);
+
+      const incBuilt = buildStackedBarSvgGroup({
+        clipId: `cfIncClip_${i}`,
+        barX: incBarX,
+        barW,
+        baseY,
+        maxV,
+        plotH,
+        segments: incSegs,
+        secKey: 'income',
+        colLabel: d.label,
+        totalVal: incTot,
+        isSel,
+        hlCat,
+        rx: 3
+      });
+      const expBuilt = buildStackedBarSvgGroup({
+        clipId: `cfExpClip_${i}`,
+        barX: expBarX,
+        barW,
+        baseY,
+        maxV,
+        plotH,
+        segments: expSegs,
+        secKey: 'expense',
+        colLabel: d.label,
+        totalVal: d.exp,
+        isSel,
+        hlCat,
+        rx: 3
+      });
+      if (incBuilt.defs) clipDefs.push(incBuilt.defs);
+      if (expBuilt.defs) clipDefs.push(expBuilt.defs);
+      incBarsHtml = incBuilt.rects;
+      expBarsHtml = expBuilt.rects;
+      incTopY = incBuilt.topY;
+      expTopY = expBuilt.topY;
+    } else {
+      const cashH = cashVal > 0 ? Math.max(2, (cashVal / maxV) * plotH) : 0;
+      const virtH = virtVal > 0 ? Math.max(2, (virtVal / maxV) * plotH) : 0;
+      const expH = d.exp > 0 ? Math.max(2, (d.exp / maxV) * plotH) : 0;
+      const cashY = baseY - cashH;
+      const virtY = cashY - virtH;
+      incTopY = virtH > 0 ? virtY : cashY;
+      expTopY = baseY - expH;
+
+      const cashRect = cashH > 0
+        ? `<rect x="${incBarX.toFixed(1)}" y="${cashY.toFixed(1)}" width="${barW.toFixed(1)}" height="${cashH.toFixed(1)}" rx="${virtH > 0 ? '1.5' : '3'}" fill="var(--col-income)" fill-opacity="${isSel ? '0.95' : '0.80'}"/>`
+        : '';
+      const virtRect = virtH > 0
+        ? `<rect x="${incBarX.toFixed(1)}" y="${virtY.toFixed(1)}" width="${barW.toFixed(1)}" height="${virtH.toFixed(1)}" rx="3" fill="var(--col-debt)" fill-opacity="${isSel ? '0.88' : '0.68'}"/>`
+        : '';
+      incBarsHtml = `${cashRect}${virtRect}`;
+      expBarsHtml = expH > 0
+        ? `<rect x="${expBarX.toFixed(1)}" y="${expTopY.toFixed(1)}" width="${barW.toFixed(1)}" height="${expH.toFixed(1)}" rx="3" fill="var(--col-expense)" fill-opacity="${isSel ? '0.95' : '0.78'}"/>`
+        : '';
+    }
 
     const saveY = yScale(Math.max(0, d.actualSave));
     savePts.push({ x: cx, y: saveY, d });
@@ -616,7 +840,16 @@ function buildAnnualCashflowSvg(monthsData, selectedMo) {
       : '';
 
     let topLabel = '';
-    if (incTot > 0 || d.exp > 0) {
+    if (hlCat) {
+      const hlVal = hlCat.sec === 'income'
+        ? Math.max(0, Number((d.incByCat || {})[hlCat.name]) || 0)
+        : Math.max(0, Number((d.expByCat || {})[hlCat.name]) || 0);
+      if (hlVal > 0) {
+        const hlCol = getAnnualCatColor(hlCat.sec, hlCat.name);
+        const topAnchorY = Math.min(incTopY, expTopY);
+        topLabel = `<text x="${cx.toFixed(1)}" y="${Math.max(12, topAnchorY - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="${hlCol}">${fmtCompact(hlVal)}</text>`;
+      }
+    } else if (incTot > 0 || d.exp > 0) {
       if (incTot >= d.exp) {
         const mainY = Math.max(19, incTopY - 4);
         const virtLbl = virtVal > 0
@@ -624,7 +857,7 @@ function buildAnnualCashflowSvg(monthsData, selectedMo) {
           : '';
         topLabel = `${virtLbl}<text x="${cx.toFixed(1)}" y="${mainY.toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isSel ? '800' : '600'}" fill="${isSel ? 'var(--text)' : 'var(--text-muted)'}">${fmtCompact(cashVal)}</text>`;
       } else {
-        topLabel = `<text x="${cx.toFixed(1)}" y="${Math.max(12, expY - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isSel ? '800' : '600'}" fill="${isSel ? 'var(--text)' : 'var(--text-muted)'}">${fmtCompact(d.exp)}</text>`;
+        topLabel = `<text x="${cx.toFixed(1)}" y="${Math.max(12, expTopY - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isSel ? '800' : '600'}" fill="${isSel ? 'var(--text)' : 'var(--text-muted)'}">${fmtCompact(d.exp)}</text>`;
       }
     }
 
@@ -632,37 +865,30 @@ function buildAnnualCashflowSvg(monthsData, selectedMo) {
     const actTxt = `${d.actualSave >= 0 ? '+' : '-'}${fmtNum(Math.abs(d.actualSave))}원`;
     const tipTxt = `${d.label} · 실수입 ${fmtNum(cashVal)}원${virtVal > 0 ? ` (+가상 ${fmtNum(virtVal)}원)` : ''} · 지출 ${fmtNum(d.exp)}원 · 수지차액 ${diffTxt} · 실제저축 ${actTxt} (예적금 ${fmtCompact(d.depSave)} + 개인연금 ${fmtCompact(d.penSave)})`;
 
-    const barX = (cx - barW - 1.5).toFixed(1);
-    const cashRect = cashH > 0
-      ? `<rect x="${barX}" y="${cashY.toFixed(1)}" width="${barW.toFixed(1)}" height="${cashH.toFixed(1)}" rx="${virtH > 0 ? '1.5' : '3'}" fill="var(--col-income)" fill-opacity="${isSel ? '0.95' : '0.80'}"/>`
-      : '';
-    const virtRect = virtH > 0
-      ? `<rect x="${barX}" y="${virtY.toFixed(1)}" width="${barW.toFixed(1)}" height="${virtH.toFixed(1)}" rx="3" fill="var(--col-debt)" fill-opacity="${isSel ? '0.88' : '0.68'}"/>`
-      : '';
-
     return `
       <g class="dash-ann-col-hit" data-ann-mo="${d.month}" style="cursor:pointer;">
-        <title>${tipTxt}</title>
+        <title>${_escDash(tipTxt)}</title>
         ${selBg}
-        ${cashRect}
-        ${virtRect}
-        <rect x="${(cx + 1.5).toFixed(1)}" y="${expY.toFixed(1)}" width="${barW.toFixed(1)}" height="${expH.toFixed(1)}" rx="3" fill="var(--col-expense)" fill-opacity="${isSel ? '0.95' : '0.78'}"/>
+        ${incBarsHtml}
+        ${expBarsHtml}
         ${topLabel}
         <text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11" font-weight="${isSel ? '800' : '600'}" fill="${isSel ? 'var(--col-asset)' : 'var(--text-muted)'}">${d.label}</text>
       </g>
     `;
   }).join('');
 
+  const lineOpacity = hlCat ? 0.28 : 1;
   const activeSavePts = savePts.filter(p => p.d.inc > 0 || p.d.exp > 0 || p.d.actualSave !== 0);
   const netLinePath = activeSavePts.length >= 2
-    ? `<path d="${activeSavePts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ')}" fill="none" stroke="var(--col-purple)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`
+    ? `<path d="${activeSavePts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ')}" fill="none" stroke="var(--col-purple)" stroke-opacity="${lineOpacity}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;"/>`
     : '';
   const netDots = activeSavePts.map(p => `
-    <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${p.d.month === selectedMo ? 4.5 : 3.2}" fill="var(--surface)" stroke="${p.d.actualSave < 0 ? 'var(--col-expense)' : 'var(--col-purple)'}" stroke-width="2.2" style="pointer-events:none;"/>
+    <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${p.d.month === selectedMo ? 4.5 : 3.2}" fill="var(--surface)" stroke="${p.d.actualSave < 0 ? 'var(--col-expense)' : 'var(--col-purple)'}" stroke-opacity="${lineOpacity}" stroke-width="2.2" style="pointer-events:none;"/>
   `).join('');
 
   return `
     <svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; overflow:visible;">
+      ${clipDefs.length ? `<defs>${clipDefs.join('')}</defs>` : ''}
       ${gridLines}
       ${colsHtml}
       ${netLinePath}
@@ -752,20 +978,25 @@ function buildAnnualNetWorthSvg(monthsData, selectedMo) {
   `;
 }
 
-function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp, hasVirtual = false) {
-  const barColors = ['var(--col-expense)', 'var(--col-debt)', 'var(--col-purple)', 'var(--col-asset)', 'var(--col-teal)'];
+function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp, hasVirtual = false, opts = {}) {
+  const barStyle = opts.barStyle || 'stacked';
+  const incLegend = Array.isArray(opts.incLegend) ? opts.incLegend : [];
+  const expLegend = Array.isArray(opts.expLegend) ? opts.expLegend : [];
+  const hlCat = (barStyle === 'stacked' && opts.highlightCat) ? opts.highlightCat : null;
+
   const top5 = expCats.slice(0, 5);
   const top5Html = top5.length
     ? top5.map((item, idx) => {
         const pct = totalYearExp > 0 ? (item.total / totalYearExp) * 100 : 0;
+        const catCol = getAnnualCatColor('expense', item.name, idx);
         return `
           <div class="dash-top5-row">
             <div class="dash-top5-head">
-              <span>${idx + 1}. ${_escDash(item.name)}</span>
+              <span style="display:inline-flex; align-items:center; gap:5px;"><span class="dash-ann-leg-dot" style="background:${catCol};"></span>${idx + 1}. ${_escDash(item.name)}</span>
               <span><strong>${fmtNum(item.total)}원</strong> <span style="color:var(--text-muted);">(${pct.toFixed(1)}%)</span></span>
             </div>
             <div class="dash-top5-track">
-              <div class="dash-top5-fill" style="width:${Math.min(100, pct).toFixed(1)}%; background:${barColors[idx % barColors.length]};"></div>
+              <div class="dash-top5-fill" style="width:${Math.min(100, pct).toFixed(1)}%; background:${catCol};"></div>
             </div>
           </div>
         `;
@@ -778,36 +1009,108 @@ function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp, hasVirtual = 
   const colW = plotW / 4;
   const baseY = padT + plotH;
 
+  const qClipDefs = [];
   const qCols = quarters.map((q, i) => {
     const cx = padL + colW * i + colW / 2;
-    const bw = 20;
+    const bw = 22;
     const qCash = Math.max(0, Number(q.cashInc) || 0);
     const qVirt = Math.max(0, Number(q.virtInc) || 0);
-    const qCashH = qCash > 0 ? Math.max(2, (qCash / qMax) * plotH) : 0;
-    const qVirtH = qVirt > 0 ? Math.max(2, (qVirt / qMax) * plotH) : 0;
-    const qCashY = baseY - qCashH;
-    const qVirtY = qCashY - qVirtH;
-    const qIncTopY = qVirtH > 0 ? qVirtY : qCashY;
-    const eh = q.exp > 0 ? Math.max(2, (q.exp / qMax) * plotH) : 0;
-    const qBarX = (cx - bw - 2).toFixed(1);
+    const qIncTot = qCash + qVirt;
+    const qBarX = cx - bw - 2;
+    const qExpX = cx + 2;
     const qLblX = (cx - bw / 2 - 2).toFixed(1);
+
+    let qIncBars = '', qExpBars = '';
+    let qIncTopY = baseY, qExpTopY = baseY;
+
+    if (barStyle === 'stacked') {
+      const qIncSegs = incLegend.map(item => ({
+        name: item.name,
+        color: item.color,
+        isVirtual: !!item.isVirtual,
+        val: Math.max(0, Number((q.incByCat || {})[item.name]) || 0)
+      })).filter(s => s.val > 0);
+      const qExpSegs = expLegend.map(item => ({
+        name: item.name,
+        color: item.color,
+        val: Math.max(0, Number((q.expByCat || {})[item.name]) || 0)
+      })).filter(s => s.val > 0);
+
+      const qiBuilt = buildStackedBarSvgGroup({
+        clipId: `qIncClip_${i}`,
+        barX: qBarX,
+        barW: bw,
+        baseY,
+        maxV: qMax,
+        plotH,
+        segments: qIncSegs,
+        secKey: 'income',
+        colLabel: q.label,
+        totalVal: qIncTot,
+        isSel: true,
+        hlCat,
+        rx: 4
+      });
+      const qeBuilt = buildStackedBarSvgGroup({
+        clipId: `qExpClip_${i}`,
+        barX: qExpX,
+        barW: bw,
+        baseY,
+        maxV: qMax,
+        plotH,
+        segments: qExpSegs,
+        secKey: 'expense',
+        colLabel: q.label,
+        totalVal: q.exp,
+        isSel: true,
+        hlCat,
+        rx: 4
+      });
+      if (qiBuilt.defs) qClipDefs.push(qiBuilt.defs);
+      if (qeBuilt.defs) qClipDefs.push(qeBuilt.defs);
+      qIncBars = qiBuilt.rects;
+      qExpBars = qeBuilt.rects;
+      qIncTopY = qiBuilt.topY;
+      qExpTopY = qeBuilt.topY;
+    } else {
+      const qCashH = qCash > 0 ? Math.max(2, (qCash / qMax) * plotH) : 0;
+      const qVirtH = qVirt > 0 ? Math.max(2, (qVirt / qMax) * plotH) : 0;
+      const qCashY = baseY - qCashH;
+      const qVirtY = qCashY - qVirtH;
+      qIncTopY = qVirtH > 0 ? qVirtY : qCashY;
+      const eh = q.exp > 0 ? Math.max(2, (q.exp / qMax) * plotH) : 0;
+      qExpTopY = baseY - eh;
+      qIncBars = `
+        ${qCashH > 0 ? `<rect x="${qBarX.toFixed(1)}" y="${qCashY.toFixed(1)}" width="${bw}" height="${qCashH.toFixed(1)}" rx="${qVirtH > 0 ? '2' : '4'}" fill="var(--col-income)" fill-opacity="0.85"/>` : ''}
+        ${qVirtH > 0 ? `<rect x="${qBarX.toFixed(1)}" y="${qVirtY.toFixed(1)}" width="${bw}" height="${qVirtH.toFixed(1)}" rx="4" fill="var(--col-debt)" fill-opacity="0.72"/>` : ''}
+      `;
+      qExpBars = eh > 0 ? `<rect x="${qExpX.toFixed(1)}" y="${qExpTopY.toFixed(1)}" width="${bw}" height="${eh.toFixed(1)}" rx="4" fill="var(--col-expense)" fill-opacity="0.85"/>` : '';
+    }
+
     const qMainY = Math.max(19, qIncTopY - 4);
     return `
-      ${qCashH > 0 ? `<rect x="${qBarX}" y="${qCashY.toFixed(1)}" width="${bw}" height="${qCashH.toFixed(1)}" rx="${qVirtH > 0 ? '2' : '4'}" fill="var(--col-income)" fill-opacity="0.85"/>` : ''}
-      ${qVirtH > 0 ? `<rect x="${qBarX}" y="${qVirtY.toFixed(1)}" width="${bw}" height="${qVirtH.toFixed(1)}" rx="4" fill="var(--col-debt)" fill-opacity="0.72"/>` : ''}
-      <rect x="${(cx + 2).toFixed(1)}" y="${(baseY - eh).toFixed(1)}" width="${bw}" height="${eh.toFixed(1)}" rx="4" fill="var(--col-expense)" fill-opacity="0.85"/>
+      ${qIncBars}
+      ${qExpBars}
       ${qVirt > 0 ? `<text x="${qLblX}" y="${Math.max(9, qMainY - 10).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--col-debt)">+${fmtCompact(qVirt)}</text>` : ''}
       ${(qCash > 0 || qVirt > 0) ? `<text x="${qLblX}" y="${qMainY.toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--col-income)">${fmtCompact(qCash)}</text>` : ''}
-      ${q.exp > 0 ? `<text x="${(cx + bw / 2 + 2).toFixed(1)}" y="${Math.max(12, baseY - eh - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--col-expense)">${fmtCompact(q.exp)}</text>` : ''}
+      ${q.exp > 0 ? `<text x="${(cx + bw / 2 + 2).toFixed(1)}" y="${Math.max(12, qExpTopY - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--col-expense)">${fmtCompact(q.exp)}</text>` : ''}
       <text x="${cx.toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="11" font-weight="800" fill="var(--text-sub)">${q.label}</text>
     `;
   }).join('');
 
   const qSvg = `
     <svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; overflow:visible;">
+      ${qClipDefs.length ? `<defs>${qClipDefs.join('')}</defs>` : ''}
       <line x1="${padL}" y1="${baseY}" x2="${W - padR}" y2="${baseY}" stroke="var(--border)" stroke-width="1"/>
       ${qCols}
     </svg>
+  `;
+
+  const styleToggleHtml = `
+    <div class="dash-ann-style-seg" title="분기 막대그래프 표시 방식 전환">
+      <button type="button" class="dash-ann-style-btn ${barStyle === 'stacked' ? 'active' : ''}" data-ann-barstyle="stacked">대분류 누적</button>
+      <button type="button" class="dash-ann-style-btn ${barStyle === 'total' ? 'active' : ''}" data-ann-barstyle="total">합계 2색</button>
+    </div>
   `;
 
   return `
@@ -822,11 +1125,7 @@ function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp, hasVirtual = 
       <div class="dash-annual-chart-box">
         <div class="dash-annual-legend">
           <span style="font-weight:800; color:var(--text);">■ 분기별 수입 · 지출 비교</span>
-          <div class="dash-legend-items">
-            <span><span class="dash-legend-dot" style="background:var(--col-income);"></span>수입</span>
-            ${hasVirtual ? `<span><span class="dash-legend-dot" style="background:var(--col-debt); opacity:0.82;"></span>가상수익</span>` : ''}
-            <span><span class="dash-legend-dot" style="background:var(--col-expense);"></span>지출</span>
-          </div>
+          ${styleToggleHtml}
         </div>
         ${qSvg}
       </div>
@@ -1077,15 +1376,15 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
     .map(c => ({ name: c.name, val: Math.max(0, getFilteredCatValue('income', c, targetYear, mo) - (virtByCat[c.name] || 0)) }))
     .filter(x => x.val > 0)
     .sort((a, b) => b.val - a.val)
-    .map(x => `<span class="dash-ann-cat-chip">${_escDash(x.name)} <strong style="color:var(--col-income);">${fmtCompact(x.val)}</strong></span>`)
+    .map((x, idx) => `<span class="dash-ann-cat-chip"><span class="dash-ann-leg-dot" style="background:${getAnnualCatColor('income', x.name, idx)}; display:inline-block; margin-right:3px; vertical-align:middle;"></span>${_escDash(x.name)} <strong style="color:var(--col-income);">${fmtCompact(x.val)}</strong></span>`)
     .join('')
-    + (selRow.virtInc > 0 ? `<span class="dash-ann-cat-chip">가상수익 <strong style="color:var(--col-debt);">+${fmtCompact(selRow.virtInc)}</strong></span>` : '');
+    + (selRow.virtInc > 0 ? `<span class="dash-ann-cat-chip"><span class="dash-ann-leg-dot" style="background:${getAnnualCatColor('income', '가상수익')}; display:inline-block; margin-right:3px; vertical-align:middle;"></span>가상수익 <strong style="color:var(--col-debt);">+${fmtCompact(selRow.virtInc)}</strong></span>` : '');
 
   const expCatChips = (state.categories.expense || [])
     .map(c => ({ name: c.name, val: getFilteredCatValue('expense', c, targetYear, mo) }))
     .filter(x => x.val > 0)
     .sort((a, b) => b.val - a.val)
-    .map(x => `<span class="dash-ann-cat-chip">${_escDash(x.name)} <strong style="color:var(--col-expense);">${fmtCompact(x.val)}</strong></span>`)
+    .map((x, idx) => `<span class="dash-ann-cat-chip"><span class="dash-ann-leg-dot" style="background:${getAnnualCatColor('expense', x.name, idx)}; display:inline-block; margin-right:3px; vertical-align:middle;"></span>${_escDash(x.name)} <strong style="color:var(--col-expense);">${fmtCompact(x.val)}</strong></span>`)
     .join('');
 
   const incListHtml = incItems.length
@@ -1145,7 +1444,14 @@ function renderDashboardAnnualAnalysis() {
 
   const targetYear = dashAnnualYearOverride || Number(state.currentYear) || new Date().getFullYear();
   const data = computeAnnualDashboardData(targetYear);
-  const { monthsData, expCats, quarters } = data;
+  const { monthsData, expCats, quarters, incLegend, expLegend } = data;
+  // Clear highlight if selected category has no data in the current targetYear
+  if (dashAnnualHighlightCat) {
+    const legPool = dashAnnualHighlightCat.sec === 'income' ? incLegend : expLegend;
+    if (!legPool.some(item => item.name === dashAnnualHighlightCat.name)) {
+      dashAnnualHighlightCat = null;
+    }
+  }
 
   const defaultSelMo = (targetYear === Number(state.currentYear)) ? Number(state.currentMonth) : 12;
   const selMo = (dashAnnualSelectedMonth >= 1 && dashAnnualSelectedMonth <= 12) ? dashAnnualSelectedMonth : defaultSelMo;
@@ -1234,7 +1540,12 @@ function renderDashboardAnnualAnalysis() {
         <div class="dash-ann-kpi-sub">실저축률 ${actualSaveRate.toFixed(1)}% · 수지차액 ${totNetSave >= 0 ? '+' : '-'}${fmtCompact(Math.abs(totNetSave))}</div>
       </div>
     `;
-    chartBodyHtml = buildAnnualBreakdownHtml(expCats, quarters, totExp, hasVirtual);
+    chartBodyHtml = buildAnnualBreakdownHtml(expCats, quarters, totExp, hasVirtual, {
+      barStyle: dashAnnualBarStyle,
+      incLegend,
+      expLegend,
+      highlightCat: dashAnnualHighlightCat
+    });
   } else {
     kpisHtml = `
       <div class="dash-ann-kpi" style="--ak-col: var(--col-income);">
@@ -1258,18 +1569,69 @@ function renderDashboardAnnualAnalysis() {
         <div class="dash-ann-kpi-sub">총수입 대비 · 수지차액 ${netSaveRate.toFixed(1)}%</div>
       </div>
     `;
+    const isStackedBar = dashAnnualBarStyle === 'stacked';
+    const hlCat = isStackedBar ? dashAnnualHighlightCat : null;
+    let stackedLegendHtml = '';
+    if (isStackedBar) {
+      const renderChips = (secKey, list) => list.map(item => {
+        const isAct = hlCat && hlCat.sec === secKey && hlCat.name === item.name;
+        const isDim = hlCat && !isAct;
+        return `<button type="button" class="dash-ann-leg-chip ${isAct ? 'is-active' : (isDim ? 'is-dim' : '')}" data-ann-hl-sec="${secKey}" data-ann-hl-name="${_escDash(item.name)}" style="--chip-col:${item.color};" title="${_escDash(item.name)} 연간 ${fmtNum(item.total)}원 · 클릭하여 이 대분류만 강조"><span class="dash-ann-leg-dot" style="background:${item.color};"></span><span>${_escDash(item.name)}</span></button>`;
+      }).join('');
+
+      let hlBannerHtml = '';
+      if (hlCat) {
+        const legArr = hlCat.sec === 'income' ? incLegend : expLegend;
+        const matchedItem = legArr.find(x => x.name === hlCat.name);
+        const hlCol = matchedItem ? matchedItem.color : getAnnualCatColor(hlCat.sec, hlCat.name);
+        const hlYrSum = matchedItem ? matchedItem.total : 0;
+        const hlMoAvg = Math.round(hlYrSum / 12);
+        const baseTot = hlCat.sec === 'income' ? (totCashInc + totVirt) : totExp;
+        const hlShare = baseTot > 0 ? ((hlYrSum / baseTot) * 100).toFixed(1) : '0.0';
+        hlBannerHtml = `
+          <div class="dash-ann-hl-banner" style="--hl-col:${hlCol};">
+            <span>
+              <span class="dash-ann-leg-dot" style="background:${hlCol}; display:inline-block; margin-right:5px; vertical-align:middle;"></span>
+              <strong>${hlCat.sec === 'income' ? '수입' : '지출'} › ${_escDash(hlCat.name)}</strong> 집중 보기 ·
+              연간 <strong>${fmtNum(hlYrSum)}원</strong> (비중 ${hlShare}% · 월평균 ${fmtNum(hlMoAvg)}원)
+            </span>
+            <button type="button" class="btn-mini" id="dashAnnClearHlBtn">강조 해제 ✕</button>
+          </div>
+        `;
+      }
+
+      stackedLegendHtml = `
+        <div class="dash-ann-cat-legend-wrap">
+          ${incLegend.length ? `<div class="dash-ann-cat-legend-row"><span class="dash-ann-cat-legend-lbl" style="color:var(--col-income);">수입</span>${renderChips('income', incLegend)}<span style="margin-left:auto; display:inline-flex; align-items:center; gap:4px; font-size:10.5px; font-weight:700; color:var(--col-purple);"><span class="dash-legend-dot" style="background:var(--col-purple); border-radius:999px;"></span>실제 저축</span></div>` : ''}
+          ${expLegend.length ? `<div class="dash-ann-cat-legend-row"><span class="dash-ann-cat-legend-lbl" style="color:var(--col-expense);">지출</span>${renderChips('expense', expLegend)}</div>` : ''}
+        </div>
+        ${hlBannerHtml}
+      `;
+    }
+
+    const styleToggleHtml = `
+      <div class="dash-ann-style-seg" title="대분류별 누적 색상과 합계 2색 전환">
+        <button type="button" class="dash-ann-style-btn ${isStackedBar ? 'active' : ''}" data-ann-barstyle="stacked">대분류 누적</button>
+        <button type="button" class="dash-ann-style-btn ${!isStackedBar ? 'active' : ''}" data-ann-barstyle="total">합계 2색</button>
+      </div>
+    `;
+
     chartBodyHtml = `
       <div class="dash-annual-chart-box">
         <div class="dash-annual-legend">
-          <div class="dash-legend-items">
-            <span><span class="dash-legend-dot" style="background:var(--col-income);"></span>월 수입</span>
-            ${hasVirtual ? `<span><span class="dash-legend-dot" style="background:var(--col-debt); opacity:0.82;"></span>가상수익 (장부)</span>` : ''}
-            <span><span class="dash-legend-dot" style="background:var(--col-expense);"></span>월 지출</span>
-            <span><span class="dash-legend-dot" style="background:var(--col-purple); border-radius:999px;"></span>실제 저축 (예적금+개인연금)</span>
-          </div>
-          <span>월 막대를 클릭하면 상세 내역을 확인합니다</span>
+          ${isStackedBar
+            ? `<span style="font-size:11px; color:var(--text-muted); font-weight:600;">대분류 칩 클릭 시 해당 항목만 강조 · 월 막대 클릭 시 상세 확인</span>`
+            : `<div class="dash-legend-items">
+                <span><span class="dash-legend-dot" style="background:var(--col-income);"></span>월 수입</span>
+                ${hasVirtual ? `<span><span class="dash-legend-dot" style="background:var(--col-debt); opacity:0.82;"></span>가상수익 (장부)</span>` : ''}
+                <span><span class="dash-legend-dot" style="background:var(--col-expense);"></span>월 지출</span>
+                <span><span class="dash-legend-dot" style="background:var(--col-purple); border-radius:999px;"></span>실제 저축 (예적금+개인연금)</span>
+              </div>`
+          }
+          ${styleToggleHtml}
         </div>
-        ${buildAnnualCashflowSvg(monthsData, selMo)}
+        ${stackedLegendHtml}
+        ${buildAnnualCashflowSvg(monthsData, selMo, { barStyle: dashAnnualBarStyle, incLegend, expLegend, highlightCat: hlCat })}
       </div>
     `;
   }
@@ -1304,6 +1666,38 @@ function renderDashboardAnnualAnalysis() {
       renderDashboardAnnualAnalysis();
     });
   });
+
+  host.querySelectorAll('[data-ann-barstyle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextStyle = btn.dataset.annBarstyle === 'total' ? 'total' : 'stacked';
+      if (dashAnnualBarStyle !== nextStyle) {
+        dashAnnualBarStyle = nextStyle;
+        if (nextStyle === 'total') dashAnnualHighlightCat = null;
+        renderDashboardAnnualAnalysis();
+      }
+    });
+  });
+
+  host.querySelectorAll('[data-ann-hl-sec]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sec = btn.dataset.annHlSec;
+      const name = btn.dataset.annHlName;
+      if (dashAnnualHighlightCat && dashAnnualHighlightCat.sec === sec && dashAnnualHighlightCat.name === name) {
+        dashAnnualHighlightCat = null;
+      } else {
+        dashAnnualHighlightCat = { sec, name };
+      }
+      renderDashboardAnnualAnalysis();
+    });
+  });
+
+  const clearHlBtn = document.getElementById('dashAnnClearHlBtn');
+  if (clearHlBtn) {
+    clearHlBtn.addEventListener('click', () => {
+      dashAnnualHighlightCat = null;
+      renderDashboardAnnualAnalysis();
+    });
+  }
 
   const prevYBtn = document.getElementById('dashAnnPrevYearBtn');
   if (prevYBtn) prevYBtn.addEventListener('click', () => { dashAnnualYearOverride = targetYear - 1; renderDashboardAnnualAnalysis(); });
