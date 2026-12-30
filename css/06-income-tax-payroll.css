@@ -1207,3 +1207,97 @@
     border: 1px solid color-mix(in srgb, var(--hl-col, var(--col-asset)) 38%, var(--border));
     color: var(--text);
   }
+
+/* ================= v37.76 COLLAPSIBLE INST/DEBT CARDS & MATURED HIDE TOGGLE ================= */
+  .group-inst-card.is-collapsible > .group-inst-head {
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.14s ease;
+  }
+  .group-inst-card.is-collapsible > .group-inst-head:hover {
+    filter: brightness(0.97);
+  }
+  .group-inst-card.is-collapsible.collapsed > .group-inst-body {
+    display: none;
+  }
+  .inst-collapse-caret {
+    display: inline-block;
+    font-size: 10px;
+    color: var(--text-muted);
+    margin-right: 5px;
+    transition: transform 0.16s ease;
+    vertical-align: middle;
+  }
+  .group-inst-card.is-collapsible.collapsed > .group-inst-head .inst-collapse-caret,
+  .debt-grp-card.collapsed > .debt-grp-head .inst-collapse-caret,
+  .cl-card.is-collapsible.collapsed > .cl-card-top .inst-collapse-caret {
+    transform: rotate(-90deg);
+  }
+
+  .debt-grp-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 14px;
+    border-top: 3px solid var(--col-debt);
+  }
+  .debt-grp-head {
+    cursor: pointer;
+    user-select: none;
+  }
+  .debt-grp-card.collapsed > .debt-grp-body {
+    display: none;
+  }
+  .debt-grp-card.is-sim-card {
+    border-top: 1px solid var(--border);
+    border-left: 3.5px solid var(--col-asset);
+  }
+
+  .cl-card.is-collapsible > .cl-card-top {
+    cursor: pointer;
+    user-select: none;
+  }
+  .cl-card.is-collapsible.collapsed > .cl-card-top {
+    margin-bottom: 0 !important;
+  }
+  .cl-card.is-collapsible.collapsed > .cl-card-body {
+    display: none;
+  }
+
+  .dep-prod-cell {
+    white-space: normal !important;
+    word-break: keep-all;
+    line-height: 1.35;
+  }
+  .dep-prod-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 3px;
+  }
+  .dep-prod-meta .cat-mgr-count,
+  .dep-prod-meta .disposed-pill {
+    margin-left: 0 !important;
+  }
+
+  .filter-matured-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-sub);
+    cursor: pointer;
+    white-space: nowrap;
+    user-select: none;
+  }
+  .filter-matured-toggle input {
+    margin: 0;
+    accent-color: var(--col-teal);
+    cursor: pointer;
+  }
