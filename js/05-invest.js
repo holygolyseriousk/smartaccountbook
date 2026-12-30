@@ -151,23 +151,296 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
     return { countText: `${actRe.length}건`, profitHtml: formatPnlBadgeHtml(gain, rate, true), tags: [`보증금 ${fmtCompact(depSum)}`], taxChip: '', subNote: '' };
   }
   if (group.type === 'deposit' || group.type === 'cash') {
-    const balSum = items.reduce((s, it) => s + (Number(it.balance) || 0), 0);
-    const weightedRate = balSum > 0 ? items.reduce((s, it) => s + (Number(it.balance) || 0) * (Number(it.rate) || 0), 0) / balSum : 0;
-    return { countText: `${items.length}개 상품`, profitHtml: `<span style="color:var(--col-income);">평균 연 ${weightedRate.toFixed(2)}%</span>`, tags: [...new Set(items.map(it => it.institution || it.bank))].slice(0, 3), taxChip: '', subNote: '' };
-  }
-  const costSum = Math.round(items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0));
-  const evalSum = Math.round(items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
-  const cashSum = Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0);
-  const gain = evalSum - costSum, rate = costSum > 0 ? (gain / costSum) * 100 : 0;
-  const tags = [...new Set(items.flatMap(it => it.tags || []))].slice(0, 2);
-  let taxChip = '';
-  if (group.type === 'pension') {
-    taxChip = `세액공제 잔여 ${fmtManwon(calcPensionTaxSummary(group).totalRem)}`;
-    if ((Number(group.nationalPensionTotal) || 0) > 0) {
-      tags.unshift(`국민연금 ${fmtCompact(group.nationalPensionTotal)}`);
+    const isCashGroup = group.type === 'cash';
+    const disposedList = Array.isArray(group.disposedItems) ? group.disposedItems : [];
+    const maturedCount = disposedList.length;
+    const hideMatured = !isCashGroup && (typeof uiSessionState !== 'undefined' ? !!uiSessionState.hideMaturedDeposits : true);
+    const visibleItems = (!isCashGroup && hideMatured) ? items.slice() : [...items, ...disposedList];
+    const totalBal = items.reduce((s, it) => s + Math.max(0, Number(it.balance) || 0), 0);
+    const avgRate = totalBal > 0 ? items.reduce((s, it) => s + Math.max(0, it.balance) * (Number(it.rate) || 0), 0) / totalBal : 0;
+    const estNetInterest = items.reduce((s, it) => s + (Number(it.netInterest) || Math.round(Math.max(0, it.balance) * ((Number(it.rate) || 0) / 100) * 0.846)), 0);
+    const totalLinkedIn = isCashGroup ? items.reduce((s, it) => s + (Number(it.linkedIn) || 0), 0) : 0;
+    const totalLinkedOut = isCashGroup ? items.reduce((s, it) => s + (Number(it.linkedOut) || 0), 0) : 0;
+    const grouped = groupByInstAndAcct(visibleItems, null);
+    const taxLabels = { normal: '과세', low: '저율', exempt: '비과세' };
+    let groupedHtml = '';
+    const colGroupHtml = `<colgroup><col style="width:32%;"><col style="width:24%;"><col style="width:12%;"><col style="width:16%;"><col style="width:16%;"></colgroup>`;
+    const singleHeaderHtml = `
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:9px; margin-bottom:8px;">
+        <table class="detail-table" style="table-layout:fixed; min-width:520px;">
+          ${colGroupHtml}
+          <thead><tr><th>${isCashGroup ? '계좌 / 상품명' : '상품명'}</th><th>${isCashGroup ? '기준일 · 연동 현황' : '가입기간 / 유형'}</th><th>적용이율</th><th>${isCashGroup ? '현재 잔액' : '잔액'}</th><th>${isCashGroup ? '잔고 관리' : '만기 세후이자'}</th></tr></thead>
+        </table>
+      </div>
+    `;
+    grouped.forEach((acctMap, instName) => {
+      const instAllItems = [...acctMap.values()].flat();
+      const instActiveItems = instAllItems.filter(it => !it.isDisposed);
+      const instBal = instActiveItems.reduce((s, it) => s + (Number(it.balance) || 0), 0);
+      const instMaturedCnt = instAllItems.length - instActiveItems.length;
+      const instStateKey = `ast|${group.catId}|inst|${instName}`;
+      const isInstExp = typeof isUiPanelExpanded === 'function' ? isUiPanelExpanded(instStateKey) : expandedAcctKeys.has(instStateKey);
+      const instCntBadge = `<span class="cat-mgr-count" style="margin-left:5px;">${isCashGroup ? `${instAllItems.length}계좌` : `유지 ${instActiveItems.length}건${instMaturedCnt > 0 ? ` · 만기 ${instMaturedCnt}` : ''}`}</span>`;
+
+      let acctsHtml = '';
+      acctMap.forEach((acctItems, acctName) => {
+        const acctBal = acctItems.filter(it => !it.isDisposed).reduce((s, it) => s + (Number(it.balance) || 0), 0);
+        const primaryItem = acctItems[0];
+        const flowsList = (isCashGroup && primaryItem && Array.isArray(primaryItem.recentFlows)) ? primaryItem.recentFlows : [];
+        const flowStateKey = `ast_cash|flows|${instName}|${acctName}`;
+        const isFlowOpen = typeof isUiPanelExpanded === 'function' ? isUiPanelExpanded(flowStateKey) : false;
+        const flowsHtml = flowsList.length
+          ? `<div class="cash-flows-box" data-cash-flows="${escapeHtml(instName)}|${escapeHtml(acctName)}" style="${isFlowOpen ? '' : 'display:none;'}">
+              <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">최근 연동 입출금 내역 (최대 10건 · 기준일 이후)</div>
+              ${flowsList.map(fl => `
+                <div class="cash-flow-row">
+                  <span><strong style="color:var(--text-muted); margin-right:6px;">${fl.date}</strong>${fl.label}</span>
+                  <strong style="color:${fl.delta >= 0 ? 'var(--col-income)' : 'var(--col-expense)'}; white-space:nowrap;">${fl.delta >= 0 ? '+' : '-'}${fmtNum(Math.abs(fl.delta))}원</strong>
+                </div>
+              `).join('')}
+            </div>`
+          : '';
+        acctsHtml += `
+          <div class="group-acct-block">
+            <div class="group-acct-head">
+              <span>계좌: ${escapeHtml(acctName)}${isCashGroup && flowsList.length ? ` <button type="button" class="btn-mini" data-toggle-cash-flows="${escapeHtml(instName)}|${escapeHtml(acctName)}" style="margin-left:5px; padding:1px 6px; font-size:10px;">연동내역 ${flowsList.length}건 ▾</button>` : ''}</span>
+              <span style="color:${acctBal < 0 ? 'var(--col-expense)' : 'inherit'};">소계 ${fmtNum(acctBal)}원</span>
+            </div>
+            <div class="detail-table-wrap"><table class="detail-table" style="table-layout:fixed; min-width:520px;">${colGroupHtml}<tbody>
+              ${acctItems.map(it => {
+                const isDisp = !!it.isDisposed;
+                const dBadge = isDisp ? `<span class="disposed-pill ${it.disposeLabel === '만기상환' ? 'matured' : ''}">${it.disposeLabel || '처분완료'}</span>` : '';
+                const isInst = group.type === 'deposit' && it.depositType === 'installment' && !!it.sourceAssetTxId;
+                const roundInfo = isInst ? ` (${(it.paidRounds || []).length}/${it.totalRounds || 12}회)` : '';
+                const typeTag = group.type === 'deposit'
+                  ? `<span class="cat-mgr-count">${it.depositType === 'installment' ? '적금' : '예금'} · ${taxLabels[it.taxType || 'normal'] || '과세'}${roundInfo}</span>`
+                  : (it.hasSnapshot ? `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">기준점</span>` : '');
+                const instHint = isInst ? `<span style="font-size:10px; color:var(--col-teal); font-weight:700; white-space:nowrap;">회차체크▸</span>` : '';
+                const netInt = Number(it.netInterest) || Math.round((isDisp ? (it.origPrincipal || 0) : Math.max(0, it.balance)) * ((Number(it.rate) || 0) / 100) * 0.846);
+                const lastColHtml = isCashGroup
+                  ? `<td><button type="button" class="btn-mini accent" data-open-cash-snap="${escapeHtml(instName)}|${escapeHtml(acctName)}|${Math.max(0, Number(it.balance) || 0)}|${Number(it.rate) || 0}" style="padding:2px 8px; font-size:11px;">잔고 갱신</button></td>`
+                  : `<td style="color:var(--col-asset); font-weight:700;">${fmtNum(netInt)}원</td>`;
+                const periodSub = (isCashGroup && (it.linkedIn > 0 || it.linkedOut > 0))
+                  ? `<div style="font-size:10px; color:var(--text-muted); margin-top:2px;">입금 +${fmtCompact(it.linkedIn)} · 출금 -${fmtCompact(it.linkedOut)}</div>`
+                  : ((!isCashGroup && it.payoutBank && it.payoutAccount)
+                      ? `<div style="font-size:10px; color:var(--col-teal); font-weight:700; margin-top:2px;">→ ${escapeHtml(it.payoutBank)} ${escapeHtml(it.payoutAccount)} 입금연동</div>`
+                      : '');
+                const metaRow = (typeTag || dBadge || instHint)
+                  ? `<div class="dep-prod-meta">${typeTag}${dBadge}${instHint}</div>`
+                  : '';
+                return `<tr class="${isDisp ? 'disposed-row' : ''}${isInst ? ' stock-row-clickable' : ''}"${isInst ? ` data-open-inst-tx="${it.sourceAssetTxId}" title="클릭하여 적금 회차별 납입 체크"` : ''}><td class="td-main dep-prod-cell"><div>${escapeHtml(it.product)}</div>${metaRow}</td><td>${escapeHtml(it.period)}${periodSub}</td><td style="color:var(--col-income); font-weight:800;">연 ${Number(it.rate || 0).toFixed(2)}%</td><td class="td-main" style="color:${it.balance < 0 ? 'var(--col-expense)' : 'inherit'};">${fmtNum(it.balance)}원</td>${lastColHtml}</tr>`;
+              }).join('')}
+            </tbody></table></div>
+            ${flowsHtml}
+          </div>
+        `;
+      });
+      groupedHtml += `
+        <div class="group-inst-card is-collapsible ${isInstExp ? '' : 'collapsed'}" data-inst-state-key="${escapeHtml(instStateKey)}">
+          <div class="group-inst-head" title="클릭하여 금융사 내역 접기/펼치기">
+            <span><span class="inst-collapse-caret">▼</span>■ ${escapeHtml(instName)}${instCntBadge}</span>
+            <span>총 잔액 ${fmtNum(instBal)}원</span>
+          </div>
+          <div class="group-inst-body">${acctsHtml}</div>
+        </div>
+      `;
+    });
+
+    let cashSyncHeaderHtml = '';
+    if (isCashGroup && typeof getRegisteredLiquidAccounts === 'function') {
+      const regAccts = getRegisteredLiquidAccounts(false);
+      const secCmaAccts = getRegisteredLiquidAccounts(true).filter(a => a.isSecurities);
+      const existingKeys = new Set(visibleItems.map(it => `${it.institution || it.bank}|${it.account}`));
+      const unreg = regAccts.filter(a => !existingKeys.has(`${a.bank}|${a.account}`));
+      const secCmaRefHtml = secCmaAccts.length
+        ? `<div class="cash-unreg-strip" style="border-style:solid;">
+            <span>📌 증권 CMA (<strong>증권 예수금</strong>에 연동 · 중복 합산 제외):</span>
+            ${secCmaAccts.map(a => {
+              const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
+              return `<span class="cat-mgr-count" style="color:var(--col-asset); border-color:var(--col-asset);">${escapeHtml(a.bank)} ${escapeHtml(a.account)} ${live ? fmtNum(live.balance) + '원' : '0원'}</span>`;
+            }).join('')}
+          </div>`
+        : '';
+      cashSyncHeaderHtml = `
+        <div class="cash-sync-banner">
+          <span>🔄 양방향 통장 연동 활성 · 기준일 이후 <strong>수입(+) · 계좌이체/현금(-) · 증권이체(±) · 카드대금(-)</strong> 자동 반영</span>
+          <button type="button" class="btn-mini accent" id="openNewCashSnapBtn">+ 잔고 기준점 등록/갱신</button>
+        </div>
+        <div id="inlineCashSnapSlot"></div>
+        ${unreg.length ? `
+          <div class="cash-unreg-strip">
+            <span>잔고 미설정 통장 (클릭해 시작 잔액 입력):</span>
+            ${unreg.map(a => `<button type="button" class="cash-unreg-chip" data-open-cash-snap="${escapeHtml(a.bank)}|${escapeHtml(a.account)}|0|0">+ ${escapeHtml(a.bank)} ${escapeHtml(a.account)}</button>`).join('')}
+          </div>
+        ` : ''}
+        ${secCmaRefHtml}
+      `;
     }
+
+    const toolbarHtml = `
+      <div class="modal-toolbar-row">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          ${!isCashGroup
+            ? `<label class="filter-matured-toggle" title="만기상환·만기해지·중도해지 예적금 숨기기">
+                <input type="checkbox" id="depHideMaturedChk" ${hideMatured ? 'checked' : ''} />
+                <span>만기 상품 숨기기${maturedCount > 0 ? ` (${maturedCount}건)` : ''}</span>
+              </label>`
+            : `<span class="sync-status-text">금융사를 눌러 계좌별 잔액을 펼치거나 접을 수 있습니다.</span>`}
+        </div>
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <button type="button" class="btn-mini" id="depExpandInstsBtn">금융사 전체 펼치기</button>
+          <button type="button" class="btn-mini" id="depCollapseInstsBtn">금융사 전체 접기</button>
+        </div>
+      </div>
+    `;
+
+    body.innerHTML = `
+      <div class="detail-summary-strip">
+        <div class="detail-stat"><div class="detail-stat-label">총 잔액</div><div class="detail-stat-val">${fmtNum(totalBal)}원</div></div>
+        ${isCashGroup
+          ? `<div class="detail-stat"><div class="detail-stat-label">기준일 이후 연동 입금</div><div class="detail-stat-val" style="color:var(--col-income);">+${fmtNum(totalLinkedIn)}원</div></div>
+             <div class="detail-stat"><div class="detail-stat-label">기준일 이후 연동 출금</div><div class="detail-stat-val" style="color:var(--col-expense);">-${fmtNum(totalLinkedOut)}원</div></div>`
+          : `<div class="detail-stat"><div class="detail-stat-label">가중평균 이율</div><div class="detail-stat-val" style="color:var(--col-income);">연 ${avgRate.toFixed(2)}%</div></div>
+             <div class="detail-stat"><div class="detail-stat-label">예상 세후이자 합계</div><div class="detail-stat-val" style="color:var(--col-asset);">${fmtNum(estNetInterest)}원</div></div>`}
+      </div>
+      ${toolbarHtml}
+      ${cashSyncHeaderHtml}
+      <div id="inlineInstRoundsSlot"></div>
+      ${visibleItems.length ? `${singleHeaderHtml}${groupedHtml}` : `<div style="padding:18px 8px; text-align:center; color:var(--text-muted); font-size:12.5px;">${(!isCashGroup && hideMatured && maturedCount > 0) ? `현재 유지 중인 예적금이 없습니다. (만기 상품 ${maturedCount}건 숨김 중 — 위 토글을 해제하면 확인할 수 있습니다)` : `등록된 ${isCashGroup ? '통장 잔고' : '예적금'} 내역이 없습니다.`}</div>`}
+    `;
+
+    // Bind collapsible institution headers + expand/collapse all + hide matured toggle
+    body.querySelectorAll('.group-inst-card.is-collapsible > .group-inst-head').forEach(hdr => {
+      hdr.addEventListener('click', e => {
+        if (e.target && e.target.closest('button, a, input, label')) return;
+        const card = hdr.parentElement;
+        if (!card) return;
+        const nowCollapsed = card.classList.toggle('collapsed');
+        const k = card.dataset.instStateKey;
+        if (k && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(k, !nowCollapsed);
+      });
+    });
+    const expInstsBtn = body.querySelector('#depExpandInstsBtn');
+    if (expInstsBtn) {
+      expInstsBtn.addEventListener('click', () => {
+        body.querySelectorAll('.group-inst-card.is-collapsible').forEach(c => {
+          c.classList.remove('collapsed');
+          if (c.dataset.instStateKey && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(c.dataset.instStateKey, true);
+        });
+      });
+    }
+    const colInstsBtn = body.querySelector('#depCollapseInstsBtn');
+    if (colInstsBtn) {
+      colInstsBtn.addEventListener('click', () => {
+        body.querySelectorAll('.group-inst-card.is-collapsible').forEach(c => {
+          c.classList.add('collapsed');
+          if (c.dataset.instStateKey && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(c.dataset.instStateKey, false);
+        });
+      });
+    }
+    const depHideChk = body.querySelector('#depHideMaturedChk');
+    if (depHideChk) {
+      depHideChk.addEventListener('change', () => {
+        if (typeof uiSessionState !== 'undefined') uiSessionState.hideMaturedDeposits = !!depHideChk.checked;
+        renderAssetDetailModal();
+        if (typeof renderAssetRecentLogs === 'function') renderAssetRecentLogs();
+      });
+    }
+
+    if (group.type === 'deposit') {
+      body.querySelectorAll('[data-open-inst-tx]').forEach(row => {
+        row.addEventListener('click', () => openInlineInstallmentRoundsEditor(body, row.dataset.openInstTx));
+      });
+    }
+    if (isCashGroup) {
+      const openCashSnapEditor = (presetBank = '', presetAcct = '', presetBal = 0, presetRate = 0) => {
+        const slot = body.querySelector('#inlineCashSnapSlot');
+        if (!slot || typeof getRegisteredLiquidAccounts !== 'function') return;
+        const regAccts = getRegisteredLiquidAccounts(false);
+        const defB = presetBank || (regAccts[0] ? regAccts[0].bank : '현금');
+        const defA = presetAcct || (regAccts[0] ? regAccts[0].account : '현금');
+        const opts = regAccts.map(a => {
+          const val = `${a.bank}|${a.account}`;
+          const sel = (a.bank === defB && a.account === defA) ? 'selected' : '';
+          return `<option value="${val.replace(/"/g, '&quot;')}" ${sel}>${a.bank} · ${a.account}</option>`;
+        }).join('');
+        slot.innerHTML = `
+          <div class="cash-snap-editor">
+            <div class="card-bill-pay-drawer-head">
+              <span>🏦 통장 잔고 기준점 설정 / 갱신</span>
+              <button type="button" class="btn-mini" id="closeCashSnapBtn">닫기 ✕</button>
+            </div>
+            <div class="tax-extra-editor-grid cols-4">
+              <div class="tax-extra-field" style="grid-column: span 2;">
+                <label>대상 계좌</label>
+                <select id="cashSnapAcctSel">${opts}</select>
+              </div>
+              <div class="tax-extra-field">
+                <label>기준일</label>
+                <input type="date" id="cashSnapDateInp" value="${getTodayISO()}" style="text-align:left;" />
+              </div>
+              <div class="tax-extra-field">
+                <label>현재 실제 잔액 (원)</label>
+                <input type="text" inputmode="numeric" id="cashSnapBalInp" value="${presetBal > 0 ? fmtNum(presetBal) : ''}" placeholder="예: 5,000,000" />
+              </div>
+            </div>
+            <div class="tax-extra-actions">
+              <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">저장 시점 기준의 정확한 잔고로 재설정되며, 이후 입력되는 거래부터 자동 ± 연동됩니다.</span>
+              <button type="button" class="btn-mini accent" id="saveCashSnapBtn" style="padding:5px 12px;">잔고 기준점 저장</button>
+            </div>
+          </div>
+        `;
+        const bInp = slot.querySelector('#cashSnapBalInp');
+        if (bInp) {
+          bInp.addEventListener('input', () => {
+            const fmt = formatCommaInputStr(bInp.value, false);
+            if (bInp.value !== fmt) bInp.value = fmt;
+          });
+          bInp.focus();
+        }
+        const cBtn = slot.querySelector('#closeCashSnapBtn');
+        if (cBtn) cBtn.addEventListener('click', () => { slot.innerHTML = ''; });
+        const sBtn = slot.querySelector('#saveCashSnapBtn');
+        if (sBtn) {
+          sBtn.addEventListener('click', () => {
+            const acctVal = (slot.querySelector('#cashSnapAcctSel') && slot.querySelector('#cashSnapAcctSel').value) || '';
+            const [bName, aName] = acctVal.split('|');
+            const dt = (slot.querySelector('#cashSnapDateInp') && slot.querySelector('#cashSnapDateInp').value) || getTodayISO();
+            const bal = parseNum(slot.querySelector('#cashSnapBalInp') && slot.querySelector('#cashSnapBalInp').value);
+            if (!bName || !aName) { showToast('대상 계좌를 선택하세요.'); return; }
+            if (typeof saveCashBalanceSnapshot === 'function') {
+              saveCashBalanceSnapshot({ bank: bName, account: aName, date: dt, balance: bal, rate: Number(presetRate) || 0 });
+            }
+            renderAll();
+            renderAssetDetailModal();
+            showToast(`${bName} ${aName} 잔고 기준점이 ${fmtNum(bal)}원(${dt})으로 설정되었습니다.`);
+          });
+        }
+      };
+
+      const newSnapBtn = body.querySelector('#openNewCashSnapBtn');
+      if (newSnapBtn) newSnapBtn.addEventListener('click', () => openCashSnapEditor());
+      body.querySelectorAll('[data-open-cash-snap]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const [b, a, bal, rt] = (btn.dataset.openCashSnap || '').split('|');
+          openCashSnapEditor(b, a, Number(bal) || 0, Number(rt) || 0);
+        });
+      });
+      body.querySelectorAll('[data-toggle-cash-flows]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const k = btn.dataset.toggleCashFlows;
+          const box = [...body.querySelectorAll('[data-cash-flows]')].find(el => el.dataset.cashFlows === k);
+          if (box) {
+            const willOpen = box.style.display === 'none';
+            box.style.display = willOpen ? '' : 'none';
+            if (typeof setUiPanelExpanded === 'function') setUiPanelExpanded(`ast_cash|flows|${k}`, willOpen);
+          }
+        });
+      });
+    }
+    return;
   }
-  else if (cashSum > 0) tags.unshift(`예수금 ${fmtCompact(cashSum)}`);
+
   if (group.type === 'etc') {
     const ppTs = group.prepaidTotalStats || {};
     const ppItems = (group.prepaidItems || []).filter(p => p.balance > 0);
@@ -330,12 +603,13 @@ function renderInvestAnalysis() {
 }
 
 /* ================= ASSET DETAIL MODAL ================= */
-let activeAssetModalId = null, activeHashtagFilter = 'ALL', expandedAcctKeys = new Set();
+let activeAssetModalId = null, activeHashtagFilter = 'ALL';
+// v37.76: 앱 실행(세션) 중 다른 탭·모달을 다녀와도 펼침/접힘 상태를 유지하는 공통 Set 참조
+const expandedAcctKeys = (typeof uiSessionState !== 'undefined' && uiSessionState.expandedPanels)
+  ? uiSessionState.expandedPanels
+  : new Set();
 
 function openAssetDetailModal(catId) {
-  if (activeAssetModalId !== catId) {
-    expandedAcctKeys = new Set();
-  }
   activeAssetModalId = catId;
   activeHashtagFilter = 'ALL';
   renderAssetDetailModal();
@@ -861,12 +1135,14 @@ function renderAssetDetailModal() {
       const deptGroupPriceLink = gIsDept
         ? `<a href="https://wooh.co.kr/" target="_blank" rel="noopener noreferrer" class="btn-mini" onclick="event.stopPropagation()" style="padding:1px 7px; font-size:10.5px; text-decoration:none; color:var(--col-teal); border-color:var(--col-teal); line-height:1.3;" title="우현상품권 홈페이지(새 창)에서 백화점상품권 시세 보기">시세보기 ↗</a>`
         : '';
-      ppHtml += `<div class="group-inst-card" style="margin-bottom:8px;">
-        <div class="group-inst-head" style="${gIsPt ? 'border-left:3px solid var(--col-purple);' : ''}">
-          <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;"><span>■ ${gName}</span>${deptGroupPriceLink}</span>
+      const ppGrpKey = `ast_etc|pp_grp|${gName}`;
+      const isPpGrpExp = typeof isUiPanelExpanded === 'function' ? isUiPanelExpanded(ppGrpKey) : false;
+      ppHtml += `<div class="group-inst-card is-collapsible ${isPpGrpExp ? '' : 'collapsed'}" data-inst-state-key="${escapeHtml(ppGrpKey)}" style="margin-bottom:8px;">
+        <div class="group-inst-head" style="${gIsPt ? 'border-left:3px solid var(--col-purple);' : ''}" title="클릭하여 펼치기/접기">
+          <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;"><span><span class="inst-collapse-caret">▼</span>■ ${escapeHtml(gName)} <span class="cat-mgr-count" style="margin-left:3px;">${rows.length}개</span></span>${deptGroupPriceLink}</span>
           <span style="color:${gIsPt ? 'var(--col-purple)' : 'inherit'};">소계 ${fmtNum(gBal)}${gIsPt ? 'P' : '원'}</span>
         </div>
-        ${rowsHtml}
+        <div class="group-inst-body">${rowsHtml}</div>
       </div>`;
     });
 
@@ -1055,6 +1331,17 @@ function renderAssetDetailModal() {
       ${ppHtml || `<div style="padding:14px 8px; text-align:center; color:var(--text-muted); font-size:12px;">표시할 상품권·포인트 항목이 없습니다. ${hideZero ? "'0원 항목 숨기기'를 해제해 시작 잔액을 입력해 보세요." : ''}</div>`}
       ${invHtml}
     `;
+
+    body.querySelectorAll('.group-inst-card.is-collapsible > .group-inst-head').forEach(hdr => {
+      hdr.addEventListener('click', e => {
+        if (e.target && e.target.closest('button, a, input, label')) return;
+        const card = hdr.parentElement;
+        if (!card) return;
+        const nowCollapsed = card.classList.toggle('collapsed');
+        const k = card.dataset.instStateKey;
+        if (k && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(k, !nowCollapsed);
+      });
+    });
 
     const chkEl = body.querySelector('#etcHideZeroChk');
     if (chkEl) {
@@ -1894,16 +2181,18 @@ function renderAssetDetailModal() {
       `;
     });
 
+    const secInstKey = `ast|${group.catId}|inst|${instName}`;
+    const isSecInstExp = typeof isUiPanelExpanded === 'function' ? isUiPanelExpanded(secInstKey) : expandedAcctKeys.has(secInstKey);
     groupedHtml += `
-      <div class="group-inst-card">
-        <div class="group-inst-head">
-          <span>■ ${instName}</span>
+      <div class="group-inst-card is-collapsible ${isSecInstExp ? '' : 'collapsed'}" data-inst-state-key="${escapeHtml(secInstKey)}">
+        <div class="group-inst-head" title="클릭하여 금융사 접기/펼치기">
+          <span><span class="inst-collapse-caret">▼</span>■ ${escapeHtml(instName)} <span class="cat-mgr-count" style="margin-left:4px;">${acctMap.size}계좌</span></span>
           <div class="group-inst-actions">
             <span>총 ${fmtNum(instEval)}원</span>
             ${instItems.length ? `<span class="${pnlToneClass(instGain)}" style="margin-left:4px;">(${profitSign(instGain)}${fmtNum(Math.abs(instGain))}원 · ${profitSign(instRate)}${Math.abs(instRate).toFixed(2)}%)</span>` : ''}
           </div>
         </div>
-        ${acctsHtml}
+        <div class="group-inst-body">${acctsHtml}</div>
       </div>
     `;
   });
@@ -1939,8 +2228,22 @@ function renderAssetDetailModal() {
     bindNationalPensionEvents(body, group);
   }
 
+  body.querySelectorAll('.group-inst-card.is-collapsible > .group-inst-head').forEach(hdr => {
+    hdr.addEventListener('click', e => {
+      if (e.target && e.target.closest('button, a, input, label')) return;
+      const card = hdr.parentElement;
+      if (!card) return;
+      const nowCollapsed = card.classList.toggle('collapsed');
+      const k = card.dataset.instStateKey;
+      if (k) {
+        if (nowCollapsed) expandedAcctKeys.delete(k);
+        else expandedAcctKeys.add(k);
+      }
+    });
+  });
   body.querySelectorAll('.group-acct-head').forEach(hdr => {
-    hdr.addEventListener('click', () => {
+    hdr.addEventListener('click', e => {
+      if (e.target && e.target.closest('button, a, input, label')) return;
       const blk = hdr.parentElement;
       if (!blk) return;
       const nowCollapsed = blk.classList.toggle('collapsed');
@@ -1960,6 +2263,10 @@ function renderAssetDetailModal() {
   const expAcctsBtn = document.getElementById('modalExpandAcctsBtn');
   if (expAcctsBtn) {
     expAcctsBtn.addEventListener('click', () => {
+      body.querySelectorAll('.group-inst-card.is-collapsible').forEach(c => {
+        c.classList.remove('collapsed');
+        if (c.dataset.instStateKey) expandedAcctKeys.add(c.dataset.instStateKey);
+      });
       body.querySelectorAll('.group-acct-block').forEach(b => {
         b.classList.remove('collapsed');
         if (b.dataset.acctStateKey) expandedAcctKeys.add(b.dataset.acctStateKey);
@@ -1969,6 +2276,10 @@ function renderAssetDetailModal() {
   const colAcctsBtn = document.getElementById('modalCollapseAcctsBtn');
   if (colAcctsBtn) {
     colAcctsBtn.addEventListener('click', () => {
+      body.querySelectorAll('.group-inst-card.is-collapsible').forEach(c => {
+        c.classList.add('collapsed');
+        if (c.dataset.instStateKey) expandedAcctKeys.delete(c.dataset.instStateKey);
+      });
       body.querySelectorAll('.group-acct-block').forEach(b => {
         b.classList.add('collapsed');
         if (b.dataset.acctStateKey) expandedAcctKeys.delete(b.dataset.acctStateKey);
@@ -6589,16 +6900,19 @@ function buildNationalPensionCardHtml(penGroup) {
 
   const sumFormulaHtml = `기존 ${fmtCompact(meta.baseAmt)} + 급여 ${fmtCompact(meta.payrollTotal)}${voluntaryTotal > 0 ? ` + 임의 ${fmtCompact(voluntaryTotal)}` : ''} = <strong>${fmtNum(total)}원</strong>`;
 
+  const npsInstKey = 'ast|ast_pen|inst|국민연금공단';
+  const isNpsInstExp = typeof isUiPanelExpanded === 'function' ? isUiPanelExpanded(npsInstKey) : expandedAcctKeys.has(npsInstKey);
   return `
-    <div class="group-inst-card" style="border-color:color-mix(in srgb, var(--col-purple) 45%, var(--border-strong));">
-      <div class="group-inst-head">
-        <span>■ 국민연금 (공적연금)</span>
+    <div class="group-inst-card is-collapsible ${isNpsInstExp ? '' : 'collapsed'}" data-inst-state-key="${npsInstKey}" style="border-color:color-mix(in srgb, var(--col-purple) 45%, var(--border-strong));">
+      <div class="group-inst-head" title="클릭하여 국민연금 카드 접기/펼치기">
+        <span><span class="inst-collapse-caret">▼</span>■ 국민연금 (공적연금)</span>
         <div class="group-inst-actions">
           <button type="button" class="btn-mini accent" id="openNpsVolEditorBtn" style="background:var(--col-teal); border-color:var(--col-teal); color:#fff;">+ 임의·추납 입력</button>
           <button type="button" class="btn-mini" id="openNpsBaseEditorBtn">기존 적립분 입력/수정</button>
           <span style="color:var(--col-purple);">총 ${fmtNum(total)}원</span>
         </div>
       </div>
+      <div class="group-inst-body">
       <div id="npsBaseEditorSlot"></div>
       <div id="npsVolEditorSlot"></div>
       <div class="group-acct-block ${isExpanded ? '' : 'collapsed'}" data-acct-state-key="${stateKey}">
@@ -6635,6 +6949,7 @@ function buildNationalPensionCardHtml(penGroup) {
           </div>
         </div>
       </div>
+      </div>
     </div>
   `;
 }
@@ -6648,6 +6963,11 @@ function bindNationalPensionEvents(container, penGroup) {
   if (openBtn && slot) {
     openBtn.addEventListener('click', e => {
       e.stopPropagation();
+      const npsCard = openBtn.closest('.group-inst-card.is-collapsible');
+      if (npsCard) {
+        npsCard.classList.remove('collapsed');
+        if (npsCard.dataset.instStateKey) expandedAcctKeys.add(npsCard.dataset.instStateKey);
+      }
       if (volSlot) volSlot.innerHTML = '';
       const base = (state.nationalPensionBase && typeof state.nationalPensionBase === 'object')
         ? state.nationalPensionBase
@@ -6704,6 +7024,11 @@ function bindNationalPensionEvents(container, penGroup) {
 
   const openNpsVolEditor = (editId = null) => {
     if (!volSlot) return;
+    const npsCard = volSlot.closest('.group-inst-card.is-collapsible');
+    if (npsCard) {
+      npsCard.classList.remove('collapsed');
+      if (npsCard.dataset.instStateKey) expandedAcctKeys.add(npsCard.dataset.instStateKey);
+    }
     if (slot) slot.innerHTML = '';
     if (!Array.isArray(state.nationalPensionVoluntary)) state.nationalPensionVoluntary = [];
     const target = editId ? state.nationalPensionVoluntary.find(x => x && x.id === editId) : null;
@@ -6973,3 +7298,77 @@ function openInlineInstallmentRoundsEditor(container, txId) {
 
   renderBox();
 }
+
+
+/* ================= 수지분석(수입·지출·연말정산) 기본 접힘 & 세션 상태 유지 훅 (v37.76) ================= */
+(function initExpenseAnalysisSessionCollapseHook() {
+  if (typeof renderExpenseAnalysis !== 'function' || window._expAnalysisSessionHooked) return;
+  window._expAnalysisSessionHooked = true;
+
+  const collectPersistTargets = (root) => {
+    const list = [];
+    if (!root) return list;
+    root.querySelectorAll('.inst-block[data-inc-cat-block]').forEach(el => {
+      list.push({ el, key: `inc|cat|${el.dataset.incCatBlock}` });
+    });
+    root.querySelectorAll('.exp-group-accordion').forEach((el, idx) => {
+      const headEl = el.querySelector('.exp-group-head');
+      const titleTxt = headEl ? String(headEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 28) : String(idx);
+      list.push({ el, key: `exp|grp|${idx}|${titleTxt}` });
+    });
+    root.querySelectorAll('.inst-block[data-inst-id]').forEach(el => {
+      list.push({ el, key: `exp|inst|${el.dataset.instId}` });
+    });
+    root.querySelectorAll('[data-prod-toggle]').forEach((row, idx) => {
+      const parent = row.parentElement;
+      if (!parent) return;
+      const instBlk = parent.closest('.inst-block[data-inst-id]');
+      const instId = instBlk ? instBlk.dataset.instId : 'p';
+      const nmEl = row.querySelector('.prod-name, .product-name, strong, span');
+      const prodTxt = nmEl ? String(nmEl.textContent || '').trim().slice(0, 30) : String(idx);
+      list.push({ el: parent, key: `exp|prod|${instId}|${idx}|${prodTxt}` });
+    });
+    root.querySelectorAll('.tax-card[data-tax-card-id]').forEach(el => {
+      list.push({ el, key: `tax|card|${el.dataset.taxCardId}` });
+    });
+    return list;
+  };
+
+  const applySavedCollapseStates = (root) => {
+    if (!root || typeof isUiPanelExpanded !== 'function') return;
+    collectPersistTargets(root).forEach(({ el, key }) => {
+      el.dataset.uiPersistKey = key;
+      const wantOpen = isUiPanelExpanded(key);
+      el.classList.toggle('collapsed', !wantOpen);
+      if (el.classList.contains('tax-card') && el.dataset.taxCardId && typeof taxCardCollapsedSet !== 'undefined' && taxCardCollapsedSet instanceof Set) {
+        if (wantOpen) taxCardCollapsedSet.delete(el.dataset.taxCardId);
+        else taxCardCollapsedSet.add(el.dataset.taxCardId);
+      }
+    });
+  };
+
+  const snapshotCurrentCollapseStates = (root) => {
+    if (!root || typeof setUiPanelExpanded !== 'function') return;
+    root.querySelectorAll('[data-ui-persist-key]').forEach(el => {
+      const k = el.dataset.uiPersistKey;
+      if (!k) return;
+      setUiPanelExpanded(k, !el.classList.contains('collapsed'));
+    });
+  };
+
+  const _origRenderExpAnalysis = renderExpenseAnalysis;
+  renderExpenseAnalysis = function() {
+    const res = _origRenderExpAnalysis.apply(this, arguments);
+    const root = document.getElementById('expenseAnalysisContainer');
+    if (root) {
+      applySavedCollapseStates(root);
+      if (!root._uiSessionClickBound) {
+        root._uiSessionClickBound = true;
+        root.addEventListener('click', () => {
+          setTimeout(() => snapshotCurrentCollapseStates(root), 0);
+        });
+      }
+    }
+    return res;
+  };
+})();

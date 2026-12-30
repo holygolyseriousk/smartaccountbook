@@ -59,6 +59,7 @@ function computeDebtDsrModel() {
 
   const allTxs = state.debtTransactions || [];
   const items = [];
+  const maturedItems = [];
   let totalDebtBal = 0;
   let totalMonthlyInt = 0;
   let totalDsrAnnualPmt = 0;
@@ -73,9 +74,29 @@ function computeDebtDsrModel() {
     const effEnd = tx._effectiveEndDate || tx.endDate || '';
     const isDone = !!tx._isFullyRepaid || !!tx._isClosed;
 
-    // Skip fully repaid non-credit-line loans, or closed credit lines
-    if (isDone) return;
-    if (!isCL && remBal <= 0) return;
+    // Fully repaid non-credit-line loans or closed credit lines -> store separately in maturedItems (excluded from DSR & active total)
+    if (isDone || (!isCL && remBal <= 0)) {
+      maturedItems.push({
+        id: tx.id,
+        category: tx.category || '일반대출',
+        groupKey: isCL ? '한도대출(마통)' : (tx.category || '일반대출'),
+        title: `${tx.bank || ''} ${tx.account || tx.propertyName || tx.category || '대출'}`.trim(),
+        balance: 0,
+        origAmount: Math.max(0, Number(tx.amount) || 0),
+        creditLimit: effLim,
+        rate: effRate,
+        endDate: effEnd,
+        repayType: tx.repayType || 'bullet',
+        isCL,
+        isMatured: true,
+        statusLabel: tx._repayModeLabel || (tx._isClosed ? '약정해지' : '상환완료'),
+        monthlyInt: 0,
+        dsrOn: false,
+        dsrAnnualPmt: 0,
+        dsrNote: tx._repayModeLabel || (tx._isClosed ? '약정해지 (종료)' : '상환완료 (종료)')
+      });
+      return;
+    }
 
     const dsrOn = isDefaultDsrIncluded(tx);
     const applyRate = Math.max(0, effRate + (dsrOn ? stressAdd : 0));
@@ -210,7 +231,8 @@ function computeDebtDsrModel() {
     overAnnual,
     mortCap,
     credCap,
-    items
+    items,
+    maturedItems
   };
 }
 
@@ -301,24 +323,68 @@ function renderDebtAnalysisTab() {
   const dsrTone = model.dsrPct > 40 ? 'var(--col-expense)' : (model.dsrPct >= 30 ? '#d97706' : 'var(--col-income)');
   const dsrBarW = Math.min(100, (model.dsrPct / 40) * 100);
 
-  // Group items by groupKey
-  const grpMap = new Map();
+  const hideMaturedDebts = typeof uiSessionState !== 'undefined' ? !!uiSessionState.hideMaturedDebts : true;
+  const maturedList = Array.isArray(model.maturedItems) ? model.maturedItems : [];
+  const maturedCount = maturedList.length;
+
+  // Active groups (used for donut chart & active stats)
+  const activeGrpMap = new Map();
   model.items.forEach(it => {
-    if (!grpMap.has(it.groupKey)) {
-      grpMap.set(it.groupKey, { name: it.groupKey, balance: 0, monthlyInt: 0, dsrAnnualPmt: 0, items: [] });
+    if (!activeGrpMap.has(it.groupKey)) {
+      activeGrpMap.set(it.groupKey, { name: it.groupKey, balance: 0, monthlyInt: 0, dsrAnnualPmt: 0, items: [] });
     }
-    const g = grpMap.get(it.groupKey);
+    const g = activeGrpMap.get(it.groupKey);
     g.balance += it.balance;
     g.monthlyInt += it.monthlyInt;
     g.dsrAnnualPmt += it.dsrAnnualPmt;
     g.items.push(it);
   });
-  const groups = [...grpMap.values()].sort((a, b) => b.balance - a.balance);
+  const activeGroups = [...activeGrpMap.values()].sort((a, b) => b.balance - a.balance);
 
-  const groupCardsHtml = groups.length
-    ? groups.map(g => {
+  // Display groups (optionally include matured/repaid loans when toggle is OFF)
+  const dispGrpMap = new Map();
+  activeGroups.forEach(g => {
+    dispGrpMap.set(g.name, { name: g.name, balance: g.balance, monthlyInt: g.monthlyInt, dsrAnnualPmt: g.dsrAnnualPmt, activeCount: g.items.length, maturedCount: 0, items: g.items.slice() });
+  });
+  if (!hideMaturedDebts) {
+    maturedList.forEach(it => {
+      if (!dispGrpMap.has(it.groupKey)) {
+        dispGrpMap.set(it.groupKey, { name: it.groupKey, balance: 0, monthlyInt: 0, dsrAnnualPmt: 0, activeCount: 0, maturedCount: 0, items: [] });
+      }
+      const g = dispGrpMap.get(it.groupKey);
+      g.maturedCount += 1;
+      g.items.push(it);
+    });
+  }
+  const displayGroups = [...dispGrpMap.values()].sort((a, b) => (b.balance - a.balance) || (b.activeCount - a.activeCount));
+
+  const groupCardsHtml = displayGroups.length
+    ? displayGroups.map(g => {
         const share = model.totalDebtBal > 0 ? (g.balance / model.totalDebtBal) * 100 : 0;
+        const grpStateKey = `debt_tab|grp|${g.name}`;
+        const isGrpExp = typeof isUiPanelExpanded === 'function' ? isUiPanelExpanded(grpStateKey) : false;
+        const cntLabel = g.maturedCount > 0
+          ? `${g.activeCount}건${g.maturedCount > 0 ? ` · 종료 ${g.maturedCount}` : ''}`
+          : `${g.activeCount}건`;
+
         const rowsHtml = g.items.map(it => {
+          if (it.isMatured) {
+            const endHint = it.endDate ? ` · 만기 ${it.endDate}` : '';
+            return `
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 0; border-top:1px dashed var(--border); flex-wrap:wrap; opacity:0.6;">
+                <div style="min-width:160px; flex:1;">
+                  <div style="font-size:12.5px; font-weight:800; color:var(--text);">${escapeHtml(it.title)} <span class="disposed-pill matured">${escapeHtml(it.statusLabel || '상환완료')}</span></div>
+                  <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+                    ${it.rate > 0 ? `연 ${it.rate.toFixed(2)}%` : '무이자'}${endHint} · 기존 원금 ${fmtCompact(it.origAmount)}원
+                  </div>
+                </div>
+                <div style="text-align:right; font-variant-numeric:tabular-nums;">
+                  <div style="font-size:13px; font-weight:800; color:var(--text-muted);">0원</div>
+                  <div style="font-size:10.5px; color:var(--text-muted);">DSR 미포함</div>
+                </div>
+              </div>
+            `;
+          }
           const canToggle = it.id !== '__card_inst__';
           const toggleBtn = canToggle
             ? `<button type="button" class="btn-mini ${it.dsrOn ? 'accent' : ''}" data-dsr-toggle="${it.id}" style="padding:2px 8px; font-size:10.5px; ${it.dsrOn ? 'background:var(--col-debt); border-color:var(--col-debt); color:#fff;' : ''}">${it.dsrOn ? 'DSR 포함' : 'DSR 제외'}</button>`
@@ -327,7 +393,7 @@ function renderDebtAnalysisTab() {
           const endHint = it.endDate ? ` · 만기 ${it.endDate}` : '';
           const acctBadge = (canToggle && it.category !== '임대보증금')
             ? (it.payBank && it.payAccount
-                ? ` · <span style="color:var(--col-teal); font-weight:700;">출금 ${it.payBank} ${it.payAccount}${it.payDay ? `(${it.payDay}일)` : ''}${it.autoSyncCash ? '·자동' : ''}</span>`
+                ? ` · <span style="color:var(--col-teal); font-weight:700;">출금 ${escapeHtml(it.payBank)} ${escapeHtml(it.payAccount)}${it.payDay ? `(${it.payDay}일)` : ''}${it.autoSyncCash ? '·자동' : ''}</span>`
                 : ` · <span style="color:var(--text-muted);">출금통장 미연동</span>`)
             : '';
           let schedBtnHtml = '';
@@ -361,20 +427,25 @@ function renderDebtAnalysisTab() {
         }).join('');
 
         return `
-          <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px; border-top:3px solid var(--col-debt);">
-            <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:4px;">
-              <div style="font-size:13.5px; font-weight:800; color:var(--text);">${escapeHtml(g.name)} <span style="font-size:11px; font-weight:700; color:var(--text-muted);">${g.items.length}건</span></div>
-              <div style="font-size:11.5px; font-weight:800; color:var(--col-debt);">비중 ${share.toFixed(1)}%</div>
+          <div class="debt-grp-card ${isGrpExp ? '' : 'collapsed'}" data-debt-card-key="${escapeHtml(grpStateKey)}">
+            <div class="debt-grp-head" title="클릭하여 부채군 상세 접기/펼치기">
+              <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:4px;">
+                <div style="font-size:13.5px; font-weight:800; color:var(--text);"><span class="inst-collapse-caret">▼</span>${escapeHtml(g.name)} <span style="font-size:11px; font-weight:700; color:var(--text-muted);">${cntLabel}</span></div>
+                <div style="font-size:11.5px; font-weight:800; color:var(--col-debt);">비중 ${share.toFixed(1)}%</div>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:baseline;">
+                <div style="font-size:18px; font-weight:900; color:var(--text); font-variant-numeric:tabular-nums;">${fmtNum(g.balance)}원</div>
+                <div style="font-size:11px; color:var(--text-muted); font-weight:700;">${g.monthlyInt > 0 ? `월 이자 약 ${fmtNum(g.monthlyInt)}원` : (g.dsrAnnualPmt > 0 ? `DSR 연 ${fmtCompact(g.dsrAnnualPmt)}` : 'DSR 미반영')}</div>
+              </div>
             </div>
-            <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px;">
-              <div style="font-size:18px; font-weight:900; color:var(--text); font-variant-numeric:tabular-nums;">${fmtNum(g.balance)}원</div>
-              <div style="font-size:11px; color:var(--text-muted); font-weight:700;">${g.monthlyInt > 0 ? `월 이자 약 ${fmtNum(g.monthlyInt)}원` : (g.dsrAnnualPmt > 0 ? `DSR 연 ${fmtCompact(g.dsrAnnualPmt)}` : 'DSR 미반영')}</div>
-            </div>
-            <div>${rowsHtml}</div>
+            <div class="debt-grp-body" style="margin-top:8px;">${rowsHtml}</div>
           </div>
         `;
       }).join('')
-    : `<div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; text-align:center; color:var(--text-muted); font-size:13px;">현재 보유 중인 부채가 없습니다.</div>`;
+    : `<div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; text-align:center; color:var(--text-muted); font-size:13px;">${(hideMaturedDebts && maturedCount > 0) ? `현재 보유 중인 부채가 없습니다. (종료 부채 ${maturedCount}건 숨김 중)` : '현재 보유 중인 부채가 없습니다.'}</div>`;
+
+  const simCardKey = 'debt_tab|sim';
+  const isSimExp = typeof isUiPanelExpanded === 'function' ? isUiPanelExpanded(simCardKey) : false;
 
   container.innerHTML = `
     <!-- 상단 핵심 KPI 4칸 -->
@@ -444,7 +515,7 @@ function renderDebtAnalysisTab() {
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:10px; margin-bottom:14px;">
       <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
         <div style="font-size:12.5px; font-weight:800; color:var(--text); margin-bottom:8px;">부채 포트폴리오</div>
-        ${buildDebtDonutSvg(groups, model.totalDebtBal)}
+        ${buildDebtDonutSvg(activeGroups, model.totalDebtBal)}
       </div>
       <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
         ${buildDebt6mTrendSvg()}
@@ -452,50 +523,100 @@ function renderDebtAnalysisTab() {
     </div>
 
     <!-- 하단: 부채 종류별 총괄 요약 -->
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-      <div style="font-size:13px; font-weight:800; color:var(--text);">■ 부채 종류별 총괄 요약 (${groups.length}개 부채군 · 개별 DSR 포함/제외 토글)</div>
-      <span style="font-size:11px; color:var(--text-muted);">※ 참고용 시뮬레이션 (마통은 한도 전액 5년 분할 기준)</span>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+      <div style="font-size:13px; font-weight:800; color:var(--text);">■ 부채 종류별 총괄 요약 (${displayGroups.length}개 부채군 · 클릭해 접기/펼치기)</div>
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <label class="filter-matured-toggle" title="상환완료·약정해지된 부채 숨기기">
+          <input type="checkbox" id="debtTabHideMaturedChk" ${hideMaturedDebts ? 'checked' : ''} />
+          <span>만기·상환완료 숨기기${maturedCount > 0 ? ` (${maturedCount}건)` : ''}</span>
+        </label>
+        <button type="button" class="btn-mini" id="debtExpandAllBtn">전체 펼치기</button>
+        <button type="button" class="btn-mini" id="debtCollapseAllBtn">전체 접기</button>
+      </div>
     </div>
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(310px, 1fr)); gap:10px; margin-bottom:14px;">
       ${groupCardsHtml}
     </div>
 
-    <!-- #1: 부채 상환 우선순위 & 갈아타기(대환) 시뮬레이터 (v37.05) -->
-    <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 16px;">
-      <div style="font-size:13px; font-weight:800; color:var(--text); margin-bottom:10px;">■ 부채 상환 우선순위 & 갈아타기(대환) 시뮬레이터</div>
-      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:12px;">
-        <!-- (A) 여유자금 상환 우선순위 -->
-        <div style="background:var(--surface-2); border-radius:10px; padding:12px;">
-          <div style="font-size:12px; font-weight:800; color:var(--text); margin-bottom:6px;">① 여유자금 상환 시 이자·DSR 절감 효과</div>
-          <div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
-            <span style="font-size:11.5px; color:var(--text-muted); font-weight:700;">여유 상환액</span>
-            <input type="text" inputmode="numeric" id="debtSimExtraAmt" value="${fmtNum(Number(state.debtSimExtraAmt) || 10000000)}" style="width:120px; padding:4px 8px; font-size:12px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
-            <span style="font-size:11.5px;">원</span>
-          </div>
-          <div id="debtSimPayoffResult" style="font-size:12px; line-height:1.55;"></div>
-        </div>
-
-        <!-- (B) 갈아타기(대환) 손익분기 -->
-        <div style="background:var(--surface-2); border-radius:10px; padding:12px;">
-          <div style="font-size:12px; font-weight:800; color:var(--text); margin-bottom:6px;">② 갈아타기(대환) 손익분기 계산기</div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px; font-size:11.5px;">
-            <div style="grid-column:span 2;">
-              <select id="debtRefiTargetSel" style="width:100%; padding:4px 8px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);"></select>
+    <!-- #1: 부채 상환 우선순위 & 갈아타기(대환) 시뮬레이터 (v37.05 · v37.76 기본 접힘) -->
+    <div class="debt-grp-card is-sim-card ${isSimExp ? '' : 'collapsed'}" data-debt-card-key="${simCardKey}">
+      <div class="debt-grp-head" style="display:flex; justify-content:space-between; align-items:center; gap:8px;" title="클릭하여 시뮬레이터 접기/펼치기">
+        <span style="font-size:13px; font-weight:800; color:var(--text);"><span class="inst-collapse-caret">▼</span>■ 부채 상환 우선순위 & 갈아타기(대환) 시뮬레이터</span>
+        <span style="font-size:11px; color:var(--text-muted); font-weight:600;">여유자금 절감 · 대환 손익분기</span>
+      </div>
+      <div class="debt-grp-body" style="margin-top:10px;">
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:12px;">
+          <!-- (A) 여유자금 상환 우선순위 -->
+          <div style="background:var(--surface-2); border-radius:10px; padding:12px;">
+            <div style="font-size:12px; font-weight:800; color:var(--text); margin-bottom:6px;">① 여유자금 상환 시 이자·DSR 절감 효과</div>
+            <div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+              <span style="font-size:11.5px; color:var(--text-muted); font-weight:700;">여유 상환액</span>
+              <input type="text" inputmode="numeric" id="debtSimExtraAmt" value="${fmtNum(Number(state.debtSimExtraAmt) || 10000000)}" style="width:120px; padding:4px 8px; font-size:12px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+              <span style="font-size:11.5px;">원</span>
             </div>
-            <label style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
-              <span style="color:var(--text-muted); font-weight:700;">새 금리(%)</span>
-              <input type="number" step="0.05" id="debtRefiNewRate" value="3.5" style="width:64px; padding:3px 6px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
-            </label>
-            <label style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
-              <span style="color:var(--text-muted); font-weight:700;">중도수수료(%)</span>
-              <input type="number" step="0.1" id="debtRefiFeeRate" value="0.7" style="width:64px; padding:3px 6px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
-            </label>
+            <div id="debtSimPayoffResult" style="font-size:12px; line-height:1.55;"></div>
           </div>
-          <div id="debtRefiResult" style="font-size:12px; line-height:1.55;"></div>
+
+          <!-- (B) 갈아타기(대환) 손익분기 -->
+          <div style="background:var(--surface-2); border-radius:10px; padding:12px;">
+            <div style="font-size:12px; font-weight:800; color:var(--text); margin-bottom:6px;">② 갈아타기(대환) 손익분기 계산기</div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px; font-size:11.5px;">
+              <div style="grid-column:span 2;">
+                <select id="debtRefiTargetSel" style="width:100%; padding:4px 8px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);"></select>
+              </div>
+              <label style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+                <span style="color:var(--text-muted); font-weight:700;">새 금리(%)</span>
+                <input type="number" step="0.05" id="debtRefiNewRate" value="3.5" style="width:64px; padding:3px 6px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+              </label>
+              <label style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+                <span style="color:var(--text-muted); font-weight:700;">중도수수료(%)</span>
+                <input type="number" step="0.1" id="debtRefiFeeRate" value="0.7" style="width:64px; padding:3px 6px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />
+              </label>
+            </div>
+            <div id="debtRefiResult" style="font-size:12px; line-height:1.55;"></div>
+          </div>
         </div>
       </div>
     </div>
   `;
+
+  // Bind collapsible debt cards + expand/collapse all + hide matured toggle
+  container.querySelectorAll('.debt-grp-card > .debt-grp-head').forEach(hdr => {
+    hdr.addEventListener('click', e => {
+      if (e.target && e.target.closest('button, a, input, select, label')) return;
+      const card = hdr.parentElement;
+      if (!card) return;
+      const nowCollapsed = card.classList.toggle('collapsed');
+      const k = card.dataset.debtCardKey;
+      if (k && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(k, !nowCollapsed);
+    });
+  });
+  const dExpAll = container.querySelector('#debtExpandAllBtn');
+  if (dExpAll) {
+    dExpAll.addEventListener('click', () => {
+      container.querySelectorAll('.debt-grp-card').forEach(c => {
+        c.classList.remove('collapsed');
+        if (c.dataset.debtCardKey && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(c.dataset.debtCardKey, true);
+      });
+    });
+  }
+  const dColAll = container.querySelector('#debtCollapseAllBtn');
+  if (dColAll) {
+    dColAll.addEventListener('click', () => {
+      container.querySelectorAll('.debt-grp-card').forEach(c => {
+        c.classList.add('collapsed');
+        if (c.dataset.debtCardKey && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(c.dataset.debtCardKey, false);
+      });
+    });
+  }
+  const dHideChk = container.querySelector('#debtTabHideMaturedChk');
+  if (dHideChk) {
+    dHideChk.addEventListener('change', () => {
+      if (typeof uiSessionState !== 'undefined') uiSessionState.hideMaturedDebts = !!dHideChk.checked;
+      renderDebtAnalysisTab();
+      if (typeof renderDebtRecentLogs === 'function') renderDebtRecentLogs();
+    });
+  }
 
   // Bind controls
   const salInp = document.getElementById('dsrSalaryInput');

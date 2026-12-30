@@ -845,8 +845,32 @@ function renderDebtRecentLogs() {
     if (moTxt) moTxt.textContent = typeof formatYMDisplay === 'function' ? formatYMDisplay(debtFilterCustomMonth) : debtFilterCustomMonth;
   }
 
+  const hideMaturedChk = document.getElementById('debtFilterHideMaturedChk');
+  const hideMaturedLbl = document.getElementById('debtFilterHideMaturedLbl');
+  const hideMatured = typeof uiSessionState !== 'undefined'
+    ? !!uiSessionState.hideMaturedDebts
+    : (hideMaturedChk ? !!hideMaturedChk.checked : true);
+  if (hideMaturedChk) hideMaturedChk.checked = hideMatured;
+
   const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || fRepay !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   document.getElementById('debtFilterResetBtn').style.display = hasFilter ? '' : 'none';
+
+  const doneDebtParentIds = new Set();
+  (state.debtTransactions || []).forEach(tx => {
+    if (!tx || (tx.action || 'start') !== 'start') return;
+    const isCL = tx.repayType === 'credit_line';
+    const rem = tx._remainingBalance !== undefined ? Number(tx._remainingBalance) : (Number(tx.amount) || 0);
+    if (tx._isFullyRepaid || tx._isClosed || (!isCL && rem <= 0)) {
+      if (tx.id) doneDebtParentIds.add(tx.id);
+    }
+  });
+  const isMaturedDebtRow = (tx) => {
+    if (!tx) return false;
+    const act = tx.action || 'start';
+    if (act === 'start') return doneDebtParentIds.has(tx.id);
+    if (tx.targetDebtId && doneDebtParentIds.has(tx.targetDebtId)) return true;
+    return false;
+  };
 
   let list = (state.debtTransactions || []).slice();
   if (fAction !== 'ALL') list = list.filter(tx => (tx.action || 'start') === fAction);
@@ -858,6 +882,14 @@ function renderDebtRecentLogs() {
   else if (fDateMode === 'custom_month' && debtFilterCustomMonth) list = list.filter(tx => (tx.startDate || '').startsWith(debtFilterCustomMonth));
   else if (fDateMode === 'year') list = list.filter(tx => (tx.startDate || '').startsWith(curYearPrefix));
   if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.propertyName, tx.creditor, tx.category, tx.bank, tx.account, tx.collateralAsset]));
+
+  const maturedDebtMatchCnt = list.filter(isMaturedDebtRow).length;
+  if (hideMaturedLbl) {
+    hideMaturedLbl.textContent = maturedDebtMatchCnt > 0 ? `만기·상환완료 숨기기 (${maturedDebtMatchCnt})` : '만기·상환완료 숨기기';
+  }
+  if (hideMatured) {
+    list = list.filter(tx => !isMaturedDebtRow(tx));
+  }
 
   list.sort((a, b) => (a.startDate !== b.startDate ? (b.startDate || '').localeCompare(a.startDate || '') : (b.createdAt || 0) - (a.createdAt || 0)));
 
@@ -1131,6 +1163,14 @@ document.getElementById('debtCancelEditBtn').addEventListener('click', resetDebt
 document.getElementById('debtCancelEditTopBtn').addEventListener('click', resetDebtEditMode);
 
 const rerenderDebtFilter = () => { if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('debt'); renderDebtRecentLogs(); };
+const debtHideMatEl = document.getElementById('debtFilterHideMaturedChk');
+if (debtHideMatEl) {
+  debtHideMatEl.addEventListener('change', () => {
+    if (typeof uiSessionState !== 'undefined') uiSessionState.hideMaturedDebts = !!debtHideMatEl.checked;
+    rerenderDebtFilter();
+    if (typeof renderDebtAnalysisTab === 'function' && activeInvestSubTab === 'debt') renderDebtAnalysisTab();
+  });
+}
 document.getElementById('debtFilterAction').addEventListener('change', rerenderDebtFilter);
 document.getElementById('debtFilterCat').addEventListener('change', rerenderDebtFilter);
 document.getElementById('debtFilterBank').addEventListener('change', rerenderDebtFilter);
@@ -2243,8 +2283,40 @@ function renderAssetRecentLogs() {
     if (moTxt) moTxt.textContent = typeof formatYMDisplay === 'function' ? formatYMDisplay(assetFilterCustomMonth) : assetFilterCustomMonth;
   }
 
+  const hideMatAssetChk = document.getElementById('assetFilterHideMaturedChk');
+  const hideMatAssetLbl = document.getElementById('assetFilterHideMaturedLbl');
+  const hideMatAsset = typeof uiSessionState !== 'undefined'
+    ? !!uiSessionState.hideMaturedDeposits
+    : (hideMatAssetChk ? !!hideMatAssetChk.checked : true);
+  if (hideMatAssetChk) hideMatAssetChk.checked = hideMatAsset;
+
   const hasFilter = fAction !== 'ALL' || fCat !== 'ALL' || fBank !== 'ALL' || fDateMode !== 'all' || Boolean(fMemo);
   document.getElementById('assetFilterResetBtn').style.display = hasFilter ? '' : 'none';
+
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO();
+  const disposedDepIds = new Set();
+  if (typeof computeDepositContractsAsOf === 'function') {
+    const depSt = computeDepositContractsAsOf(cutoffIso, null, { capInstallmentToCutoff: false });
+    (depSt.disposedItems || []).forEach(r => {
+      if (r && r.sourceAssetTxId) disposedDepIds.add(r.sourceAssetTxId);
+    });
+  }
+  const disposedTargetIds = new Set(
+    (state.assetTransactions || []).filter(t => t && (t.action || 'acquire') === 'dispose' && t.targetAssetTxId).map(t => t.targetAssetTxId)
+  );
+  const isMaturedOrDisposedAssetRow = (tx) => {
+    if (!tx) return false;
+    const act = tx.action || 'acquire';
+    if (isDepositSavingsCategoryName(tx.category)) {
+      if (act === 'dispose') return true;
+      if (tx.id && disposedDepIds.has(tx.id)) return true;
+      if (tx.endDate && cutoffIso && tx.endDate <= cutoffIso) return true;
+      return false;
+    }
+    if (act === 'dispose' && !tx.isMileageTx && !tx.isVoucherRedeem && !tx.isCardBillPayment) return true;
+    if (tx.id && disposedTargetIds.has(tx.id)) return true;
+    return false;
+  };
 
   let list = (state.assetTransactions || []).slice();
   if (fAction !== 'ALL') list = list.filter(tx => (tx.action || 'acquire') === fAction);
@@ -2255,6 +2327,14 @@ function renderAssetRecentLogs() {
   else if (fDateMode === 'custom_month' && assetFilterCustomMonth) list = list.filter(tx => (tx.date || '').startsWith(assetFilterCustomMonth));
   else if (fDateMode === 'year') list = list.filter(tx => (tx.date || '').startsWith(curYearPrefix));
   if (fMemo) list = list.filter(tx => matchesMemoKeyword(fMemo, [tx.memo, tx.itemName, tx.category, tx.bank, tx.account]));
+
+  const maturedAssetMatchCnt = list.filter(isMaturedOrDisposedAssetRow).length;
+  if (hideMatAssetLbl) {
+    hideMatAssetLbl.textContent = maturedAssetMatchCnt > 0 ? `만기·처분 숨기기 (${maturedAssetMatchCnt})` : '만기·처분 숨기기';
+  }
+  if (hideMatAsset && fAction !== 'dispose') {
+    list = list.filter(tx => !isMaturedOrDisposedAssetRow(tx));
+  }
 
   list.sort((a, b) => (a.date !== b.date ? (b.date || '').localeCompare(a.date || '') : (b.createdAt || 0) - (a.createdAt || 0)));
 
@@ -2561,6 +2641,13 @@ document.getElementById('assetCancelEditBtn').addEventListener('click', resetAss
 document.getElementById('assetCancelEditTopBtn').addEventListener('click', resetAssetEditMode);
 
 const rerenderAssetFilter = () => { if (typeof resetRecentLogLimit === 'function') resetRecentLogLimit('asset'); renderAssetRecentLogs(); };
+const assetHideMatEl = document.getElementById('assetFilterHideMaturedChk');
+if (assetHideMatEl) {
+  assetHideMatEl.addEventListener('change', () => {
+    if (typeof uiSessionState !== 'undefined') uiSessionState.hideMaturedDeposits = !!assetHideMatEl.checked;
+    rerenderAssetFilter();
+  });
+}
 document.getElementById('assetFilterAction').addEventListener('change', rerenderAssetFilter);
 document.getElementById('assetFilterCat').addEventListener('change', rerenderAssetFilter);
 document.getElementById('assetFilterBank').addEventListener('change', rerenderAssetFilter);

@@ -1951,10 +1951,15 @@ function renderCreditLineDetailSection(secKey, cat, catId) {
     return true;
   });
 
-  const clLoans = allDebtStarts.filter(tx => tx.repayType === 'credit_line');
-  const regularLoans = allDebtStarts.filter(tx => tx.repayType !== 'credit_line' && tx.category !== '카드할부' && !tx._isFullyRepaid);
+  const hideMaturedDebts = typeof uiSessionState !== 'undefined' ? !!uiSessionState.hideMaturedDebts : true;
+  const allClLoans = allDebtStarts.filter(tx => tx.repayType === 'credit_line');
+  const allRegLoans = allDebtStarts.filter(tx => tx.repayType !== 'credit_line' && tx.category !== '카드할부');
+  const maturedDashCnt = allClLoans.filter(tx => !!tx._isClosed).length + allRegLoans.filter(tx => !!tx._isFullyRepaid).length;
 
-  if (!clLoans.length && !regularLoans.length) {
+  const clLoans = hideMaturedDebts ? allClLoans.filter(tx => !tx._isClosed) : allClLoans;
+  const regularLoans = hideMaturedDebts ? allRegLoans.filter(tx => !tx._isFullyRepaid) : allRegLoans;
+
+  if (!allClLoans.length && !allRegLoans.length) {
     extraEl.innerHTML = '';
     return;
   }
@@ -2009,11 +2014,13 @@ function renderCreditLineDetailSection(secKey, cat, catId) {
         }).join('')
       : `<div style="color:var(--text-muted); text-align:center; padding:6px 0;">변동 내역이 없습니다.</div>`;
 
+    const clCardKey = `dash_debt|cl|${loan.id}`;
+    const isClExp = typeof isUiPanelExpanded === 'function' ? isUiPanelExpanded(clCardKey) : false;
     return `
-      <div class="cl-card ${isClosed ? 'closed-cl' : (isOverdue ? 'overdue-loan' : '')}" data-cl-card-id="${loan.id}">
-        <div class="cl-card-top">
+      <div class="cl-card is-collapsible ${isClExp ? '' : 'collapsed'} ${isClosed ? 'closed-cl' : (isOverdue ? 'overdue-loan' : '')}" data-cl-card-id="${loan.id}" data-dash-debt-card-key="${clCardKey}">
+        <div class="cl-card-top" title="클릭하여 한도대출 상세 접기/펼치기">
           <div class="cl-card-title">
-            <span>💳 ${loan.bank || ''} ${loan.account || '한도대출'}</span>
+            <span><span class="inst-collapse-caret">▼</span>💳 ${loan.bank || ''} ${loan.account || '한도대출'}</span>
             <span class="cat-mgr-count" style="color:var(--col-debt); border-color:var(--col-debt);">연 ${sim.rate.toFixed(2)}%</span>
             <span class="cat-mgr-count">${modeLabel}</span>
             ${sim.endDate && !isClosed ? `<span class="cat-mgr-count">만기 ${sim.endDate}</span>` : ''}
@@ -2022,6 +2029,7 @@ function renderCreditLineDetailSection(secKey, cat, catId) {
           </div>
           <div class="cl-card-bal" style="${isClosed ? 'color:var(--text-muted);' : ''}">${fmtNum(used)}원</div>
         </div>
+        <div class="cl-card-body">
         ${!isClosed && lim > 0 ? `
           <div class="cl-gauge-wrap">
             <div class="cl-gauge-top">
@@ -2065,6 +2073,7 @@ function renderCreditLineDetailSection(secKey, cat, catId) {
           <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">최근 한도대출 변동·이자 내역 (최대 12건)</div>
           ${evsHtml}
         </div>
+        </div>
       </div>
     `;
   }).join('');
@@ -2074,33 +2083,60 @@ function renderCreditLineDetailSection(secKey, cat, catId) {
     const remBal = loan._remainingBalance !== undefined ? Number(loan._remainingBalance) : (Number(loan.amount) || 0);
     const effRate = loan._effectiveRate !== undefined ? Number(loan._effectiveRate) : (Number(loan.rate) || 0);
     const effEnd = loan._effectiveEndDate || loan.endDate || '';
-    const isOverdue = !!loan._isOverdue;
+    const isRepaid = !!loan._isFullyRepaid;
+    const isOverdue = !isRepaid && !!loan._isOverdue;
     const isRent = loan.category === '임대보증금';
     const titleStr = loan.propertyName ? `${loan.propertyName} (${loan.category})` : `${loan.bank || ''} ${loan.account || loan.category}`.trim();
+    const regCardKey = `dash_debt|reg|${loan.id}`;
+    const isRegExp = typeof isUiPanelExpanded === 'function' ? isUiPanelExpanded(regCardKey) : false;
     return `
-      <div class="cl-card ${isOverdue ? 'overdue-loan' : ''}" data-reg-loan-id="${loan.id}">
-        <div class="cl-card-top" style="margin-bottom:6px;">
+      <div class="cl-card is-collapsible ${isRegExp ? '' : 'collapsed'} ${isRepaid ? 'closed-cl' : (isOverdue ? 'overdue-loan' : '')}" data-reg-loan-id="${loan.id}" data-dash-debt-card-key="${regCardKey}">
+        <div class="cl-card-top" style="margin-bottom:6px;" title="클릭하여 대출 관리 접기/펼치기">
           <div class="cl-card-title">
-            <span>📄 ${titleStr}</span>
+            <span><span class="inst-collapse-caret">▼</span>📄 ${titleStr}</span>
             <span class="cat-mgr-count">${isRent ? `전환율 연 ${effRate.toFixed(2)}%` : `${repayTypeLbl[loan.repayType] || '만기일시'} · 연 ${effRate.toFixed(2)}%`}</span>
-            ${effEnd ? `<span class="cat-mgr-count">만기 ${effEnd}</span>` : ''}
+            ${effEnd && !isRepaid ? `<span class="cat-mgr-count">만기 ${effEnd}</span>` : ''}
             ${isOverdue ? `<span class="overdue-pill">만기경과 · 연장/상환 필요</span>` : ''}
+            ${isRepaid ? `<span class="disposed-pill matured">${loan._repayModeLabel || '상환완료'}</span>` : ''}
           </div>
-          <div class="cl-card-bal">${fmtNum(remBal)}원</div>
+          <div class="cl-card-bal" style="${isRepaid ? 'color:var(--text-muted);' : ''}">${fmtNum(remBal)}원</div>
         </div>
-        <div class="cl-actions-row">
-          <div class="cl-quick-btns">
-            <button type="button" class="btn-mini" style="color:var(--col-asset); border-color:var(--col-asset);" data-reg-quick="extend" data-reg-id="${loan.id}">만기 연장</button>
-            <button type="button" class="btn-mini" style="color:var(--col-income); border-color:var(--col-income);" data-reg-quick="repay" data-reg-id="${loan.id}">− 상환 (통장연동)</button>
+        <div class="cl-card-body">
+          <div class="cl-actions-row">
+            <div class="cl-quick-btns">
+              ${!isRepaid ? `
+                <button type="button" class="btn-mini" style="color:var(--col-asset); border-color:var(--col-asset);" data-reg-quick="extend" data-reg-id="${loan.id}">만기 연장</button>
+                <button type="button" class="btn-mini" style="color:var(--col-income); border-color:var(--col-income);" data-reg-quick="repay" data-reg-id="${loan.id}">− 상환 (통장연동)</button>
+              ` : `<span style="font-size:11px; color:var(--text-muted); font-weight:700;">상환 완료된 대출입니다 (원금 ${fmtNum(loan.amount)}원)</span>`}
+            </div>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">${loan.startDate || ''} ~ ${effEnd || '미지정'}${!isRent && (Number(loan._cumulativeInterest) || 0) > 0 ? ` · 누적이자 ${fmtCompact(loan._cumulativeInterest)}` : ''}</span>
           </div>
-          <span style="font-size:11px; color:var(--text-muted); font-weight:600;">${loan.startDate || ''} ~ ${effEnd || '미지정'}${!isRent && (Number(loan._cumulativeInterest) || 0) > 0 ? ` · 누적이자 ${fmtCompact(loan._cumulativeInterest)}` : ''}</span>
+          <div class="cl-inline-slot" data-reg-slot="${loan.id}"></div>
         </div>
-        <div class="cl-inline-slot" data-reg-slot="${loan.id}"></div>
       </div>
     `;
   }).join('');
 
+  const dashDebtToolbarHtml = maturedDashCnt > 0 ? `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+      <label class="filter-matured-toggle" title="상환완료·약정해지된 부채 숨기기">
+        <input type="checkbox" id="dashDebtHideMaturedChk" ${hideMaturedDebts ? 'checked' : ''} />
+        <span>만기·상환완료 숨기기 (${maturedDashCnt}건)</span>
+      </label>
+      <div style="display:flex; gap:5px;">
+        <button type="button" class="btn-mini" id="dashDebtExpandAllBtn">전체 펼치기</button>
+        <button type="button" class="btn-mini" id="dashDebtCollapseAllBtn">전체 접기</button>
+      </div>
+    </div>
+  ` : `
+    <div style="display:flex; justify-content:flex-end; gap:5px; margin-bottom:6px;">
+      <button type="button" class="btn-mini" id="dashDebtExpandAllBtn">전체 펼치기</button>
+      <button type="button" class="btn-mini" id="dashDebtCollapseAllBtn">전체 접기</button>
+    </div>
+  `;
+
   extraEl.innerHTML = `
+    ${dashDebtToolbarHtml}
     ${clLoans.length ? `
       <div class="cl-dash-section">
         <div class="cl-dash-head">
@@ -2114,12 +2150,49 @@ function renderCreditLineDetailSection(secKey, cat, catId) {
       <div class="cl-dash-section">
         <div class="cl-dash-head">
           <span>■ 보유 대출 · 보증금 만기 관리 (연장 · 통장 연동 상환)</span>
-          <span style="font-size:11px; color:var(--text-muted); font-weight:600;">${regularLoans.length}건 보유중</span>
+          <span style="font-size:11px; color:var(--text-muted); font-weight:600;">${regularLoans.length}건 표시</span>
         </div>
         ${regCardsHtml}
       </div>
     ` : ''}
+    ${(!clLoans.length && !regularLoans.length && hideMaturedDebts && maturedDashCnt > 0) ? `<div style="font-size:12px; color:var(--text-muted); text-align:center; padding:10px 0;">활성 부채가 없습니다. (만기·상환완료 ${maturedDashCnt}건 숨김 중)</div>` : ''}
   `;
+
+  extraEl.querySelectorAll('.cl-card.is-collapsible > .cl-card-top').forEach(hdr => {
+    hdr.addEventListener('click', e => {
+      if (e.target && e.target.closest('button, a, input, label')) return;
+      const card = hdr.parentElement;
+      if (!card) return;
+      const nowCollapsed = card.classList.toggle('collapsed');
+      const k = card.dataset.dashDebtCardKey;
+      if (k && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(k, !nowCollapsed);
+    });
+  });
+  const ddHideChk = extraEl.querySelector('#dashDebtHideMaturedChk');
+  if (ddHideChk) {
+    ddHideChk.addEventListener('change', () => {
+      if (typeof uiSessionState !== 'undefined') uiSessionState.hideMaturedDebts = !!ddHideChk.checked;
+      renderCreditLineDetailSection(secKey, cat, catId);
+    });
+  }
+  const ddExpAll = extraEl.querySelector('#dashDebtExpandAllBtn');
+  if (ddExpAll) {
+    ddExpAll.addEventListener('click', () => {
+      extraEl.querySelectorAll('.cl-card.is-collapsible').forEach(c => {
+        c.classList.remove('collapsed');
+        if (c.dataset.dashDebtCardKey && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(c.dataset.dashDebtCardKey, true);
+      });
+    });
+  }
+  const ddColAll = extraEl.querySelector('#dashDebtCollapseAllBtn');
+  if (ddColAll) {
+    ddColAll.addEventListener('click', () => {
+      extraEl.querySelectorAll('.cl-card.is-collapsible').forEach(c => {
+        c.classList.add('collapsed');
+        if (c.dataset.dashDebtCardKey && typeof setUiPanelExpanded === 'function') setUiPanelExpanded(c.dataset.dashDebtCardKey, false);
+      });
+    });
+  }
 
   extraEl.querySelectorAll('[data-cl-toggle-evs]').forEach(btn => {
     btn.addEventListener('click', () => {

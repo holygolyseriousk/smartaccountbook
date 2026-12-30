@@ -1206,7 +1206,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.75'
+        appVersion: 'v37.76'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
@@ -1509,4 +1509,34 @@ function getStorageStatusSnapshot() {
     quotaTotal: storageRuntime.quotaTotal,
     dirty: storageRuntime.dirty
   };
+}
+
+
+/* ================= RUNTIME UI SESSION STATE (v37.76) =================
+   앱 실행(세션) 동안 모든 접이식 카드·금융사·계좌의 펼침/접힘 상태와
+   예적금·부채 만기 상품 숨기기 토글을 메모리에 기억합니다.
+   다른 탭·모달을 다녀와도 상태가 유지되며, 앱 새로고침/재실행 시 기본(전체 접힘)으로 초기화됩니다.
+*/
+const uiSessionState = {
+  expandedPanels: new Set(),
+  hideMaturedDeposits: true,
+  hideMaturedDebts: true
+};
+
+function isUiPanelExpanded(key) {
+  return !!(key && uiSessionState.expandedPanels.has(String(key)));
+}
+
+function setUiPanelExpanded(key, expanded) {
+  if (!key) return;
+  const k = String(key);
+  if (expanded) uiSessionState.expandedPanels.add(k);
+  else uiSessionState.expandedPanels.delete(k);
+}
+
+function toggleUiPanelExpanded(key) {
+  if (!key) return false;
+  const next = !isUiPanelExpanded(key);
+  setUiPanelExpanded(key, next);
+  return next;
 }
