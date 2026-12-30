@@ -1,5 +1,10 @@
-/* js/17-ai-advisor.js — 지출 맞춤 카드 추천 Gemini AI 심층분석 모듈 (v37.70)
-   우선순위: ① 이번 결제 즉시 혜택 > ② 당월 실적 채우기 (월말일수록 가중치 강화) > ③ 연말정산 공제율 (최저 · 참고용)
+/* js/17-ai-advisor.js — 지출 맞춤 카드 추천 Gemini AI 심층분석 모듈 (v37.72)
+   독립 판단 엔진:
+   1) 보유 전체 카드에서 최상위 혜택 후보군(동률·근접 포함)을 모두 추출
+   2) 동일/유사 혜택 카드가 여러 장이면 최근 6개월 실적 달성률·예정 고정비·당월 진행률을 분석해
+      '실적을 못 채울 확률(미달 위험도)'이 더 높은 카드를 1순위로 추천
+   3) 월말(21일~말일)에 1단계 최소실적 방어나 큰 한도 상승이 걸린 경우에만 저혜택 카드 역전 비교
+   4) 연말정산 공제율은 최하위(3순위 · 참고용)
 */
 
 const _expCardAiState = {
@@ -68,7 +73,6 @@ function extractGeminiResponseInfo(res) {
   const finishReason = (cands.length && cands[0] && cands[0].finishReason) ? String(cands[0].finishReason) : '';
   if (cands.length) {
     const parts = (cands[0].content && Array.isArray(cands[0].content.parts)) ? cands[0].content.parts : [];
-    // v37.71: 추론(thinking) 모델의 thought 파트 제외, 실제 답변 텍스트 파트만 결합
     const answerParts = parts.filter(p => p && !p.thought && typeof p.text === 'string' && p.text.trim());
     if (answerParts.length) {
       return { text: answerParts.map(p => p.text).join('\n').trim(), finishReason };
@@ -87,14 +91,15 @@ function extractGeminiResponseText(res) {
   return extractGeminiResponseInfo(res).text;
 }
 
-function computeCard3MonthPerfStats(targetY, targetM) {
+function computeCard6MonthPerfStats(targetY, targetM) {
   const prevMonths = [];
-  for (let i = 1; i <= 3; i++) {
+  for (let i = 1; i <= 6; i++) {
     const pm = getPrevYM(targetY, targetM, i);
     prevMonths.push(ymKey(pm.y, pm.m));
   }
   const prevSet = new Set(prevMonths);
-  const byCard = new Map(); // key -> { byYM: { ym: amt } }
+  const perfByCard = new Map();
+  const billPerfByCard = new Map();
 
   (state.expenseTransactions || []).forEach(tx => {
     if (!tx || !tx.date || tx.includePerf === false) return;
@@ -102,20 +107,48 @@ function computeCard3MonthPerfStats(targetY, targetM) {
     const eff = typeof getExpenseMonthlyEffects === 'function' ? getExpenseMonthlyEffects(tx) : null;
     if (!eff) return;
     const k = `${tx.payType}|${tx.payInst}|${tx.payProd}`;
+
     Object.entries(eff.perfByYM || {}).forEach(([mk, amt]) => {
       if (!prevSet.has(mk) || !amt) return;
-      if (!byCard.has(k)) byCard.set(k, {});
-      const m = byCard.get(k);
+      if (!perfByCard.has(k)) perfByCard.set(k, {});
+      const m = perfByCard.get(k);
+      m[mk] = (m[mk] || 0) + amt;
+    });
+    Object.entries(eff.billPerfByYM || {}).forEach(([mk, amt]) => {
+      if (!prevSet.has(mk) || !amt) return;
+      if (!billPerfByCard.has(k)) billPerfByCard.set(k, {});
+      const m = billPerfByCard.get(k);
       m[mk] = (m[mk] || 0) + amt;
     });
   });
 
-  return { prevMonths, byCard };
+  // Also fallback to prod.perfHistory for months without itemized tx records
+  (state.paymentHierarchy || []).forEach(inst => {
+    (inst.methods || []).forEach(m => {
+      if (m.name !== '신용카드' && m.name !== '체크카드') return;
+      (m.products || []).forEach(prod => {
+        if (!prod || !prod.perfHistory) return;
+        const k = `${m.name}|${inst.name}|${prod.name}`;
+        const isBill = typeof isPrevBillPerfBasis === 'function' && isPrevBillPerfBasis(prod);
+        const mapRef = isBill ? billPerfByCard : perfByCard;
+        prevMonths.forEach(mk => {
+          const histVal = Number(prod.perfHistory[mk]) || 0;
+          if (histVal > 0) {
+            if (!mapRef.has(k)) mapRef.set(k, {});
+            const cm = mapRef.get(k);
+            if (!(Number(cm[mk]) > 0)) cm[mk] = histVal;
+          }
+        });
+      });
+    });
+  });
+
+  return { prevMonths, perfByCard, billPerfByCard };
 }
 
 function computeScheduledRemainingSubsByCard(targetY, targetM, dayOfMonth) {
   const targetYM = ymKey(targetY, targetM);
-  const map = new Map(); // "payType|payInst|payProd" -> { totalAmt, count }
+  const map = new Map();
   const subs = Array.isArray(state.subscriptions) ? state.subscriptions : [];
   if (!subs.length) return map;
 
@@ -129,12 +162,10 @@ function computeScheduledRemainingSubsByCard(targetY, targetM, dayOfMonth) {
     if ((pt !== '신용카드' && pt !== '체크카드') || !inst || !prod) return;
     const amt = Math.round(Number(s.amount ?? s.netAmount) || 0);
     if (!(amt > 0)) return;
-    // Skip annual subscriptions not due in targetM
     if (s.cycle === 'yearly' && Number(s.billingMonth) > 0 && Number(s.billingMonth) !== targetM) return;
     const payDay = Math.round(Number(s.billingDay ?? s.day ?? s.payDay) || 0);
     if (payDay > 0 && payDay < dayOfMonth) return;
 
-    // Avoid double counting if already recorded this month for this subscription
     const alreadyRecorded = curMonthTxs.some(tx =>
       (tx.subscriptionId && s.id && tx.subscriptionId === s.id) ||
       (tx.payInst === inst && tx.payProd === prod && Math.abs((Number(tx.netAmount) || 0) - amt) <= 10 &&
@@ -142,7 +173,6 @@ function computeScheduledRemainingSubsByCard(targetY, targetM, dayOfMonth) {
     );
     if (alreadyRecorded) return;
 
-    // Check if subscription category is excluded from card perf
     if (typeof findCardPerfExclusionMatch === 'function') {
       const excl = findCardPerfExclusionMatch(pt, inst, prod, s.cat1 || '', s.cat2 || '', s.cat3 || '', !!s.isOverseas);
       if (excl) return;
@@ -163,7 +193,6 @@ function computeLowPriorityYearEndTaxContext(targetY, targetM) {
   const curKey = ymKey(targetY, targetM);
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
 
-  // Estimate annual taxable salary (same hierarchy as 연말정산 탭)
   let refAnnualSalary = Number(state.annualSalaryOverride) > 0 ? Number(state.annualSalaryOverride) : 0;
   if (!(refAnnualSalary > 0)) {
     const yearPayrolls = (state.payrollRecords || []).filter(p =>
@@ -245,6 +274,121 @@ function computeLowPriorityYearEndTaxContext(targetY, targetM) {
   };
 }
 
+function evaluateCardShortfallMetrics(c, hist6m, remSubsMap, recRes, calcAmt) {
+  const byYM = (c.isBillBasis ? hist6m.billPerfByCard.get(c.key) : hist6m.perfByCard.get(c.key)) || {};
+  const recentPerf6m = hist6m.prevMonths.map(ym => Math.round(byYM[ym] || 0));
+  const activeVals = recentPerf6m.filter(v => v > 0);
+  const activeMonths6m = activeVals.length;
+  const avgMonthlyPerf6m = activeMonths6m > 0
+    ? Math.round(activeVals.reduce((s, v) => s + v, 0) / activeMonths6m)
+    : 0;
+  const subInfo = remSubsMap.get(c.key) || { totalAmt: 0, count: 0 };
+
+  const daysInM = Math.max(1, recRes.daysInMonth || 30);
+  const dayOfM = Math.max(1, Math.min(daysInM, recRes.dayOfMonth || 1));
+  const remDays = Math.max(0, recRes.remainingDays || 0);
+  const remRatio = remDays / daysInM;
+
+  // v37.72: 월초(1~7일) 1일차 결제/고정비 폭증 오류 방지 — 과거 6개월 평균과 예정 고정비 중심으로 합리적 월말 예측
+  let estNaturalAdditional = subInfo.totalAmt;
+  if (dayOfM <= 7) {
+    const remFromAvg = Math.max(0, avgMonthlyPerf6m - c.curPerfAmt);
+    const variableEst = Math.round(remFromAvg * 0.85 + (avgMonthlyPerf6m > 0 ? Math.min(avgMonthlyPerf6m * 0.15, 100000) * remRatio : 0));
+    estNaturalAdditional = Math.max(subInfo.totalAmt, variableEst);
+  } else {
+    const histRem = avgMonthlyPerf6m > 0 ? Math.round(avgMonthlyPerf6m * remRatio) : 0;
+    const paceRem = Math.round((c.curPerfAmt / dayOfM) * remDays * 0.75);
+    const cappedPace = avgMonthlyPerf6m > 0 ? Math.min(paceRem, Math.round(avgMonthlyPerf6m * remRatio * 1.6)) : paceRem;
+    const blended = histRem > 0 ? Math.round((histRem * 0.65) + (cappedPace * 0.35)) : cappedPace;
+    estNaturalAdditional = Math.max(subInfo.totalAmt, blended);
+  }
+  const projectedMonthEndPerf = Math.round(c.curPerfAmt + estNaturalAdditional);
+
+  const nextTarget = c.nextTier ? Math.round(Number(c.nextTier.amount) || 0) : 0;
+  const minTarget = (c.posTiers && c.posTiers.length) ? Math.round(Number(c.posTiers[0].amount) || 0) : 0;
+  const projectedMargin = nextTarget > 0 ? Math.round(projectedMonthEndPerf - nextTarget) : 0;
+
+  const targetHitCnt = (nextTarget > 0 && activeMonths6m > 0)
+    ? activeVals.filter(v => v >= nextTarget).length
+    : 0;
+  const targetTierHitRatePct = (nextTarget > 0 && activeMonths6m > 0)
+    ? Math.round((targetHitCnt / activeMonths6m) * 100)
+    : null;
+
+  const minHitCnt = (minTarget > 0 && activeMonths6m > 0)
+    ? activeVals.filter(v => v >= minTarget).length
+    : 0;
+  const minTierHitRatePct = (minTarget > 0 && activeMonths6m > 0)
+    ? Math.round((minHitCnt / activeMonths6m) * 100)
+    : null;
+
+  let shortfallRiskLevel = 'none'; // 'high' | 'medium' | 'low' | 'already_met' | 'far' | 'excluded' | 'none'
+  let shortfallRiskLabel = '무실적';
+  let shortfallRiskScore = 0;
+
+  if (!c.hasTiers) {
+    shortfallRiskLevel = 'none';
+    shortfallRiskLabel = '무실적';
+  } else if (c.isAllTiersMet || !c.nextTier) {
+    shortfallRiskLevel = 'already_met';
+    shortfallRiskLabel = '실적충족';
+  } else if (!c.countsForPerf) {
+    shortfallRiskLevel = 'excluded';
+    shortfallRiskLabel = `실적제외(${c.matchedPerfExcl})`;
+  } else {
+    const isStep1 = c.nextTierStep === 1;
+    const unreachableLate = recRes.monthPhase === 'late' && c.tierGap > Math.max(400000, avgMonthlyPerf6m * 1.5, calcAmt * 5);
+    const marginRatio = nextTarget > 0 ? (projectedMargin / nextTarget) : 0;
+
+    if (unreachableLate) {
+      shortfallRiskLevel = 'far';
+      shortfallRiskLabel = '달성어려움';
+      shortfallRiskScore = 15;
+    } else if (projectedMargin < 0) {
+      // 평소 패턴대로 쓰면 목표 구간을 못 채울 가능성이 높음 -> 실적 몰아주기 최우선 대상!
+      shortfallRiskLevel = 'high';
+      shortfallRiskLabel = isStep1 ? '1단계 미달위험 높음' : '구간 미달위험 높음';
+      const deficitRatio = Math.min(1, Math.abs(projectedMargin) / Math.max(1, nextTarget));
+      shortfallRiskScore = 72
+        + (isStep1 ? 15 : 0)
+        + (targetTierHitRatePct !== null && targetTierHitRatePct < 70 ? 8 : 0)
+        + (c.willCrossTier ? 8 : 0)
+        - Math.round(deficitRatio * 12); // 너무 멀어질수록 소폭 감점
+      if (recRes.monthPhase === 'late') shortfallRiskScore += 6;
+      shortfallRiskScore = Math.max(60, Math.min(100, shortfallRiskScore));
+    } else if (marginRatio < 0.15 || (targetTierHitRatePct !== null && targetTierHitRatePct < 67)) {
+      // 아슬아슬하게 턱걸이하거나 과거 1/3 이상 실패 경험 있음
+      shortfallRiskLevel = 'medium';
+      shortfallRiskLabel = isStep1 ? '1단계 턱걸이 주의' : '구간 턱걸이 주의';
+      shortfallRiskScore = 48
+        + (isStep1 ? 10 : 0)
+        + (targetTierHitRatePct !== null ? Math.round((100 - targetTierHitRatePct) * 0.15) : 5)
+        + (c.willCrossTier ? 6 : 0);
+      shortfallRiskScore = Math.max(40, Math.min(72, shortfallRiskScore));
+    } else {
+      // 현재 실적·평균 소비상 여유 있게 자연 달성 가능
+      shortfallRiskLevel = 'low';
+      shortfallRiskLabel = '자연달성 유력';
+      shortfallRiskScore = Math.max(10, Math.min(35, 30 - Math.round(marginRatio * 20)));
+    }
+  }
+
+  return {
+    recentPerf6m,
+    activeMonths6m,
+    avgMonthlyPerf6m,
+    scheduledRemainingSubAmt: subInfo.totalAmt,
+    projectedMonthEndPerf,
+    projectedMargin,
+    targetHitCnt,
+    targetTierHitRatePct,
+    minTierHitRatePct,
+    shortfallRiskLevel,
+    shortfallRiskLabel,
+    shortfallRiskScore
+  };
+}
+
 function buildExpenseCardAiPayload(ctx, recRes, extraNote = '') {
   const [targetY, targetM] = (recRes.targetYM || '').split('-').map(Number);
   const y = targetY || state.currentYear;
@@ -255,44 +399,16 @@ function buildExpenseCardAiPayload(ctx, recRes, extraNote = '') {
   const isFree = typeof expInterestFree !== 'undefined' ? !!expInterestFree : false;
   const isTrad = typeof expTradMarket !== 'undefined' ? !!expTradMarket : false;
 
-  const hist3m = computeCard3MonthPerfStats(y, m);
+  const hist6m = computeCard6MonthPerfStats(y, m);
   const remSubsMap = computeScheduledRemainingSubsByCard(y, m, recRes.dayOfMonth);
   const taxContext = computeLowPriorityYearEndTaxContext(y, m);
 
+  const maxBen = (recRes.candidates || []).reduce((mx, c) => Math.max(mx, Number(c.rankBen) || 0), 0);
+
   const cards = (recRes.candidates || []).map(c => {
-    const byYM = hist3m.byCard.get(c.key) || {};
-    const mVals = hist3m.prevMonths.map(ym => Math.round(byYM[ym] || 0));
-    const nonZeroVals = mVals.filter(v => v > 0);
-    const avgMonthlyPerf3m = nonZeroVals.length ? Math.round(nonZeroVals.reduce((s, v) => s + v, 0) / nonZeroVals.length) : 0;
-    const subInfo = remSubsMap.get(c.key) || { totalAmt: 0, count: 0 };
-
-    const paceRem = recRes.dayOfMonth > 0
-      ? Math.round((c.curPerfAmt / recRes.dayOfMonth) * recRes.remainingDays * 0.7)
-      : 0;
-    const histRem = avgMonthlyPerf3m > 0
-      ? Math.round(avgMonthlyPerf3m * (recRes.remainingDays / Math.max(1, recRes.daysInMonth)))
-      : 0;
-    const estNaturalAdditional = Math.max(
-      subInfo.totalAmt,
-      histRem > 0 ? Math.round((paceRem + histRem) / 2) : paceRem
-    );
-    const projectedMonthEndPerf = Math.round(c.curPerfAmt + estNaturalAdditional);
-
-    let naturalReachForecast = 'no_tier';
-    if (!c.hasTiers) {
-      naturalReachForecast = 'no_tier';
-    } else if (c.isAllTiersMet || !c.nextTier) {
-      naturalReachForecast = 'already_met';
-    } else {
-      const nextAmt = Number(c.nextTier.amount) || 0;
-      if (projectedMonthEndPerf >= nextAmt) {
-        naturalReachForecast = 'likely_natural';
-      } else if (c.willCrossTier || (nextAmt - projectedMonthEndPerf) <= Math.max(150000, calcAmt * 2)) {
-        naturalReachForecast = 'needs_push';
-      } else {
-        naturalReachForecast = 'far';
-      }
-    }
+    const sf = evaluateCardShortfallMetrics(c, hist6m, remSubsMap, recRes, calcAmt);
+    const benefitGapFromMax = Math.max(0, maxBen - (Number(c.rankBen) || 0));
+    const isTopBenefitContender = maxBen > 0 && (Number(c.rankBen) || 0) >= Math.round(maxBen * 0.7);
 
     return {
       payType: c.payType,
@@ -300,11 +416,13 @@ function buildExpenseCardAiPayload(ctx, recRes, extraNote = '') {
       payProd: c.payProd,
       cardName: `${c.payInst} ${c.payProd}`,
       isCurrentlySelected: (c.payType === ctx.curPayType && c.payInst === ctx.curPayInst && c.payProd === ctx.curPayProd),
+      isTopBenefitContender,
       benefit: {
         type: c.bTypeLabel,
         calcMode: c.isFixedMode ? '정액' : '비율',
         exemptFromCardTotalLimit: !!c.exemptCardTotalLimit,
         expectedAmount: c.rankBen,
+        benefitGapFromMax,
         effectiveRatePct: Number(c.effRate.toFixed(2)),
         matchedService: c.matchedSvcName || '없음',
         statusNote: c.benStatusNote || '',
@@ -320,20 +438,68 @@ function buildExpenseCardAiPayload(ctx, recRes, extraNote = '') {
         nextTierTarget: c.nextTier ? Math.round(Number(c.nextTier.amount) || 0) : null,
         nextTierStep: c.nextTierStep || null,
         tierGap: Math.round(c.tierGap),
+        progressPct: Math.round(c.progressPct),
         willCrossTierWithThisTx: !!c.willCrossTier,
         nextTierLimitGain: Math.round(c.nextTierLimitGain || 0),
         isAllTiersMet: !!c.isAllTiersMet,
-        avgMonthlyPerf3m,
-        scheduledRemainingSubAmt: subInfo.totalAmt,
-        projectedMonthEndPerf,
-        naturalReachForecast
+        avgMonthlyPerf6m: sf.avgMonthlyPerf6m,
+        activeMonths6m: sf.activeMonths6m,
+        targetTierHitRatePct: sf.targetTierHitRatePct,
+        minTierHitRatePct: sf.minTierHitRatePct,
+        scheduledRemainingSubAmt: sf.scheduledRemainingSubAmt,
+        projectedMonthEndPerf: sf.projectedMonthEndPerf,
+        projectedMargin: sf.projectedMargin,
+        shortfallRiskLevel: sf.shortfallRiskLevel,
+        shortfallRiskLabel: sf.shortfallRiskLabel,
+        shortfallRiskScore: sf.shortfallRiskScore
       }
     };
   });
 
+  // Sort cards cleanly: top benefit contenders first (by benefit desc, then shortfallRiskScore desc!), then remaining by shortfallRiskScore desc
+  cards.sort((a, b) =>
+    (b.benefit.expectedAmount - a.benefit.expectedAmount) ||
+    (b.performance.shortfallRiskScore - a.performance.shortfallRiskScore) ||
+    (Number(b.performance.countsForPerf) - Number(a.performance.countsForPerf))
+  );
+
+  const topBenefitContenders = cards
+    .filter(c => c.isTopBenefitContender)
+    .map(c => ({
+      cardName: c.cardName,
+      expectedBenefit: c.benefit.expectedAmount,
+      countsForPerf: c.performance.countsForPerf,
+      curMonthPerf: c.performance.curMonthPerf,
+      nextTierTarget: c.performance.nextTierTarget,
+      tierGap: c.performance.tierGap,
+      avgMonthlyPerf6m: c.performance.avgMonthlyPerf6m,
+      projectedMonthEndPerf: c.performance.projectedMonthEndPerf,
+      projectedMargin: c.performance.projectedMargin,
+      targetTierHitRatePct: c.performance.targetTierHitRatePct,
+      shortfallRiskLevel: c.performance.shortfallRiskLevel,
+      shortfallRiskLabel: c.performance.shortfallRiskLabel,
+      shortfallRiskScore: c.performance.shortfallRiskScore
+    }));
+
+  const perfAtRiskContenders = cards
+    .filter(c => !c.isTopBenefitContender && c.performance.countsForPerf && (c.performance.shortfallRiskLevel === 'high' || c.performance.shortfallRiskLevel === 'medium') && (c.performance.nextTierTarget || 0) >= 100000)
+    .sort((a, b) => b.performance.shortfallRiskScore - a.performance.shortfallRiskScore)
+    .slice(0, 4)
+    .map(c => ({
+      cardName: c.cardName,
+      expectedBenefit: c.benefit.expectedAmount,
+      nextTierTarget: c.performance.nextTierTarget,
+      nextTierStep: c.performance.nextTierStep,
+      tierGap: c.performance.tierGap,
+      nextTierLimitGain: c.performance.nextTierLimitGain,
+      projectedMargin: c.performance.projectedMargin,
+      shortfallRiskLabel: c.performance.shortfallRiskLabel,
+      shortfallRiskScore: c.performance.shortfallRiskScore
+    }));
+
   const phaseLabel = recRes.monthPhase === 'late'
-    ? '월말 (21일~말일 · 실적 채우기 가중치 높음)'
-    : (recRes.monthPhase === 'mid' ? '월중 (11~20일 · 혜택 우선 + 실적 균형)' : '월초 (1~10일 · 즉시 혜택 최우선)');
+    ? '월말 (21일~말일 · 실적 채우기 가중치 매우 높음)'
+    : (recRes.monthPhase === 'mid' ? '월중 (11~20일 · 혜택 우선 + 실적 미달위험 반영)' : '월초 (1~10일 · 최고혜택 우선, 동률 시 실적 미달위험 높은 카드 우선)');
 
   return {
     transaction: {
@@ -352,17 +518,9 @@ function buildExpenseCardAiPayload(ctx, recRes, extraNote = '') {
       interestFree: isFree,
       userExtraNote: String(extraNote || '').trim()
     },
-    priorityRules: {
-      rank1: '이번 결제 즉시 혜택(할인·적립액 및 잔여한도) 극대화',
-      rank2: '당월 실적 구간 채우기 (월말로 갈수록 중요도 급상승 — 특히 needs_push·willCrossTierWithThisTx 카드의 익월 통합한도 증가분 vs 이번 즉시 혜택 차액 비교)',
-      rank3: '연말정산 카드 공제율 (최저 우선순위 — 사용자가 신용카드 비중이 높아 기본한도 충족 시 언급 생략, 예외적 동점 시에만 1줄 참고)'
-    },
-    localTop2: (recRes.picks || []).map(p => ({
-      role: p.roleLabel,
-      cardName: `${p.card.payInst} ${p.card.payProd}`,
-      expectedBenefit: p.card.rankBen,
-      tierGap: Math.round(p.card.tierGap)
-    })),
+    maxExpectedBenefit: maxBen,
+    topBenefitContenders,
+    perfAtRiskContenders,
     yearEndTaxContext: taxContext,
     cards
   };
@@ -370,28 +528,35 @@ function buildExpenseCardAiPayload(ctx, recRes, extraNote = '') {
 
 function buildExpenseCardAiPrompt(payload) {
   return [
-    '당신은 한국 개인 신용·체크카드 최적화 전문가입니다.',
-    '아래 JSON은 사용자의 지출 입력 조건과 보유 카드별 로컬 정밀 계산 결과(혜택, 잔여한도, 정액 통합한도 예외, 실적제외, 최근 3개월 패턴 기반 월말 예측, 예정 구독 고정비, 연말정산 참고 상태)입니다.',
+    '당신은 한국 개인 신용·체크카드 포트폴리오 최적화 전문가입니다.',
+    '주의: 상단 로컬 Top 2 UI에 얽매이지 말고, 아래 입력 JSON의 전체 보유 카드(`cards`), `topBenefitContenders`, `perfAtRiskContenders`를 독립적으로 분석해 최적의 1순위 카드와 차선 대안을 선정하세요.',
     '',
-    '[핵심 판단 우선순위 — 반드시 준수]',
-    '1순위: 이번 결제 즉시 혜택(benefit.expectedAmount)이 큰 카드. (단, 정액 혜택은 카드 통합한도 제외 규칙이 이미 반영되어 있음)',
-    '2순위: 당월 실적 구간 채우기(performance). 월 진행 시점(transaction.monthPhase)에 따라 가중치를 다르게 적용하세요:',
-    '  - early(월초 1~10일): 실적 채울 날짜가 충분하므로 1순위 즉시 혜택을 최우선으로 선택.',
-    '  - mid(월중 11~20일): 즉시 혜택이 기본 우선이되, naturalReachForecast="needs_push"이고 이번 결제로 구간 돌파(willCrossTierWithThisTx=true)하며 익월 한도 증가(nextTierLimitGain)가 즉시 혜택 차액보다 크면 실적 카드를 우대.',
-    '  - late(월말 21일~말일): **실적 마감이 매우 중요함!** countsForPerf=true이고 naturalReachForecast="needs_push" 또는 willCrossTierWithThisTx=true인 카드가 있다면, 즉시 혜택 손실액과 익월 통합한도 증가분(nextTierLimitGain)·다음달 혜택 유지 가치를 정량 비교해 실적 채우기 카드를 1순위로 역전 추천할 수 있음. 반대로 already_met·likely_natural·far 카드는 굳이 실적을 몰아줄 필요가 없음을 명확히 구분.',
-    '  - countsForPerf=false(실적제외 카테고리)인 카드는 당월 실적에 도움이 되지 않음에 유의.',
-    '  - 체크카드는 결제 시 원금이 출금되고 추후 캐시백 입금 방식임을 참고.',
-    '3순위(최저 우선순위): 연말정산 카드 공제율(yearEndTaxContext).',
-    '  - yearEndTaxContext.applicable === false(기본한도 100% 충족 또는 25% 문턱 미달)이면 taxNote를 반드시 빈 문자열("")로 두고 본문에서도 연말정산 언급을 생략하세요.',
-    '  - applicable === true라도 1·2순위 효용이 거의 비등(500원 이내)할 때만 taxNote에 1문장으로 짧게 참고 표시하세요.',
+    '[핵심 추천 알고리즘 — 반드시 이 순서대로 판단]',
+    '1단계 (최상위 혜택 후보군 비교 — 가장 중요):',
+    '  - 먼저 `topBenefitContenders`(최대 혜택의 70% 이상인 카드들) 전체를 비교하세요.',
+    '  - **최상위 혜택 카드가 2장 이상(동률 또는 근소 차이)이라면, 반드시 그 후보군끼리 최우선 비교해야 합니다!**',
+    '  - 동률/근접 혜택 카드들 중 어떤 카드를 1순위로 뽑을지 기준:',
+    '    (a) `countsForPerf === true`(실적 포함)인 카드가 실적 제외 카드보다 우선.',
+    '    (b) 둘 다 실적 포함이면 **`shortfallRiskScore`가 더 높고, `projectedMargin < 0`(평소 패턴대로 쓰면 월말 목표 미달 예상)이거나 `targetTierHitRatePct`(최근 6개월 달성률)가 낮아 실적을 못 채울 확률이 높은 카드를 1순위로 추천**하세요! (이미 90% 가까이 찼거나 여유 있게 자연달성될 카드보다, 이번 결제로 실적을 채워줘야 하는 카드에 결제권을 몰아주는 것이 전체 포트폴리오 효율이 높습니다.)',
+    '    (c) 동률/근접 혜택 후보가 2장 이상일 때는, **차선 대안(`runnerUp`)도 0원짜리 소액 실적 카드가 아니라 경쟁한 다른 최상위 혜택 카드**로 지정하고, 왜 1순위 카드가 2순위 혜택 카드보다 실적 방어 측면에서 더 급한지 숫자로 비교하세요.',
+    '',
+    '2단계 (저혜택/0원 실적 카드의 예외적 역전 조건):',
+    '  - `perfAtRiskContenders`의 저혜택/0원 카드는 아래 조건을 모두 만족할 때만 최상위 혜택 카드를 제치고 역전 추천(또는 차선 대안)하세요:',
+    '    - 월말(`monthPhase === "late"`, 21일~말일)이거나, 이번 결제로 **1단계 최소실적(다음달 혜택 전체 소멸 방어)** 또는 **익월 통합한도 증가분(`nextTierLimitGain`)이 이번 즉시 혜택 손실보다 명백히 큰 중요 구간(목표 10만원 이상)**을 돌파할 때.',
+    '    - 월초·월중에 1만원짜리 소액 구간(한도 2천원 등) 때문에 10% 대형 혜택 후보군 비교를 놓치지 마세요!',
+    '  - 만약 `topBenefitContenders`가 1장뿐이라면, 그 1장을 1순위로 두고 차선 대안은 (차순위 혜택 카드 vs 실질적으로 미달 위험이 큰 `perfAtRiskContenders` 카드) 중 더 실익이 큰 쪽을 고르세요.',
+    '',
+    '3단계 (최하위 3순위 — 연말정산 공제율):',
+    '  - `yearEndTaxContext.applicable === false`이면 `taxNote`는 반드시 빈 문자열("")로 두고 본문에서도 연말정산 언급을 금지합니다.',
+    '  - `applicable === true`여도 1·2단계 결과가 거의 동점일 때만 `taxNote`에 1줄 참고 표시하세요.',
     '',
     '[출력 형식 — 순수 JSON 객체만 출력, 마크다운 코드블록(```) 금지]',
     '{',
     '  "recommendedCard": { "payType": "신용카드", "payInst": "카드사명", "payProd": "상품명" },',
-    '  "verdictBadge": "12자 이내 짧은 배지 (예: 즉시혜택 최우선 / 월말 실적돌파 역전 / 혜택·실적 동시최적)",',
-    '  "oneLineSummary": "구체적 금액·비율을 포함한 1줄 핵심 결론 (55자 이내)",',
-    '  "reasons": ["핵심 근거 1 (숫자 포함)", "핵심 근거 2 (월말/실적 패턴 반영)", "핵심 근거 3 (필요 시)"],',
-    '  "tradeoffCompare": "즉시 혜택 1위 카드와 실적 채우기 유력 카드 간 손익 비교 1~2문장",',
+    '  "verdictBadge": "14자 이내 짧은 배지 (예: 동률혜택·실적위험 우선 / 즉시혜택 최우선 / 월말 실적방어 역전)",',
+    '  "oneLineSummary": "구체적 혜택액과 실적 미달위험/부족액을 담은 1줄 결론 (60자 이내)",',
+    '  "reasons": ["핵심 근거 1 (혜택액·잔여한도 숫자)", "핵심 근거 2 (6개월 평균·달성률·월말 예측 기반 실적 미달위험 비교)", "핵심 근거 3 (경쟁 카드 대비 우위 포인트)"],',
+    '  "tradeoffCompare": "1순위 카드와 핵심 경쟁 카드(동률 혜택 카드 또는 월말 실적방어 카드) 간 정량 비교 1~2문장",',
     '  "runnerUp": { "payType": "신용카드", "payInst": "카드사명", "payProd": "상품명", "reason": "차선 대안 선택 기준 1문장" },',
     '  "taxNote": ""',
     '}',
@@ -516,12 +681,11 @@ async function runExpenseCardAiAnalysis(ctx, recRes, forceRefresh = false) {
 
   _expCardAiState.loading = true;
   _expCardAiState.lastPayload = payload;
-  _expCardAiState.statusText = '보유 카드 혜택·실적 패턴을 Gemini AI로 분석 중...';
+  _expCardAiState.statusText = '보유 전체 카드 혜택 · 6개월 실적 미달위험을 분석 중...';
   const slot0 = document.getElementById('expRecAiPanelSlot');
   if (slot0) renderExpCardAiPanelInto(slot0, ctx, recRes);
 
   try {
-    // v37.71: 추론형 Gemini 2.5/3.x 모델이 thinking 토큰 때문에 응답을 자르지 않도록 maxOutputTokens 4096 + JSON 모드 적용
     const buildReqBody = (useJsonMime) => {
       const genCfg = {
         temperature: 0.2,
@@ -542,7 +706,7 @@ async function runExpenseCardAiAnalysis(ctx, recRes, forceRefresh = false) {
           bodyObj,
           tryingM => {
             if (mySeq !== _expCardAiState.reqSeq) return;
-            _expCardAiState.statusText = `Gemini AI 분석 중... (${tryingM})`;
+            _expCardAiState.statusText = `Gemini AI 심층분석 중... (${tryingM})`;
             const stEl = document.getElementById('expAiLoadingTxt');
             if (stEl) stEl.textContent = _expCardAiState.statusText;
           }
@@ -582,6 +746,7 @@ async function runExpenseCardAiAnalysis(ctx, recRes, forceRefresh = false) {
     if (parsed && info.finishReason === 'MAX_TOKENS' && !parsed.isStructured) {
       parsed.truncatedWarning = true;
     }
+
     _expCardAiState.loading = false;
     _expCardAiState.lastSig = sig;
     _expCardAiState.lastResult = parsed;
@@ -607,7 +772,6 @@ function triggerExpCardAiAnalysis(ctx, recRes) {
   if (_expCardAiState.open && !_expCardAiState.loading) {
     const curSig = getExpCardAiSignature(ctx, recRes, _expCardAiState.extraNote);
     if (_expCardAiState.lastResult && _expCardAiState.lastSig === curSig) {
-      // Already showing fresh result -> toggle close
       _expCardAiState.open = false;
       const btn = document.getElementById('expRecAiAnalyzeBtn');
       if (btn) btn.classList.remove('is-open');
@@ -620,6 +784,11 @@ function triggerExpCardAiAnalysis(ctx, recRes) {
   const btn = document.getElementById('expRecAiAnalyzeBtn');
   if (btn) btn.classList.add('is-open');
   runExpenseCardAiAnalysis(ctx, recRes, false);
+}
+
+function riskPillHtml(level, label) {
+  const cls = level === 'high' ? 'high' : (level === 'medium' ? 'medium' : (level === 'low' ? 'low' : 'done'));
+  return `<span class="exp-ai-risk-pill ${cls}">${label}</span>`;
 }
 
 function renderExpCardAiPanelInto(slot, ctx, recRes) {
@@ -637,11 +806,31 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
   const isStale = !_expCardAiState.loading && _expCardAiState.lastResult && _expCardAiState.lastSig !== curSig;
   const isLate = recRes.monthPhase === 'late';
   const priorityDesc = isLate
-    ? `① 즉시 혜택 ↔ ② <strong>월말 실적 집중 (잔여 ${recRes.remainingDays}일)</strong> › ③ 연말정산(최저·참고)`
-    : `① <strong>즉시 혜택</strong> › ② 실적 배분 (월말 갈수록 강화 · ${recRes.dayOfMonth}일) › ③ 연말정산(최저·참고)`;
+    ? `① 최상위 혜택 후보군 비교 (동률 시 실적 미달위험↑ 우선) ↔ ② <strong>월말 실적방어 (D-${recRes.remainingDays})</strong>`
+    : `① <strong>최상위 혜택 후보군</strong> 내 <strong>실적 미달위험↑ 카드 우선</strong> › ② 실적 배분 › ③ 연말정산(최저)`;
   const simAmtBadge = !(ctx.netAmt > 0)
-    ? `<span style="font-size:10px; color:#d97706; font-weight:700;">(금액 미입력 · 3만원 기준 시뮬레이션)</span>`
+    ? `<span style="font-size:10px; color:#d97706; font-weight:700;">(금액 미입력 · 3만원 기준)</span>`
     : `<span style="font-size:10px; color:var(--text-muted); font-weight:700;">(${fmtNum(ctx.netAmt)}원 · ${esc(ctx.cat3 || ctx.cat2 || ctx.cat1)})</span>`;
+
+  // Show top-benefit contenders strip right away if payload exists
+  let contendersStripHtml = '';
+  const topCont = (_expCardAiState.lastPayload && Array.isArray(_expCardAiState.lastPayload.topBenefitContenders))
+    ? _expCardAiState.lastPayload.topBenefitContenders
+    : [];
+  if (topCont.length >= 2) {
+    contendersStripHtml = `
+      <div class="exp-ai-contenders-bar">
+        <span style="font-size:10.5px; font-weight:800; color:var(--text-muted); align-self:center;">최상위 혜택 경합(${topCont.length}장):</span>
+        ${topCont.map(tc => `
+          <span class="exp-ai-contender-chip">
+            <span>${esc(tc.cardName)}</span>
+            <strong style="color:var(--col-asset);">+${fmtNum(tc.expectedBenefit)}원</strong>
+            ${riskPillHtml(tc.shortfallRiskLevel, esc(tc.shortfallRiskLabel))}
+          </span>
+        `).join('')}
+      </div>
+    `;
+  }
 
   let bodyHtml = '';
   if (_expCardAiState.loading) {
@@ -698,6 +887,7 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
         : '';
 
       bodyHtml = `
+        ${contendersStripHtml}
         <div class="exp-ai-verdict-card">
           <div class="exp-ai-verdict-head">
             <div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -718,6 +908,7 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
         ? `<div style="margin-bottom:6px; font-size:10.5px; font-weight:800; color:#d97706;">※ 모델 응답이 길이 제한에 걸려 일부 잘렸습니다. [다시 분석]을 눌러 재시도해 주세요.</div>`
         : '';
       bodyHtml = `
+        ${contendersStripHtml}
         <div class="exp-ai-verdict-card" style="white-space:pre-wrap; font-weight:600; color:var(--text-sub);">${truncNotice}${esc(r.rawText)}</div>
       `;
     }
@@ -725,21 +916,31 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
 
   let auditBoxHtml = '';
   if (_expCardAiState.showAudit) {
-    const cList = (recRes.candidates || []).slice().sort((a, b) => (b.rankBen - a.rankBen) || (b.perfScore - a.perfScore));
+    const [ay, am] = (recRes.targetYM || '').split('-').map(Number);
+    const hist6m = computeCard6MonthPerfStats(ay || state.currentYear, am || state.currentMonth);
+    const remSubsMap = computeScheduledRemainingSubsByCard(ay || state.currentYear, am || state.currentMonth, recRes.dayOfMonth);
+    const calcAmt = ctx.netAmt > 0 ? Math.round(ctx.netAmt) : 30000;
+    const enriched = (recRes.candidates || []).map(c => ({
+      c,
+      sf: evaluateCardShortfallMetrics(c, hist6m, remSubsMap, recRes, calcAmt)
+    })).sort((a, b) => (b.c.rankBen - a.c.rankBen) || (b.sf.shortfallRiskScore - a.sf.shortfallRiskScore));
+
     const exList = Array.isArray(recRes.excludedCards) ? recRes.excludedCards : [];
-    const activeRows = cList.map(c => {
+    const activeRows = enriched.map(({ c, sf }) => {
       const benTxt = c.rankBen > 0
         ? `<strong style="color:${c.bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)'};">+${fmtNum(c.rankBen)}원</strong> (${c.effRate.toFixed(1)}%)`
         : `<span style="color:var(--text-muted);">0원</span>`;
       const reasonTxt = c.tierMissed
         ? `<span style="color:var(--col-expense); font-weight:700;">${esc(c.tierLabel || '전월실적 미달')}</span>`
-        : (c.benStatusNote ? esc(c.benStatusNote) : '이 카테고리 매칭 혜택 없음');
+        : (c.benStatusNote ? esc(c.benStatusNote) : '매칭 혜택 없음');
       const perfTxt = c.countsForPerf
-        ? (c.nextTier ? `당월 ${fmtCompact(c.curPerfAmt)}/${fmtCompact(c.nextTier.amount)}` : (c.isAllTiersMet ? '실적충족' : '무실적'))
+        ? (c.nextTier
+          ? `당월 ${fmtCompact(c.curPerfAmt)}/${fmtCompact(c.nextTier.amount)} · 6개월평균 ${fmtCompact(sf.avgMonthlyPerf6m)}${sf.targetTierHitRatePct !== null ? `(달성 ${sf.targetTierHitRatePct}%)` : ''}`
+          : (c.isAllTiersMet ? '실적충족' : '무실적'))
         : `실적제외(${esc(c.matchedPerfExcl)})`;
       return `
         <div class="exp-ai-audit-row">
-          <span class="exp-ai-audit-name">${esc(c.payInst)} ${esc(c.payProd)} <span style="font-size:10px; color:var(--text-muted); font-weight:600;">(${esc(c.payType)})</span></span>
+          <span class="exp-ai-audit-name">${esc(c.payInst)} ${esc(c.payProd)} ${riskPillHtml(sf.shortfallRiskLevel, esc(sf.shortfallRiskLabel))}</span>
           <span class="exp-ai-audit-meta">${benTxt} · ${reasonTxt} · ${perfTxt}</span>
         </div>
       `;
@@ -753,7 +954,7 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
     auditBoxHtml = `
       <div class="exp-ai-audit-box">
         <div style="font-size:10.5px; font-weight:800; color:var(--text-sub); margin-bottom:5px;">
-          📋 ${esc(recRes.targetYM)} 기준 전체 보유카드 계산 내역 (${cList.length}장 분석 · ${exList.length}장 제외) — 전월실적은 직전월 기준 판정
+          📋 ${esc(recRes.targetYM)} 전체 보유카드 혜택 · 실적 미달위험 계산 (${enriched.length}장 분석 · ${exList.length}장 제외)
         </div>
         ${activeRows}${exclRows}
       </div>
@@ -776,11 +977,11 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
 
       <div class="exp-ai-priority-strip">
         <span>${priorityDesc}</span>
-        <span>보유 ${recRes.activeCardCount}장 전체 비교</span>
+        <span>보유 ${recRes.activeCardCount}장 독립 비교</span>
       </div>
 
       <div class="exp-ai-note-row">
-        <input type="text" id="expAiExtraNoteInp" value="${esc(_expCardAiState.extraNote)}" placeholder="선택 조건 추가 (예: 이번달 추가결제 없음, 무이자 3개월 예정)" />
+        <input type="text" id="expAiExtraNoteInp" value="${esc(_expCardAiState.extraNote)}" placeholder="선택 조건 추가 (예: 이번달 EV카드 추가결제 예정, 무이자 3개월)" />
       </div>
 
       ${isStale ? `<div class="exp-ai-stale-bar"><span>결제 금액·카테고리 또는 조건이 변경되었습니다.</span><button type="button" class="btn-mini accent" id="expAiRefreshStaleBtn">새 조건으로 분석</button></div>` : ''}

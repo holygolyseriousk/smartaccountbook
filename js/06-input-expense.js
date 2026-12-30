@@ -1420,8 +1420,14 @@ function computeCardRecommendations(ctx) {
       (Number(b.isSpecificMatch) - Number(a.isSpecificMatch))
     );
 
+  const maxBenVal = benSorted.length > 0 ? benSorted[0].rankBen : 0;
+  const tiedMaxBenCount = maxBenVal > 0 ? benSorted.filter(c => c.rankBen === maxBenVal).length : 0;
   if (benSorted.length > 0) {
-    picks.push({ role: 'benefit', roleLabel: '최대혜택', card: benSorted[0] });
+    picks.push({
+      role: 'benefit',
+      roleLabel: tiedMaxBenCount > 1 ? `최대혜택 (동률 ${tiedMaxBenCount}장)` : '최대혜택',
+      card: benSorted[0]
+    });
   }
 
   // Pick 2: Optimal Performance Allocation (excluding Pick 1)
