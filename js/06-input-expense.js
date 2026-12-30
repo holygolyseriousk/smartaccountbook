@@ -461,7 +461,7 @@ function openInstWheelPicker() {
   const pt = document.getElementById('expPayType').value;
   const amt = parseNum(document.getElementById('expAmountInput').value) || 0;
   if (pt !== '신용카드') { showToast('신용카드 결제 시에만 할부 선택이 가능합니다.'); return; }
-  if (amt <= 50000) { showToast('5만원 초과 금액부터 할부 선택이 가능합니다.'); return; }
+  if (amt < 50000) { showToast('5만원 이상 금액부터 할부 선택이 가능합니다.'); return; }
 
   tempInstMonth = Number(document.getElementById('expInstVal').value) || 1;
   updateInstWheelPreview();
@@ -756,7 +756,7 @@ function setExpOverseasUI(isOn, autoSync = true) {
 function updateExpInstallmentLock() {
   const pt = document.getElementById('expPayType').value;
   const amt = parseNum(document.getElementById('expAmountInput').value) || 0;
-  const canInstallment = (pt === '신용카드') && (amt > 50000);
+  const canInstallment = (pt === '신용카드') && (amt >= 50000);
   let instVal = Number(document.getElementById('expInstVal').value) || 1;
   if (!canInstallment) instVal = 1;
   document.getElementById('expInstVal').value = instVal;
