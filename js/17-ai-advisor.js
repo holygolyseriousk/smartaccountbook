@@ -8,6 +8,7 @@ const _expCardAiState = {
   statusText: '',
   extraNote: '',
   showPayload: false,
+  showAudit: false,
   lastSig: '',
   lastResult: null,
   lastModel: '',
@@ -59,19 +60,31 @@ function getExpAiGeminiConfig() {
   return { apiKey: '', model: 'auto', resolvedModel: '' };
 }
 
-function extractGeminiResponseText(res) {
-  if (!res) return '';
-  if (typeof res === 'string') return res;
-  if (typeof res.text === 'string' && res.text.trim()) return res.text;
+function extractGeminiResponseInfo(res) {
+  if (!res) return { text: '', finishReason: '' };
+  if (typeof res === 'string') return { text: res, finishReason: '' };
   const body = res.data || res.json || res.body || res.response || res;
-  if (typeof body === 'string') return body;
-  const cands = body && Array.isArray(body.candidates) ? body.candidates : [];
+  const cands = (body && typeof body === 'object' && Array.isArray(body.candidates)) ? body.candidates : [];
+  const finishReason = (cands.length && cands[0] && cands[0].finishReason) ? String(cands[0].finishReason) : '';
   if (cands.length) {
     const parts = (cands[0].content && Array.isArray(cands[0].content.parts)) ? cands[0].content.parts : [];
-    const joined = parts.map(p => (p && typeof p.text === 'string' ? p.text : '')).join('\n').trim();
-    if (joined) return joined;
+    // v37.71: 추론(thinking) 모델의 thought 파트 제외, 실제 답변 텍스트 파트만 결합
+    const answerParts = parts.filter(p => p && !p.thought && typeof p.text === 'string' && p.text.trim());
+    if (answerParts.length) {
+      return { text: answerParts.map(p => p.text).join('\n').trim(), finishReason };
+    }
+    const fallbackParts = parts.filter(p => p && typeof p.text === 'string' && p.text.trim());
+    if (fallbackParts.length) {
+      return { text: fallbackParts.map(p => p.text).join('\n').trim(), finishReason };
+    }
   }
-  return '';
+  if (typeof res.text === 'string' && res.text.trim()) return { text: res.text.trim(), finishReason };
+  if (typeof body === 'string' && body.trim()) return { text: body.trim(), finishReason };
+  return { text: '', finishReason };
+}
+
+function extractGeminiResponseText(res) {
+  return extractGeminiResponseInfo(res).text;
 }
 
 function computeCard3MonthPerfStats(targetY, targetM) {
@@ -508,48 +521,67 @@ async function runExpenseCardAiAnalysis(ctx, recRes, forceRefresh = false) {
   if (slot0) renderExpCardAiPanelInto(slot0, ctx, recRes);
 
   try {
-    const reqBody = {
-      contents: [{ parts: [{ text: promptText }] }],
-      generationConfig: {
+    // v37.71: 추론형 Gemini 2.5/3.x 모델이 thinking 토큰 때문에 응답을 자르지 않도록 maxOutputTokens 4096 + JSON 모드 적용
+    const buildReqBody = (useJsonMime) => {
+      const genCfg = {
         temperature: 0.2,
-        maxOutputTokens: 900
-      }
+        maxOutputTokens: 4096
+      };
+      if (useJsonMime) genCfg.responseMimeType = 'application/json';
+      return {
+        contents: [{ parts: [{ text: promptText }] }],
+        generationConfig: genCfg
+      };
     };
 
-    let rawRes = null;
-    let usedModel = cfg.resolvedModel || cfg.model || 'gemini-2.5-flash';
-    if (typeof callGeminiGenerateWithFallback === 'function') {
-      rawRes = await callGeminiGenerateWithFallback(
-        cfg.apiKey,
-        cfg.model || 'auto',
-        reqBody,
-        tryingM => {
-          if (mySeq !== _expCardAiState.reqSeq) return;
-          _expCardAiState.statusText = `Gemini AI 분석 중... (${tryingM})`;
-          const stEl = document.getElementById('expAiLoadingTxt');
-          if (stEl) stEl.textContent = _expCardAiState.statusText;
-        }
-      );
-      if (rawRes && rawRes.model) usedModel = rawRes.model;
-    } else {
+    const invokeGemini = async (bodyObj) => {
+      if (typeof callGeminiGenerateWithFallback === 'function') {
+        return await callGeminiGenerateWithFallback(
+          cfg.apiKey,
+          cfg.model || 'auto',
+          bodyObj,
+          tryingM => {
+            if (mySeq !== _expCardAiState.reqSeq) return;
+            _expCardAiState.statusText = `Gemini AI 분석 중... (${tryingM})`;
+            const stEl = document.getElementById('expAiLoadingTxt');
+            if (stEl) stEl.textContent = _expCardAiState.statusText;
+          }
+        );
+      }
       const mName = (cfg.model && cfg.model !== 'auto') ? cfg.model : (cfg.resolvedModel || 'gemini-2.5-flash');
-      usedModel = mName;
       const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mName)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(reqBody)
+        body: JSON.stringify(bodyObj)
       });
       const json = await resp.json();
       if (!resp.ok) throw new Error((json && json.error && json.error.message) || `HTTP ${resp.status}`);
-      rawRes = { data: json, model: mName };
+      return { data: json, model: mName };
+    };
+
+    let rawRes = null;
+    try {
+      rawRes = await invokeGemini(buildReqBody(true));
+    } catch (jsonMimeErr) {
+      const msg = String((jsonMimeErr && jsonMimeErr.message) || '');
+      if (/responseMimeType|JSON mode|mime|INVALID_ARGUMENT/i.test(msg)) {
+        rawRes = await invokeGemini(buildReqBody(false));
+      } else {
+        throw jsonMimeErr;
+      }
     }
 
+    let usedModel = (rawRes && rawRes.model) || cfg.resolvedModel || cfg.model || 'gemini-2.5-flash';
     if (mySeq !== _expCardAiState.reqSeq) return;
 
-    const text = extractGeminiResponseText(rawRes);
+    const info = extractGeminiResponseInfo(rawRes);
+    const text = info.text;
     if (!text) throw new Error('AI 응답이 비어 있습니다. 다시 시도해 주세요.');
 
     const parsed = parseExpenseCardAiJson(text, recRes.candidates);
+    if (parsed && info.finishReason === 'MAX_TOKENS' && !parsed.isStructured) {
+      parsed.truncatedWarning = true;
+    }
     _expCardAiState.loading = false;
     _expCardAiState.lastSig = sig;
     _expCardAiState.lastResult = parsed;
@@ -682,10 +714,50 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
         ${taxHtml}
       `;
     } else {
+      const truncNotice = r.truncatedWarning
+        ? `<div style="margin-bottom:6px; font-size:10.5px; font-weight:800; color:#d97706;">※ 모델 응답이 길이 제한에 걸려 일부 잘렸습니다. [다시 분석]을 눌러 재시도해 주세요.</div>`
+        : '';
       bodyHtml = `
-        <div class="exp-ai-verdict-card" style="white-space:pre-wrap; font-weight:600; color:var(--text-sub);">${esc(r.rawText)}</div>
+        <div class="exp-ai-verdict-card" style="white-space:pre-wrap; font-weight:600; color:var(--text-sub);">${truncNotice}${esc(r.rawText)}</div>
       `;
     }
+  }
+
+  let auditBoxHtml = '';
+  if (_expCardAiState.showAudit) {
+    const cList = (recRes.candidates || []).slice().sort((a, b) => (b.rankBen - a.rankBen) || (b.perfScore - a.perfScore));
+    const exList = Array.isArray(recRes.excludedCards) ? recRes.excludedCards : [];
+    const activeRows = cList.map(c => {
+      const benTxt = c.rankBen > 0
+        ? `<strong style="color:${c.bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)'};">+${fmtNum(c.rankBen)}원</strong> (${c.effRate.toFixed(1)}%)`
+        : `<span style="color:var(--text-muted);">0원</span>`;
+      const reasonTxt = c.tierMissed
+        ? `<span style="color:var(--col-expense); font-weight:700;">${esc(c.tierLabel || '전월실적 미달')}</span>`
+        : (c.benStatusNote ? esc(c.benStatusNote) : '이 카테고리 매칭 혜택 없음');
+      const perfTxt = c.countsForPerf
+        ? (c.nextTier ? `당월 ${fmtCompact(c.curPerfAmt)}/${fmtCompact(c.nextTier.amount)}` : (c.isAllTiersMet ? '실적충족' : '무실적'))
+        : `실적제외(${esc(c.matchedPerfExcl)})`;
+      return `
+        <div class="exp-ai-audit-row">
+          <span class="exp-ai-audit-name">${esc(c.payInst)} ${esc(c.payProd)} <span style="font-size:10px; color:var(--text-muted); font-weight:600;">(${esc(c.payType)})</span></span>
+          <span class="exp-ai-audit-meta">${benTxt} · ${reasonTxt} · ${perfTxt}</span>
+        </div>
+      `;
+    }).join('');
+    const exclRows = exList.map(ex => `
+      <div class="exp-ai-audit-row" style="opacity:0.72;">
+        <span class="exp-ai-audit-name">${esc(ex.cardName)} <span style="font-size:10px; color:var(--text-muted); font-weight:600;">(${esc(ex.payType)})</span></span>
+        <span class="exp-ai-audit-meta" style="color:var(--col-expense);">${esc(ex.reason)}</span>
+      </div>
+    `).join('');
+    auditBoxHtml = `
+      <div class="exp-ai-audit-box">
+        <div style="font-size:10.5px; font-weight:800; color:var(--text-sub); margin-bottom:5px;">
+          📋 ${esc(recRes.targetYM)} 기준 전체 보유카드 계산 내역 (${cList.length}장 분석 · ${exList.length}장 제외) — 전월실적은 직전월 기준 판정
+        </div>
+        ${activeRows}${exclRows}
+      </div>
+    `;
   }
 
   const payloadPreHtml = (_expCardAiState.showPayload && _expCardAiState.lastPayload)
@@ -717,8 +789,12 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
 
       <div class="exp-ai-foot">
         <span>${_expCardAiState.lastModel ? `모델: ${esc(_expCardAiState.lastModel)} · 개인정보(메모·계좌번호) 미전송` : '집계된 카드 수치만 전송 (메모·계좌번호 미전송)'}</span>
-        ${_expCardAiState.lastPayload ? `<button type="button" class="btn-mini" id="expAiTogglePayloadBtn" style="padding:1px 6px; font-size:10px;">${_expCardAiState.showPayload ? '전송 요약 숨기기 ▴' : '전송 요약 보기 ▾'}</button>` : ''}
+        <div style="display:inline-flex; gap:4px; align-items:center;">
+          <button type="button" class="btn-mini" id="expAiToggleAuditBtn" style="padding:1px 6px; font-size:10px;">${_expCardAiState.showAudit ? '전체카드 계산 숨기기 ▴' : `전체카드 계산 보기 (${recRes.totalCardCount}장) ▾`}</button>
+          ${_expCardAiState.lastPayload ? `<button type="button" class="btn-mini" id="expAiTogglePayloadBtn" style="padding:1px 6px; font-size:10px;">${_expCardAiState.showPayload ? '전송 JSON 숨기기 ▴' : '전송 JSON 보기 ▾'}</button>` : ''}
+        </div>
       </div>
+      ${auditBoxHtml}
       ${payloadPreHtml}
     </div>
   `;
@@ -753,6 +829,13 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
     apiCfgBtn.addEventListener('click', () => {
       if (typeof openApiSettingsModal === 'function') openApiSettingsModal();
       if (typeof openSettingsModal === 'function') openSettingsModal('apiSettingsModal');
+    });
+  }
+  const togAuditBtn = slot.querySelector('#expAiToggleAuditBtn');
+  if (togAuditBtn) {
+    togAuditBtn.addEventListener('click', () => {
+      _expCardAiState.showAudit = !_expCardAiState.showAudit;
+      renderExpCardAiPanelInto(slot, ctx, recRes);
     });
   }
   const togPayloadBtn = slot.querySelector('#expAiTogglePayloadBtn');

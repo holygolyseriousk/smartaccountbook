@@ -1024,3 +1024,35 @@
     word-break: break-all;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
+
+  .exp-ai-audit-box {
+    margin-top: 6px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    max-height: 240px;
+    overflow: auto;
+  }
+  .exp-ai-audit-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 2px;
+    border-bottom: 1px dashed var(--border);
+    font-size: 11px;
+    flex-wrap: wrap;
+  }
+  .exp-ai-audit-row:last-child {
+    border-bottom: none;
+  }
+  .exp-ai-audit-name {
+    font-weight: 800;
+    color: var(--text);
+  }
+  .exp-ai-audit-meta {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+  }

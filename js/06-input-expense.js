@@ -1225,6 +1225,7 @@ function computeCardRecommendations(ctx) {
 
   const calcAmt = netAmt > 0 ? netAmt : 30000;
   const candidates = [];
+  const excludedCards = [];
   let totalCardCount = 0;
   let excludedCardCount = 0;
 
@@ -1235,6 +1236,13 @@ function computeCardRecommendations(ctx) {
         totalCardCount++;
         if (!isCardIncludedInRecommend(prod, inst.name, m.name, effDate)) {
           excludedCardCount++;
+          excludedCards.push({
+            payType: m.name,
+            payInst: inst.name,
+            payProd: prod.name,
+            cardName: `${inst.name} ${prod.name}`,
+            reason: prod.excludeFromRecommend === true ? '추천카드 설정에서 제외됨' : '혜택/실적 미설정(비활성)'
+          });
           return;
         }
         const key = `${m.name}|${inst.name}|${prod.name}`;
@@ -1447,6 +1455,7 @@ function computeCardRecommendations(ctx) {
   return {
     picks,
     candidates,
+    excludedCards,
     totalCardCount,
     excludedCardCount,
     activeCardCount: candidates.length,
