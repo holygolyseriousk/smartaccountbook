@@ -288,6 +288,259 @@ function calcInstallmentRoundsCount(startDate, endDate) {
   return Math.max(1, Math.min(120, diffM));
 }
 
+/* ================= DEPOSIT CONTRACT-LEVEL ENGINE (v37.75) =================
+   만기일(endDate)이 있는 정기예금 및 적금/청약 가입 건은 동일 계좌·항목명이라도
+   계약(tx.id) 단위로 개별 추적하여 만기상환(0원)·이자·중도해지가 섞이지 않도록 처리합니다.
+   만기일이 없는 개방형 일반 예적금만 기존처럼 은행|계좌|항목명 키로 누적합니다.
+*/
+function computeDepositContractsAsOf(cutoffIso, filterUserFn = null, opts = {}) {
+  const capInstallmentToCutoff = !!(opts && opts.capInstallmentToCutoff);
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
+
+  const depTxs = (state.assetTransactions || []).filter(tx => {
+    if (!tx || tx.isBalanceSnapshot || tx.isPrepaidSnapshot || tx.isCardBillPayment || tx.isVoucherRedeem || tx.isMileageTx) return false;
+    const cat = String(tx.category || '').trim();
+    if (!cat || /부동산|증권|연금/.test(cat) || !/예금|적금|예적금|청약/.test(cat)) return false;
+    if (cutoffIso && tx.date && tx.date > cutoffIso) return false;
+    if (!passUser(tx.owner)) return false;
+    return true;
+  }).sort((a, b) => {
+    const da = a.date || '', db = b.date || '';
+    if (da !== db) return da.localeCompare(db);
+    const aa = (a.action || 'acquire') === 'dispose' ? 1 : 0;
+    const ab = (b.action || 'acquire') === 'dispose' ? 1 : 0;
+    if (aa !== ab) return aa - ab;
+    return (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0);
+  });
+
+  const contracts = [];
+  const byId = new Map();
+  const openEndedByLegacyKey = new Map();
+
+  depTxs.forEach(tx => {
+    const act = tx.action || 'acquire';
+    const amt = Math.max(0, Number(tx.amount) || 0);
+    const bank = (tx.bank || '직접입력').trim();
+    const acct = (tx.account || '기본 계좌').trim();
+    const prod = (tx.itemName || tx.category || '자산').trim();
+    const legacyKey = `${bank}|${acct}|${prod}`;
+    const autoDepType = tx.depositType || (/적금/.test(`${acct} ${prod}`) ? 'installment' : 'deposit');
+
+    if (act !== 'dispose') {
+      const isStandalone = Boolean(tx.endDate) || autoDepType === 'installment';
+      let row = null;
+      if (isStandalone) {
+        row = {
+          sourceAssetTxId: tx.id,
+          _legacyKey: legacyKey,
+          _isStandalone: true,
+          institution: bank,
+          bank,
+          account: acct,
+          product: prod,
+          startDate: tx.date || '',
+          endDate: tx.endDate || '',
+          depositType: autoDepType,
+          taxType: tx.taxType || 'normal',
+          period: tx.endDate ? `${tx.date || ''} ~ ${tx.endDate}` : (tx.category || '예적금'),
+          payoutBank: (tx.payoutBank || '').trim(),
+          payoutAccount: (tx.payoutAccount || '').trim(),
+          rate: Number(tx.rate) || 0,
+          balance: 0,
+          origPrincipal: 0,
+          isDisposed: false,
+          isManuallyDisposed: false,
+          isAutoMatured: false,
+          disposedDate: '',
+          manualFinalInterest: 0,
+          disposeLabel: ''
+        };
+        contracts.push(row);
+        if (tx.id) byId.set(tx.id, row);
+      } else {
+        if (!openEndedByLegacyKey.has(legacyKey)) {
+          row = {
+            sourceAssetTxId: tx.id,
+            _legacyKey: legacyKey,
+            _isStandalone: false,
+            institution: bank,
+            bank,
+            account: acct,
+            product: prod,
+            startDate: tx.date || '',
+            endDate: '',
+            depositType: autoDepType,
+            taxType: tx.taxType || 'normal',
+            period: tx.category || '예적금',
+            payoutBank: (tx.payoutBank || '').trim(),
+            payoutAccount: (tx.payoutAccount || '').trim(),
+            rate: Number(tx.rate) || 0,
+            balance: 0,
+            origPrincipal: 0,
+            isDisposed: false,
+            isManuallyDisposed: false,
+            isAutoMatured: false,
+            disposedDate: '',
+            manualFinalInterest: 0,
+            disposeLabel: ''
+          };
+          openEndedByLegacyKey.set(legacyKey, row);
+          contracts.push(row);
+        } else {
+          row = openEndedByLegacyKey.get(legacyKey);
+        }
+        if (tx.id) byId.set(tx.id, row);
+      }
+
+      if (tx.depositType) row.depositType = tx.depositType;
+      if (tx.taxType) row.taxType = tx.taxType;
+      if (tx.payoutBank) row.payoutBank = (tx.payoutBank || '').trim();
+      if (tx.payoutAccount) row.payoutAccount = (tx.payoutAccount || '').trim();
+      if (Number(tx.rate) > 0) row.rate = Number(tx.rate);
+      if (tx.endDate) {
+        row.endDate = tx.endDate;
+        row.period = `${tx.date || ''} ~ ${tx.endDate}`;
+      }
+
+      if (row.depositType === 'installment') {
+        const totalR = Number(tx.totalRounds) || calcInstallmentRoundsCount(tx.date, tx.endDate);
+        const mAmt = Number(tx.monthlyAmount) || amt;
+        const paidArr = Array.isArray(tx.paidRounds)
+          ? [...new Set(tx.paidRounds.map(Number).filter(n => n >= 1 && n <= totalR))].sort((a, b) => a - b)
+          : [1];
+        const rDates = (tx.roundDates && typeof tx.roundDates === 'object') ? { ...tx.roundDates } : {};
+        row.sourceAssetTxId = tx.id;
+        row.monthlyAmount = mAmt;
+        row.totalRounds = totalR;
+        row.paidRounds = paidArr;
+        row.roundDates = rDates;
+        row.fundingBank = String(tx.fundingBank || '').trim();
+        row.fundingAccount = String(tx.fundingAccount || '').trim();
+
+        let countedRounds = paidArr.length;
+        if (capInstallmentToCutoff && cutoffIso) {
+          const hasExplicitDates = paidArr.some(rNo => rDates[String(rNo)] || rDates[rNo]);
+          if (hasExplicitDates) {
+            countedRounds = paidArr.filter(rNo => {
+              const iso = rDates[String(rNo)] || rDates[rNo];
+              if (iso) return String(iso) <= cutoffIso;
+              if (tx.date) {
+                const [sy, sm] = tx.date.split('-').map(Number);
+                const moObj = shiftYM(sy, sm, rNo - 1);
+                return `${moObj.y}-${pad2(moObj.m)}-01` <= cutoffIso;
+              }
+              return true;
+            }).length;
+          } else if (tx.date && cutoffIso >= tx.date) {
+            const [sy, sm] = tx.date.split('-').map(Number);
+            const [cy, cm] = cutoffIso.split('-').map(Number);
+            const elapsedM = Math.max(1, (cy - sy) * 12 + (cm - sm) + 1);
+            countedRounds = Math.min(paidArr.length, elapsedM);
+          }
+        }
+        row.balance = mAmt * countedRounds;
+        row.origPrincipal = mAmt * totalR;
+      } else {
+        row.balance += amt;
+        row.origPrincipal += amt;
+      }
+      row.isDisposed = false;
+      row.isManuallyDisposed = false;
+      row.isAutoMatured = false;
+      row.disposeLabel = '';
+    } else {
+      // Manual dispose (중도해지 / 만기해지 / 일부인출)
+      const dispDate = tx.date || '';
+      const applyDisposeToRow = (targetRow, cutAmt) => {
+        targetRow.balance = Math.max(0, targetRow.balance - cutAmt);
+        if (tx.payoutBank) targetRow.payoutBank = (tx.payoutBank || '').trim();
+        if (tx.payoutAccount) targetRow.payoutAccount = (tx.payoutAccount || '').trim();
+        if (Number(tx.finalInterest) > 0) {
+          targetRow.manualFinalInterest = (Number(targetRow.manualFinalInterest) || 0) + Number(tx.finalInterest);
+        }
+        if (targetRow.balance <= 0) {
+          targetRow.isDisposed = true;
+          targetRow.isManuallyDisposed = true;
+          targetRow.disposedDate = dispDate;
+          targetRow.disposeLabel = tx.isEarlyCancel ? '중도해지' : '만기해지';
+        }
+      };
+
+      if (tx.targetAssetTxId && byId.has(tx.targetAssetTxId)) {
+        applyDisposeToRow(byId.get(tx.targetAssetTxId), amt);
+      } else {
+        const sameKeyActive = contracts.filter(r =>
+          r._legacyKey === legacyKey && !r.isDisposed && r.balance > 0 && (!r.endDate || !dispDate || r.endDate >= dispDate)
+        );
+        const exactMat = sameKeyActive.find(r => r.endDate === dispDate && Math.abs(r.balance - amt) <= 1);
+        const exactAmt = !exactMat ? sameKeyActive.find(r => Math.abs(r.balance - amt) <= 1) : null;
+        if (exactMat) {
+          applyDisposeToRow(exactMat, amt);
+        } else if (exactAmt) {
+          applyDisposeToRow(exactAmt, amt);
+        } else if (sameKeyActive.length) {
+          let rem = amt;
+          for (const r of sameKeyActive) {
+            if (rem <= 0) break;
+            const cut = Math.min(r.balance, rem);
+            applyDisposeToRow(r, cut);
+            rem -= cut;
+          }
+        } else {
+          // Last-resort fallback: any still-open contract with same legacyKey
+          const anyOpen = contracts.filter(r => r._legacyKey === legacyKey && !r.isDisposed && r.balance > 0);
+          let rem = amt;
+          for (const r of anyOpen) {
+            if (rem <= 0) break;
+            const cut = Math.min(r.balance, rem);
+            applyDisposeToRow(r, cut);
+            rem -= cut;
+          }
+        }
+      }
+    }
+  });
+
+  // Auto-maturity per individual contract (endDate <= cutoffIso)
+  const manuallyDisposedIds = new Set();
+  contracts.forEach(row => {
+    if (row.isManuallyDisposed && row.sourceAssetTxId) {
+      manuallyDisposedIds.add(row.sourceAssetTxId);
+    }
+    if (!row.isDisposed && row.endDate && cutoffIso && row.endDate <= cutoffIso) {
+      row.balance = 0;
+      row.isDisposed = true;
+      row.isAutoMatured = true;
+      row.disposeLabel = '만기상환';
+    }
+    const calc = calcDepositAfterTaxInterest({
+      amount: (row.depositType === 'installment' || row.isDisposed) ? row.origPrincipal : row.balance,
+      rate: row.rate,
+      startDate: row.startDate,
+      endDate: row.endDate,
+      depositType: row.depositType,
+      taxType: row.taxType
+    });
+    row.netInterest = (row.isManuallyDisposed && Number(row.manualFinalInterest) > 0)
+      ? Math.round(row.manualFinalInterest)
+      : calc.net;
+  });
+
+  const activeItems = contracts.filter(it => !it.isDisposed && (it.balance > 0 || it.depositType === 'installment'));
+  const disposedItems = contracts.filter(it => it.isDisposed);
+  const totalActiveBalance = Math.round(activeItems.reduce((s, r) => s + Math.max(0, Number(r.balance) || 0), 0));
+
+  return {
+    contracts,
+    activeItems,
+    disposedItems,
+    totalActiveBalance,
+    manuallyDisposedIds,
+    hasAny: contracts.length > 0
+  };
+}
+
 function collectDepositCashPayoutsAsOf(cutoffIso, filterUserFn = null) {
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
   const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
@@ -324,17 +577,13 @@ function collectDepositCashPayoutsAsOf(cutoffIso, filterUserFn = null) {
   });
 
   // 2) Auto maturity (endDate <= cutoffIso and not manually disposed) -> 원금 + 만기 세후이자
+  const depContractState = computeDepositContractsAsOf(cutoffIso, filterUserFn, { capInstallmentToCutoff: false });
   depAcquires.forEach(tx => {
     if (!tx.endDate || tx.endDate > cutoffIso || !passUser(tx.owner)) return;
     const pBank = (tx.payoutBank || '').trim();
     const pAcct = (tx.payoutAccount || '').trim();
     if (!pBank || !pAcct) return;
-    const isManuallyDisposed = depDisposes.some(d =>
-      (!d.date || d.date <= cutoffIso) && (
-        (d.targetAssetTxId && d.targetAssetTxId === tx.id) ||
-        (d.bank === tx.bank && d.account === tx.account && (d.itemName || d.category) === (tx.itemName || tx.category) && (d.date || '') >= (tx.date || ''))
-      )
-    );
+    const isManuallyDisposed = depContractState.manuallyDisposedIds.has(tx.id);
     if (isManuallyDisposed) return;
 
     const dType = tx.depositType || (/적금/.test(String(tx.account || tx.itemName || '')) ? 'installment' : 'deposit');
@@ -1082,14 +1331,10 @@ function recomputeDepositMaturityAndInterest() {
   });
 
   // 2) Auto maturity for deposits whose endDate <= cutoffIso and not manually disposed
+  const depContractState = computeDepositContractsAsOf(cutoffIso, null, { capInstallmentToCutoff: false });
   depAcquires.forEach(tx => {
     if (!tx.endDate || tx.endDate > cutoffIso) return;
-    const isManuallyDisposed = depDisposes.some(d =>
-      (!d.date || d.date <= cutoffIso) && (
-        (d.targetAssetTxId && d.targetAssetTxId === tx.id) ||
-        (d.bank === tx.bank && d.account === tx.account && (d.itemName || d.category) === (tx.itemName || tx.category) && (d.date || '') >= (tx.date || ''))
-      )
-    );
+    const isManuallyDisposed = depContractState.manuallyDisposedIds.has(tx.id);
     if (isManuallyDisposed) return;
 
     const dType = tx.depositType || (/적금/.test(String(tx.account || tx.itemName || '')) ? 'installment' : 'deposit');
@@ -4538,7 +4783,6 @@ function recomputeNonSecAssetDetails() {
     return 'etc';
   };
 
-  const depMap = new Map();
   const cashMap = new Map();
   const etcMap = new Map();
 
@@ -4549,7 +4793,7 @@ function recomputeNonSecAssetDetails() {
   sorted.forEach(tx => {
     if (tx.date && tx.date > cutoffIso) return;
     const gType = classifyGroup(tx.category);
-    if (!gType) return;
+    if (!gType || gType === 'deposit') return; // v37.75: 예적금은 아래 computeDepositContractsAsOf()에서 계약 건별 처리
     if (gType === 'etc' && (isPrepaidAssetTx(tx) || isMileageAssetTx(tx))) return;
 
     const act = tx.action || 'acquire';
@@ -4560,10 +4804,9 @@ function recomputeNonSecAssetDetails() {
     const prod = (tx.itemName || tx.category || '자산').trim();
     const key = `${bank}|${acct}|${prod}`;
 
-    if (gType === 'deposit' || gType === 'cash') {
-      const targetMap = gType === 'deposit' ? depMap : cashMap;
+    if (gType === 'cash') {
+      const targetMap = cashMap;
       if (!targetMap.has(key)) {
-        const autoDepType = tx.depositType || (/적금/.test(`${acct} ${prod}`) ? 'installment' : 'deposit');
         targetMap.set(key, {
           sourceAssetTxId: tx.id,
           institution: bank,
@@ -4572,9 +4815,9 @@ function recomputeNonSecAssetDetails() {
           product: prod,
           startDate: tx.date || '',
           endDate: tx.endDate || '',
-          depositType: autoDepType,
+          depositType: 'deposit',
           taxType: tx.taxType || 'normal',
-          period: tx.endDate ? `${tx.date || ''} ~ ${tx.endDate}` : (tx.category || (gType === 'deposit' ? '예적금' : '입출금')),
+          period: tx.endDate ? `${tx.date || ''} ~ ${tx.endDate}` : (tx.category || '입출금'),
           payoutBank: (tx.payoutBank || '').trim(),
           payoutAccount: (tx.payoutAccount || '').trim(),
           rate: Number(tx.rate) || 0,
@@ -4586,7 +4829,6 @@ function recomputeNonSecAssetDetails() {
       }
       const row = targetMap.get(key);
       if (dir > 0) {
-        if (tx.depositType) row.depositType = tx.depositType;
         if (tx.taxType) row.taxType = tx.taxType;
         if (tx.payoutBank) row.payoutBank = (tx.payoutBank || '').trim();
         if (tx.payoutAccount) row.payoutAccount = (tx.payoutAccount || '').trim();
@@ -4595,25 +4837,8 @@ function recomputeNonSecAssetDetails() {
           row.endDate = tx.endDate;
           row.period = `${tx.date || ''} ~ ${tx.endDate}`;
         }
-        if (gType === 'deposit' && row.depositType === 'installment') {
-          const totalR = Number(tx.totalRounds) || calcInstallmentRoundsCount(tx.date, tx.endDate);
-          const mAmt = Number(tx.monthlyAmount) || amt;
-          const paidArr = Array.isArray(tx.paidRounds)
-            ? [...new Set(tx.paidRounds.map(Number).filter(n => n >= 1 && n <= totalR))].sort((a, b) => a - b)
-            : [1];
-          row.sourceAssetTxId = tx.id;
-          row.monthlyAmount = mAmt;
-          row.totalRounds = totalR;
-          row.paidRounds = paidArr;
-          row.roundDates = (tx.roundDates && typeof tx.roundDates === 'object') ? { ...tx.roundDates } : {};
-          row.fundingBank = String(tx.fundingBank || '').trim();
-          row.fundingAccount = String(tx.fundingAccount || '').trim();
-          row.balance = mAmt * paidArr.length;
-          row.origPrincipal = mAmt * totalR;
-        } else {
-          row.balance += amt;
-          row.origPrincipal += amt;
-        }
+        row.balance += amt;
+        row.origPrincipal += amt;
         row.isDisposed = false;
         row.disposeLabel = '';
       } else {
@@ -4622,7 +4847,7 @@ function recomputeNonSecAssetDetails() {
         if (tx.payoutAccount) row.payoutAccount = (tx.payoutAccount || '').trim();
         if (row.balance <= 0) {
           row.isDisposed = true;
-          row.disposeLabel = gType === 'deposit' ? (tx.isEarlyCancel ? '중도해지' : '만기해지') : '처분완료';
+          row.disposeLabel = '처분완료';
         }
       }
     } else {
@@ -4658,27 +4883,11 @@ function recomputeNonSecAssetDetails() {
     }
   });
 
-  // Auto-maturity for deposit items whose endDate <= cutoffIso
-  depMap.forEach(row => {
-    if (!row.isDisposed && row.endDate && row.endDate <= cutoffIso) {
-      row.balance = 0;
-      row.isDisposed = true;
-      row.disposeLabel = '만기상환';
-    }
-    const calc = calcDepositAfterTaxInterest({
-      amount: (row.depositType === 'installment' || row.isDisposed) ? row.origPrincipal : row.balance,
-      rate: row.rate,
-      startDate: row.startDate,
-      endDate: row.endDate,
-      depositType: row.depositType,
-      taxType: row.taxType
-    });
-    row.netInterest = calc.net;
-  });
-
+  // v37.75: 예적금 계약 건별 만기·잔액·이자 집계
   if (depGrp) {
-    depGrp.items = [...depMap.values()].filter(it => !it.isDisposed && (it.balance > 0 || it.depositType === 'installment'));
-    depGrp.disposedItems = [...depMap.values()].filter(it => it.isDisposed);
+    const depState = computeDepositContractsAsOf(cutoffIso, null, { capInstallmentToCutoff: false });
+    depGrp.items = depState.activeItems;
+    depGrp.disposedItems = depState.disposedItems;
   }
   if (cashGrp) {
     const linkedCash = computeLinkedCashAccountsAsOf(cutoffIso, null);
@@ -5875,8 +6084,8 @@ function computeNonSecAssetTotalsAsOf(cutoffIso) {
     if (/유동성|입출금|CMA|파킹|현금/.test(n)) return 'cash';
     return 'etc';
   };
-  const depMap = new Map(), cashMap = new Map(), etcMap = new Map();
-  let hasDep = false, hasCash = false, hasEtc = false;
+  const etcMap = new Map();
+  let hasEtc = false;
 
   const sorted = (state.assetTransactions || []).slice().sort((a, b) =>
     (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (a.createdAt || 0) - (b.createdAt || 0))
@@ -5885,55 +6094,24 @@ function computeNonSecAssetTotalsAsOf(cutoffIso) {
   sorted.forEach(tx => {
     if (tx.date && tx.date > cutoffIso) return;
     const gType = classifyGroup(tx.category);
-    if (!gType) return;
-    if (gType === 'etc' && (isPrepaidAssetTx(tx) || isMileageAssetTx(tx))) return;
+    if (gType !== 'etc') return;
+    if (isPrepaidAssetTx(tx) || isMileageAssetTx(tx)) return;
     const act = tx.action || 'acquire';
     const dir = act === 'dispose' ? -1 : 1;
     const amt = Number(tx.amount) || 0;
     const key = `${(tx.bank || '직접입력').trim()}|${(tx.account || '기본 계좌').trim()}|${(tx.itemName || tx.category || '자산').trim()}`;
 
-    if (gType === 'deposit') hasDep = true;
-    else if (gType === 'cash') hasCash = true;
-    else hasEtc = true;
-
-    const targetMap = gType === 'deposit' ? depMap : (gType === 'cash' ? cashMap : etcMap);
-    if (!targetMap.has(key)) {
-      const autoDepType = tx.depositType || (/적금/.test(key) ? 'installment' : 'deposit');
-      targetMap.set(key, { balance: 0, endDate: tx.endDate || '', depositType: autoDepType, isDisposed: false });
+    hasEtc = true;
+    if (!etcMap.has(key)) {
+      etcMap.set(key, { balance: 0, isDisposed: false });
     }
-    const row = targetMap.get(key);
+    const row = etcMap.get(key);
     if (dir > 0) {
-      if (tx.endDate) row.endDate = tx.endDate;
-      if (tx.depositType) row.depositType = tx.depositType;
-      if (gType === 'deposit' && row.depositType === 'installment') {
-        const totalR = Number(tx.totalRounds) || calcInstallmentRoundsCount(tx.date, tx.endDate);
-        const mAmt = Number(tx.monthlyAmount) || amt;
-        const paidArr = Array.isArray(tx.paidRounds)
-          ? [...new Set(tx.paidRounds.map(Number).filter(n => n >= 1 && n <= totalR))]
-          : [1];
-        // For past month snapshots, cap counted rounds to months elapsed since startDate
-        let maxElapsedR = paidArr.length;
-        if (tx.date && cutoffIso >= tx.date) {
-          const [sy, sm] = tx.date.split('-').map(Number);
-          const [cy, cm] = cutoffIso.split('-').map(Number);
-          const elapsedM = Math.max(1, (cy - sy) * 12 + (cm - sm) + 1);
-          maxElapsedR = Math.min(paidArr.length, elapsedM);
-        }
-        row.balance = mAmt * maxElapsedR;
-      } else {
-        row.balance += amt;
-      }
+      row.balance += amt;
       row.isDisposed = false;
     } else {
       row.balance = Math.max(0, row.balance - amt);
       if (row.balance <= 0) row.isDisposed = true;
-    }
-  });
-
-  depMap.forEach(row => {
-    if (!row.isDisposed && row.endDate && row.endDate <= cutoffIso) {
-      row.balance = 0;
-      row.isDisposed = true;
     }
   });
 
@@ -5942,12 +6120,13 @@ function computeNonSecAssetTotalsAsOf(cutoffIso) {
     mp.forEach(r => { if (!r.isDisposed && r.balance > 0) s += r.balance; });
     return Math.round(s);
   };
+  const depAsOf = computeDepositContractsAsOf(cutoffIso, null, { capInstallmentToCutoff: true });
   const linkedCashAsOf = computeLinkedCashAccountsAsOf(cutoffIso, null);
   const prepaidAsOf = computePrepaidAssetAccountsAsOf(cutoffIso, null);
   const fxAsOf = typeof computeFxWalletsAsOf === 'function' ? computeFxWalletsAsOf(cutoffIso, null) : { totalEvalKrw: 0, hasAny: false };
   const milAsOf = typeof computeMileageWalletsAsOf === 'function' ? computeMileageWalletsAsOf(cutoffIso, null) : { includedEvalKrw: 0, hasAny: false };
   return {
-    ast_dep: { val: sumMap(depMap), has: hasDep },
+    ast_dep: { val: depAsOf.totalActiveBalance, has: depAsOf.hasAny },
     ast_cash: { val: linkedCashAsOf.total, has: linkedCashAsOf.hasAny },
     ast_etc: { val: sumMap(etcMap) + prepaidAsOf.total + (fxAsOf.totalEvalKrw || 0) + (milAsOf.includedEvalKrw || 0), has: hasEtc || prepaidAsOf.hasAny || fxAsOf.hasAny || milAsOf.hasAny }
   };

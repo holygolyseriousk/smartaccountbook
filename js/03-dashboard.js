@@ -176,6 +176,15 @@ function getFilteredCatValue(secKey, cat, y, m) {
     if (cat.id === 'ast_sec' || cat.id === 'ast_pen') {
       return isUserSelected(primaryUser) ? getCatValue(cat, y, m) : 0;
     }
+    if ((cat.id === 'ast_dep' || cat.name === '예적금') && typeof computeDepositContractsAsOf === 'function') {
+      const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+      const isCurMo = (y === state.currentYear && m === state.currentMonth);
+      const cutoff = (isCurMo && typeof getActiveCutoffDateISO === 'function')
+        ? getActiveCutoffDateISO()
+        : `${y}-${pad2(m)}-${pad2(maxD)}`;
+      const res = computeDepositContractsAsOf(cutoff, isUserSelected, { capInstallmentToCutoff: !isCurMo });
+      return res.hasAny ? res.totalActiveBalance : 0;
+    }
     if ((cat.id === 'ast_cash' || cat.name === '유동성 (입출금/CMA)') && typeof computeLinkedCashAccountsAsOf === 'function') {
       const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
       const cutoff = (y === state.currentYear && m === state.currentMonth && typeof getActiveCutoffDateISO === 'function')
