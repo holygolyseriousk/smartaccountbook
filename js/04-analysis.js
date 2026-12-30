@@ -2524,7 +2524,9 @@ function renderExpenseSubAnalysis() {
         const curEval  = evalPerfTiers(curPerfAmt, prod.perfTiers);
         const tierStatus = resolveCardTierStatus(prod, y, m, prevPerfAmt);
 
-        let rawTotalBenefit = 0;
+        const cardTotalLimit = Number(tierStatus.cardTotalLimit) || 0;
+        let rateTotalBenefit = 0;
+        let fixedTotalBenefit = 0;
         const serviceCatsHtml = (prod.benefitCategories || []).map((cat, catIdx) => {
           const rawAreas = cat.areas || [];
           const areas = useSplitBilling
@@ -2540,20 +2542,23 @@ function renderExpenseSubAnalysis() {
               })
             : rawAreas;
           const effRule = resolveServiceEffectiveRule(cat, tierStatus);
+          const isFixedSvc = effRule.calcMode === 'fixed';
           const catSum = tierStatus.missed ? 0 : areas.reduce((s, a) => s + (Number(a.amount) || 0), 0);
           const effLimit = Number(effRule.limit) || 0;
           const hasLimit = effLimit > 0;
           const cappedSum = tierStatus.missed ? 0 : (hasLimit ? Math.min(catSum, effLimit) : catSum);
-          rawTotalBenefit += cappedSum;
+          if (isFixedSvc) fixedTotalBenefit += cappedSum;
+          else rateTotalBenefit += cappedSum;
           const isMaxed = !tierStatus.missed && hasLimit && catSum >= effLimit;
           const rateTag = (!tierStatus.missed && effRule.fromTier)
-            ? (effRule.calcMode === 'fixed'
+            ? (isFixedSvc
               ? (effRule.fixedAmount > 0 ? ` · ${fmtNum(effRule.fixedAmount)}원` : '')
               : (effRule.rate > 0 ? ` · ${effRule.rate}%` : ''))
             : '';
+          const fixedExclTag = (!tierStatus.missed && isFixedSvc && cardTotalLimit > 0) ? ' · 통합제외' : '';
           const limitText = tierStatus.missed
             ? '실적미달 0원'
-            : (hasLimit ? `${fmtNum(cappedSum)} / ${fmtNum(effLimit)}원${rateTag}` : `${fmtNum(cappedSum)}원${rateTag}`);
+            : (hasLimit ? `${fmtNum(cappedSum)} / ${fmtNum(effLimit)}원${rateTag}${fixedExclTag}` : `${fmtNum(cappedSum)}원${rateTag}${fixedExclTag}`);
 
           return `
             <div class="service-cat-row" style="${tierStatus.missed ? 'opacity:0.62;' : ''}">
@@ -2576,10 +2581,10 @@ function renderExpenseSubAnalysis() {
           `;
         }).join('');
 
-        const cardTotalLimit = Number(tierStatus.cardTotalLimit) || 0;
+        const cappedRateBenefit = cardTotalLimit > 0 ? Math.min(rateTotalBenefit, cardTotalLimit) : rateTotalBenefit;
         const totalBenefit = tierStatus.missed
           ? 0
-          : (cardTotalLimit > 0 ? Math.min(rawTotalBenefit, cardTotalLimit) : rawTotalBenefit);
+          : (cappedRateBenefit + fixedTotalBenefit);
         grandBenefit += totalBenefit;
         const benBaseAmt = useSplitBilling ? Math.max(0, fStat ? fStat.curUsage : 0) : pCur;
         const benefitRate = benBaseAmt > 0 ? (totalBenefit / benBaseAmt) * 100 : 0;
@@ -2592,9 +2597,11 @@ function renderExpenseSubAnalysis() {
 
         const benMetricValHtml = tierStatus.missed
           ? `<span class="im-num" style="color:var(--col-expense);">0원</span><span class="im-tag warn">(실적미달)</span>`
-          : (cardTotalLimit > 0
-            ? `<span class="im-num" style="color:var(--col-asset);">${fmtNum(totalBenefit)} / ${fmtNum(cardTotalLimit)}원</span><span class="im-tag benefit">(${benefitRate.toFixed(2)}%)</span>`
-            : `<span class="im-num" style="color:var(--col-asset);">${fmtNum(totalBenefit)}원</span><span class="im-tag benefit">(${benefitRate.toFixed(2)}%)</span>`);
+          : (cardTotalLimit > 0 && fixedTotalBenefit > 0
+            ? `<span class="im-num" style="color:var(--col-asset);">${fmtNum(totalBenefit)}원</span><span class="im-tag benefit">(${benefitRate.toFixed(2)}% · 통합 ${fmtCompact(cappedRateBenefit)}/${fmtCompact(cardTotalLimit)}+정액 ${fmtCompact(fixedTotalBenefit)})</span>`
+            : (cardTotalLimit > 0
+              ? `<span class="im-num" style="color:var(--col-asset);">${fmtNum(totalBenefit)} / ${fmtNum(cardTotalLimit)}원</span><span class="im-tag benefit">(${benefitRate.toFixed(2)}%)</span>`
+              : `<span class="im-num" style="color:var(--col-asset);">${fmtNum(totalBenefit)}원</span><span class="im-tag benefit">(${benefitRate.toFixed(2)}%)</span>`));
 
         if (!isCardInst && !(prod.benefitCategories && prod.benefitCategories.length)) {
           return `

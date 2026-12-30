@@ -305,13 +305,14 @@ function getMonthlyCardBenefitUsed(dateIso, payType, payInst, payProd, matchedSv
     if (tx.payType !== payType || tx.payInst !== payInst || tx.payProd !== payProd) return;
     const b = Number(tx.benefit) || 0;
     if (b <= 0) return;
-    cardUsed += b;
-    if (matchedSvc && matchedSvc.bc) {
-      const m = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas);
-      if (m && m.bc) {
-        const sameSvc = (m.bc.id && matchedSvc.bc.id) ? (m.bc.id === matchedSvc.bc.id) : (m.bc.name === matchedSvc.bc.name);
-        if (sameSvc) svcUsed += b;
-      }
+    const m = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas);
+    // v37.68: 정액 혜택(calcMode === 'fixed')은 카드 통합할인한도(cardUsed)에서 제외
+    if (!(m && m.calcMode === 'fixed')) {
+      cardUsed += b;
+    }
+    if (matchedSvc && matchedSvc.bc && m && m.bc) {
+      const sameSvc = (m.bc.id && matchedSvc.bc.id) ? (m.bc.id === matchedSvc.bc.id) : (m.bc.name === matchedSvc.bc.name);
+      if (sameSvc) svcUsed += b;
     }
   });
   return { svcUsed, cardUsed };
@@ -835,17 +836,17 @@ function computeExpenseBenefitForTx(txDraft, extraPendingTxs = null) {
       if (tx.payType !== payType || tx.payInst !== payInst || tx.payProd !== payProd) return;
       const b = Number(tx.benefit) || 0;
       if (b <= 0) return;
-      cardUsed += b;
-      if (matchedSvc && matchedSvc.bc) {
-        const tm = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas);
-        if (tm && tm.bc) {
-          const sameSvc = (tm.bc.id && matchedSvc.bc.id) ? (tm.bc.id === matchedSvc.bc.id) : (tm.bc.name === matchedSvc.bc.name);
-          if (sameSvc) {
-            svcUsed += b;
-            if (tm.matchedArea === matchedSvc.matchedArea) {
-              if (monthlyCountLimit > 0) usedMonthCount++;
-              if (dailyCountLimit > 0 && tx.date === dateIso) usedTodayCount++;
-            }
+      const tm = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas);
+      if (!(tm && tm.calcMode === 'fixed')) {
+        cardUsed += b;
+      }
+      if (matchedSvc && matchedSvc.bc && tm && tm.bc) {
+        const sameSvc = (tm.bc.id && matchedSvc.bc.id) ? (tm.bc.id === matchedSvc.bc.id) : (tm.bc.name === matchedSvc.bc.name);
+        if (sameSvc) {
+          svcUsed += b;
+          if (tm.matchedArea === matchedSvc.matchedArea) {
+            if (monthlyCountLimit > 0) usedMonthCount++;
+            if (dailyCountLimit > 0 && tx.date === dateIso) usedTodayCount++;
           }
         }
       }
@@ -854,6 +855,7 @@ function computeExpenseBenefitForTx(txDraft, extraPendingTxs = null) {
 
   let ben = rawBen;
   let cappedNote = '';
+  const exemptCardTotalLimit = isFixedMode;
   if (tierStatus.missed) {
     ben = 0;
     cappedNote = `${tierStatus.basisLabel || '전월실적'} 미달`;
@@ -867,8 +869,8 @@ function computeExpenseBenefitForTx(txDraft, extraPendingTxs = null) {
     if (perTxLimit > 0 && ben > perTxLimit) { ben = perTxLimit; cappedNote = '1회한도'; }
     const remSvc = svcMonthLimit > 0 ? Math.max(0, svcMonthLimit - svcUsed) : Infinity;
     if (svcMonthLimit > 0 && ben > remSvc) { ben = remSvc; cappedNote = '월한도'; }
-    const remCard = cardTotalLimit > 0 ? Math.max(0, cardTotalLimit - cardUsed) : Infinity;
-    if (cardTotalLimit > 0 && ben > remCard) { ben = remCard; cappedNote = '통합한도'; }
+    const remCard = (!exemptCardTotalLimit && cardTotalLimit > 0) ? Math.max(0, cardTotalLimit - cardUsed) : Infinity;
+    if (!exemptCardTotalLimit && cardTotalLimit > 0 && ben > remCard) { ben = remCard; cappedNote = '통합한도'; }
   }
 
   return {
@@ -931,8 +933,9 @@ function updateExpBenefitAndPreview() {
     ? getMonthlyCardBenefitUsed(curDateIso, pt, inst, prod, matchedSvc, editingExpTxId)
     : { svcUsed: 0, cardUsed: 0 };
 
+  const exemptCardTotalLimit = isFixedMode;
   const remSvcLimit = svcMonthLimit > 0 ? Math.max(0, svcMonthLimit - monthUsed.svcUsed) : Infinity;
-  const remCardLimit = cardTotalLimit > 0 ? Math.max(0, cardTotalLimit - monthUsed.cardUsed) : Infinity;
+  const remCardLimit = (!exemptCardTotalLimit && cardTotalLimit > 0) ? Math.max(0, cardTotalLimit - monthUsed.cardUsed) : Infinity;
 
   let computedBen = rawBen;
   let isPerTxCapped = false;
@@ -950,7 +953,7 @@ function updateExpBenefitAndPreview() {
       computedBen = remSvcLimit;
       isSvcMonthCapped = true;
     }
-    if (cardTotalLimit > 0 && computedBen > remCardLimit) {
+    if (!exemptCardTotalLimit && cardTotalLimit > 0 && computedBen > remCardLimit) {
       computedBen = remCardLimit;
       isCardTotalCapped = true;
     }
@@ -1031,7 +1034,7 @@ function updateExpBenefitAndPreview() {
   } else {
     if (tierStatus.isNoPerf && prodObj) previewNotes.push(`(무실적 카드)`);
     else if (tierStatus.passedStep > 0) previewNotes.push(`(${tierStatus.label})`);
-    if (isFixedMode) previewNotes.push(`(정액 ${fmtNum(matchedSvc.fixedAmount)}원)`);
+    if (isFixedMode) previewNotes.push(`(정액 ${fmtNum(matchedSvc.fixedAmount)}원${cardTotalLimit > 0 ? ' · 통합한도 제외' : ''})`);
     if (perTxLimit > 0) {
       previewNotes.push(isPerTxCapped
         ? `<span style="color:var(--col-expense); font-weight:800;">(1회 한도 ${fmtNum(perTxLimit)}원)</span>`
@@ -1253,34 +1256,35 @@ function computeCardRecommendations(ctx) {
           cardMonthTxs.forEach(tx => {
             const b = Number(tx.benefit) || 0;
             if (b <= 0) return;
-            cardUsed += b;
-            if (matchedSvc && matchedSvc.bc) {
-              const tm = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas);
-              if (tm && tm.bc) {
-                const sameSvc = (tm.bc.id && matchedSvc.bc.id) ? (tm.bc.id === matchedSvc.bc.id) : (tm.bc.name === matchedSvc.bc.name);
-                if (sameSvc) {
-                  svcUsed += b;
-                  if (tm.matchedArea === matchedSvc.matchedArea) {
-                    if (monthlyCountLimit > 0) usedMonthCount++;
-                    if (dailyCountLimit > 0 && tx.date === effDate) usedTodayCount++;
-                  }
+            const tm = findMatchingCardService(tx.payType, tx.payInst, tx.payProd, tx.cat1, tx.cat2, tx.cat3, tx.date, null, !!tx.isOverseas);
+            if (!(tm && tm.calcMode === 'fixed')) {
+              cardUsed += b;
+            }
+            if (matchedSvc && matchedSvc.bc && tm && tm.bc) {
+              const sameSvc = (tm.bc.id && matchedSvc.bc.id) ? (tm.bc.id === matchedSvc.bc.id) : (tm.bc.name === matchedSvc.bc.name);
+              if (sameSvc) {
+                svcUsed += b;
+                if (tm.matchedArea === matchedSvc.matchedArea) {
+                  if (monthlyCountLimit > 0) usedMonthCount++;
+                  if (dailyCountLimit > 0 && tx.date === effDate) usedTodayCount++;
                 }
               }
             }
           });
         }
 
+        const exemptCardTotalLimit = isFixedMode;
         const isDailyExceeded = !tierStatus.missed && dailyCountLimit > 0 && usedTodayCount >= dailyCountLimit;
         const isMonthlyExceeded = !tierStatus.missed && monthlyCountLimit > 0 && usedMonthCount >= monthlyCountLimit;
         const remSvcLimit = svcMonthLimit > 0 ? Math.max(0, svcMonthLimit - svcUsed) : Infinity;
-        const remCardLimit = cardTotalLimit > 0 ? Math.max(0, cardTotalLimit - cardUsed) : Infinity;
+        const remCardLimit = (!exemptCardTotalLimit && cardTotalLimit > 0) ? Math.max(0, cardTotalLimit - cardUsed) : Infinity;
 
         const evalBenFor = (amtVal) => {
           if (tierStatus.missed || isDailyExceeded || isMonthlyExceeded || !matchedSvc) return 0;
           let raw = isFixedMode ? (amtVal > 0 ? Math.min(amtVal, fixedAmt) : 0) : Math.round(amtVal * (rate / 100));
           if (perTxLimit > 0 && raw > perTxLimit) raw = perTxLimit;
           if (svcMonthLimit > 0 && raw > remSvcLimit) raw = remSvcLimit;
-          if (cardTotalLimit > 0 && raw > remCardLimit) raw = remCardLimit;
+          if (!exemptCardTotalLimit && cardTotalLimit > 0 && raw > remCardLimit) raw = remCardLimit;
           return Math.max(0, raw);
         };
 
@@ -1621,10 +1625,11 @@ function recomputeCurBillCardBenefits(payType, payInst, payProd, targetYM) {
     const svcKey = matched && matched.bc ? (matched.bc.id || matched.bc.name) : '__NONE__';
     const dayKey = matched && matched.bc ? `${tx.date}|${svcKey}|${matched.matchedArea}` : '';
     const monthKey = matched && matched.bc ? `${svcKey}|${matched.matchedArea}` : '';
+    const isFixed = !!(matched && matched.calcMode === 'fixed');
 
     if (tx.benefitAuto === false) {
       if (oldBen > 0) {
-        cardUsed += oldBen;
+        if (!isFixed) cardUsed += oldBen;
         if (matched && matched.bc) {
           svcUsedMap.set(svcKey, (svcUsedMap.get(svcKey) || 0) + oldBen);
           dailyCountMap.set(dayKey, (dailyCountMap.get(dayKey) || 0) + 1);
@@ -1641,7 +1646,6 @@ function recomputeCurBillCardBenefits(payType, payInst, payProd, targetYM) {
       const netAmt = (cInfoCb.isCancelled && cInfoCb.cancelYM === targetYM)
         ? Math.max(0, (Number(tx.netAmount) || 0) - cInfoCb.cancelAmount)
         : (Number(tx.netAmount) || 0);
-      const isFixed = matched.calcMode === 'fixed';
       let rawBen = isFixed
         ? (netAmt > 0 ? Math.min(netAmt, Number(matched.fixedAmount) || 0) : 0)
         : Math.round(netAmt * ((Number(matched.rate) || 0) / 100));
@@ -1662,7 +1666,7 @@ function recomputeCurBillCardBenefits(payType, payInst, payProd, targetYM) {
           const remSvc = Math.max(0, svcMonthLim - (svcUsedMap.get(svcKey) || 0));
           if (rawBen > remSvc) rawBen = remSvc;
         }
-        if (cardTotalLim > 0) {
+        if (!isFixed && cardTotalLim > 0) {
           const remCard = Math.max(0, cardTotalLim - cardUsed);
           if (rawBen > remCard) rawBen = remCard;
         }
@@ -1671,7 +1675,7 @@ function recomputeCurBillCardBenefits(payType, payInst, payProd, targetYM) {
     }
 
     if (newBen > 0) {
-      cardUsed += newBen;
+      if (!isFixed) cardUsed += newBen;
       if (matched && matched.bc) {
         svcUsedMap.set(svcKey, (svcUsedMap.get(svcKey) || 0) + newBen);
         dailyCountMap.set(dayKey, (dailyCountMap.get(dayKey) || 0) + 1);
