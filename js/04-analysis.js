@@ -2481,9 +2481,10 @@ function renderExpenseSubAnalysis() {
   const cashBlocksArr = [];
 
   hierarchy.forEach((inst, instIdx) => {
-    let instPrev = 0, instCur = 0, instNext = 0, instYtd = 0;
+    let instPrev = 0, instCur = 0, instNext = 0, instYtd = 0, instCreditCur = 0;
     let instHasActivity = false;
     const isCardInst = !!inst.isCardCompany || (inst.methods || []).some(mm => mm.name === '신용카드' || mm.name === '체크카드');
+    const hasCreditMethod = (inst.methods || []).some(mm => mm.name === '신용카드');
 
     const methodsHtml = (inst.methods || []).map(method => {
       let mPrev = 0, mCur = 0, mNext = 0, mYtd = 0, mUnpaidFuture = 0;
@@ -2527,6 +2528,8 @@ function renderExpenseSubAnalysis() {
         const cardTotalLimit = Number(tierStatus.cardTotalLimit) || 0;
         let rateTotalBenefit = 0;
         let fixedTotalBenefit = 0;
+        let rateDiscountBenefit = 0;
+        let fixedDiscountBenefit = 0;
         const serviceCatsHtml = (prod.benefitCategories || []).map((cat, catIdx) => {
           const rawAreas = cat.areas || [];
           const areas = useSplitBilling
@@ -2547,8 +2550,14 @@ function renderExpenseSubAnalysis() {
           const effLimit = Number(effRule.limit) || 0;
           const hasLimit = effLimit > 0;
           const cappedSum = tierStatus.missed ? 0 : (hasLimit ? Math.min(catSum, effLimit) : catSum);
-          if (isFixedSvc) fixedTotalBenefit += cappedSum;
-          else rateTotalBenefit += cappedSum;
+          const svcIsDiscount = (cat.benefitType === 'point' ? 'point' : (cat.benefitType === 'discount' ? 'discount' : (prod.benefitType === 'point' ? 'point' : 'discount'))) !== 'point';
+          if (isFixedSvc) {
+            fixedTotalBenefit += cappedSum;
+            if (svcIsDiscount) fixedDiscountBenefit += cappedSum;
+          } else {
+            rateTotalBenefit += cappedSum;
+            if (svcIsDiscount) rateDiscountBenefit += cappedSum;
+          }
           const isMaxed = !tierStatus.missed && hasLimit && catSum >= effLimit;
           const rateTag = (!tierStatus.missed && effRule.fromTier)
             ? (isFixedSvc
@@ -2617,10 +2626,35 @@ function renderExpenseSubAnalysis() {
           `;
         }
 
+        let checkCashbackBtnHtml = '';
+        if (method.name === '체크카드') {
+          const curUsageYM = ymKey(y, m);
+          const cappedRateDisc = cardTotalLimit > 0 ? Math.min(rateDiscountBenefit, cardTotalLimit) : rateDiscountBenefit;
+          const cbDiscountTotal = tierStatus.missed ? 0 : Math.round(cappedRateDisc + fixedDiscountBenefit);
+          const cbStat = typeof getCheckCardCashbackStatusForMonth === 'function'
+            ? getCheckCardCashbackStatusForMonth(inst.name, prod.name, curUsageYM)
+            : { monthlyTx: null, perTxTotal: 0, monthlyTotal: 0, totalReceived: 0 };
+          if (cbDiscountTotal > 0 || cbStat.totalReceived > 0) {
+            const remCb = Math.max(0, cbDiscountTotal - cbStat.totalReceived);
+            const isFullySettled = cbStat.monthlyTx !== null || (cbDiscountTotal > 0 && cbStat.totalReceived >= cbDiscountTotal);
+            const cbBtnLabel = cbStat.monthlyTx
+              ? `✓ 캐시백완료 (${cbStat.monthlyTx.bank || '입금'} +${fmtCompact(cbStat.totalReceived)})`
+              : (isFullySettled
+                ? `✓ 건별캐시백 (+${fmtCompact(cbStat.totalReceived)})`
+                : (cbStat.perTxTotal > 0
+                  ? `캐시백 잔여 +${fmtCompact(remCb)}`
+                  : `캐시백 입금 (+${fmtCompact(cbDiscountTotal)})`));
+            const cbBtnTitle = cbStat.monthlyTx
+              ? `${cbStat.monthlyTx.date} · ${cbStat.monthlyTx.bank || '계좌미지정'} ${cbStat.monthlyTx.account || ''} (+${fmtNum(cbStat.monthlyTx.amount)}원) · 클릭하여 수정/취소`
+              : `${m}월 체크카드 할인혜택(${fmtNum(cbDiscountTotal)}원)을 실제 계좌 입금으로 반영`;
+            checkCashbackBtnHtml = `<button type="button" class="card-bill-pay-btn ${isFullySettled ? 'paid' : ''}" data-check-cb-inst="${escapeHtml(inst.name)}" data-check-cb-prod="${escapeHtml(prod.name)}" data-check-cb-ben="${cbDiscountTotal}" onclick="event.stopPropagation()" title="${escapeHtml(cbBtnTitle)}">${escapeHtml(cbBtnLabel)}</button>`;
+          }
+        }
+
         return `
           <div class="product-block">
             <div class="product-top-row exp-ytd-grid" data-prod-toggle title="클릭하여 카드별 실적·혜택 접기/펼치기">
-              <div class="product-name"><span class="prod-caret">▼</span><span class="product-dot"></span><span>${prod.name}</span>${prodTierPillHtml}</div>
+              <div class="product-name"><span class="prod-caret">▼</span><span class="product-dot"></span><span>${prod.name}</span>${prodTierPillHtml}${checkCashbackBtnHtml}</div>
               <div class="num-cell prev">${fmtNum(pPrev)}원</div>
               <div class="num-cell cur">${fmtNum(pCur)}원</div>
               <div class="num-cell next">${fmtNum(pNext)}원</div>
@@ -2642,6 +2676,7 @@ function renderExpenseSubAnalysis() {
       if (ufActive && !methodHasActivity) return '';
 
       instPrev += mPrev; instCur += mCur; instNext += mNext; instYtd += mYtd;
+      if (method.name === '신용카드') instCreditCur += mCur;
 
       let creditLimitHtml = '';
       if (method.isCredit && Number(method.creditLimit) > 0) {
@@ -2682,8 +2717,10 @@ function renderExpenseSubAnalysis() {
     const existingBillPay = (isCardInst && typeof findCardBillPaymentTx === 'function')
       ? findCardBillPaymentTx(inst.name, curBillYM)
       : null;
-    const cardBillBtnHtml = (isCardInst && (instCur > 0 || existingBillPay))
-      ? `<button type="button" class="card-bill-pay-btn ${existingBillPay ? 'paid' : ''}" data-card-bill-pay="${inst.name}" data-card-bill-amt="${Math.round(instCur)}" onclick="event.stopPropagation()" title="${existingBillPay ? `${existingBillPay.date} · ${existingBillPay.bank} ${existingBillPay.account} (-${fmtNum(existingBillPay.amount)}원) · 클릭하여 수정/취소` : `${m}월 청구금액을 통장 잔고에서 출금 처리`}">${existingBillPay ? `✓ 출금완료 (${existingBillPay.bank}${Number(existingBillPay.earnedPoints) > 0 ? ` · +${fmtNum(existingBillPay.earnedPoints)}P` : ''})` : '대금출금'}</button>`
+    const billBtnDefaultAmt = (hasCreditMethod && instCreditCur > 0) ? instCreditCur : instCur;
+    const showBillBtn = isCardInst && (hasCreditMethod ? (instCreditCur > 0 || !!existingBillPay) : (instCur > 0 || !!existingBillPay));
+    const cardBillBtnHtml = showBillBtn
+      ? `<button type="button" class="card-bill-pay-btn ${existingBillPay ? 'paid' : ''}" data-card-bill-pay="${inst.name}" data-card-bill-amt="${Math.round(billBtnDefaultAmt)}" onclick="event.stopPropagation()" title="${existingBillPay ? `${existingBillPay.date} · ${existingBillPay.bank} ${existingBillPay.account} (-${fmtNum(existingBillPay.amount)}원) · 클릭하여 수정/취소` : `${m}월 청구금액(할인 차감 후)을 통장 잔고에서 출금 처리`}">${existingBillPay ? `✓ 출금완료 (${existingBillPay.bank}${Number(existingBillPay.earnedPoints) > 0 ? ` · +${fmtNum(existingBillPay.earnedPoints)}P` : ''})` : '대금출금'}</button>`
       : '';
 
     const blockHtml = `
@@ -3145,6 +3182,121 @@ function renderExpenseSubAnalysis() {
           if (deleteCardBillPayment(cardInst, billYM)) {
             renderAll();
             showToast(`${cardInst} ${m}월 대금 출금이 취소되고 통장 잔고가 복원되었습니다.`);
+          }
+        });
+      }
+      slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
+
+  // v37.69: 체크카드 월별 캐시백 입금 드로어 바인딩
+  document.querySelectorAll('#expenseAnalysisContainer [data-check-cb-inst]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const cardInst = btn.dataset.checkCbInst;
+      const cardProd = btn.dataset.checkCbProd;
+      const totalDiscBen = Math.max(0, Number(btn.dataset.checkCbBen) || 0);
+      const usageYM = ymKey(y, m);
+      const slot = document.getElementById('cardBillPayDrawerSlot');
+      if (!slot || typeof getRegisteredLiquidAccounts !== 'function') return;
+
+      const cbStat = typeof getCheckCardCashbackStatusForMonth === 'function'
+        ? getCheckCardCashbackStatusForMonth(cardInst, cardProd, usageYM)
+        : { monthlyTx: null, perTxList: [], perTxTotal: 0, monthlyTotal: 0, totalReceived: 0 };
+      const existing = cbStat.monthlyTx;
+      const defAcct = existing
+        ? { bank: existing.bank || '', account: existing.account || '' }
+        : (typeof getDefaultCheckCashbackAccount === 'function' ? getDefaultCheckCashbackAccount(cardInst, cardProd) : { bank: '', account: '' });
+      const accts = getRegisteredLiquidAccounts(true);
+      const todayIso = getTodayISO();
+      const nextMo = getNextYM(y, m, 1);
+      const defDate = existing
+        ? existing.date
+        : (todayIso.slice(0, 7) >= usageYM ? todayIso : `${ymKey(nextMo.y, nextMo.m)}-15`);
+      const suggestedAmt = existing
+        ? existing.amount
+        : Math.max(0, totalDiscBen - cbStat.perTxTotal);
+
+      const acctOptsHtml = `<option value="">입금 계좌 미지정 (수입만 기록)</option>` + accts.map(a => {
+        const val = `${a.bank}|${a.account}`;
+        const sel = (a.bank === defAcct.bank && a.account === defAcct.account) ? 'selected' : '';
+        const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
+        const balHint = live ? ` (잔고 ${fmtNum(live.balance)}원)` : ' (잔고 미설정)';
+        return `<option value="${escapeHtml(val)}" ${sel}>${escapeHtml(a.bank)} · ${escapeHtml(a.account)}${a.isSecurities ? ' [CMA]' : ''}${balHint}</option>`;
+      }).join('');
+
+      const perTxNoteHtml = cbStat.perTxList.length
+        ? `<div style="margin-bottom:8px; padding:6px 9px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11px; color:var(--text-sub);">
+            <strong style="color:var(--col-asset);">✓ 기등록 건별 캐시백 ${cbStat.perTxList.length}건 (합계 +${fmtNum(cbStat.perTxTotal)}원)</strong>
+            · ${m}월 총 할인혜택 ${fmtNum(totalDiscBen)}원 중 잔여 <strong>${fmtNum(Math.max(0, totalDiscBen - cbStat.perTxTotal))}원</strong>
+          </div>`
+        : '';
+
+      slot.innerHTML = `
+        <div class="card-bill-pay-drawer" style="border-left:4px solid var(--col-asset);">
+          <div class="card-bill-pay-drawer-head">
+            <span>💰 ${escapeHtml(cardInst)} ${escapeHtml(cardProd)} (${y}년 ${m}월 사용분) 체크카드 캐시백 입금 ${existing ? '<span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income); margin-left:4px;">입금완료 수정</span>' : ''}</span>
+            <button type="button" class="btn-mini" id="closeCheckCbDrawerBtn">닫기 ✕</button>
+          </div>
+          ${perTxNoteHtml}
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>캐시백 입금일</label>
+              <input type="date" id="chkCbDateInput" value="${escapeHtml(defDate)}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 2;">
+              <label>입금 계좌 (통장 / CMA 잔고 + 연동)</label>
+              <select id="chkCbAcctSelect">${acctOptsHtml}</select>
+            </div>
+            <div class="tax-extra-field">
+              <label>캐시백 실입금액 (원)</label>
+              <input type="text" inputmode="numeric" id="chkCbAmtInput" value="${suggestedAmt > 0 ? fmtNum(suggestedAmt) : ''}" placeholder="0" />
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 4;">
+              <label>입금 메모 (선택)</label>
+              <input type="text" id="chkCbMemoInput" value="${existing ? escapeHtml(existing.memo || '') : ''}" placeholder="[체크카드 캐시백] ${escapeHtml(cardInst)} ${escapeHtml(cardProd)} (${usageYM} 사용분)" style="text-align:left;" />
+            </div>
+          </div>
+          <div class="tax-extra-actions">
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">수입 [양도·기타소득 › 카드캐시백]으로 자동 등록되며, 선택한 통장·CMA 잔고에 입금일 기준으로 가산됩니다.</span>
+            <div style="display:flex; gap:6px;">
+              ${existing ? `<button type="button" class="btn-danger" id="delCheckCbBtn" style="padding:4px 10px; font-size:11.5px;">캐시백 취소</button>` : ''}
+              <button type="button" class="btn-mini accent" id="saveCheckCbBtn" style="padding:5px 12px;">${existing ? '캐시백 수정' : '캐시백 입금 반영'}</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const amtEl = document.getElementById('chkCbAmtInput');
+      if (amtEl) {
+        amtEl.addEventListener('input', () => {
+          const fmt = formatCommaInputStr(amtEl.value, false);
+          if (amtEl.value !== fmt) amtEl.value = fmt;
+        });
+      }
+      const closeBtn = document.getElementById('closeCheckCbDrawerBtn');
+      if (closeBtn) closeBtn.addEventListener('click', () => { slot.innerHTML = ''; });
+      const saveBtn = document.getElementById('saveCheckCbBtn');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+          const dt = (document.getElementById('chkCbDateInput') && document.getElementById('chkCbDateInput').value) || defDate;
+          const acctVal = (document.getElementById('chkCbAcctSelect') && document.getElementById('chkCbAcctSelect').value) || '';
+          const [bName, aName] = acctVal ? acctVal.split('|') : ['', ''];
+          const amt = Math.round(parseNum(document.getElementById('chkCbAmtInput') && document.getElementById('chkCbAmtInput').value) || 0);
+          const memoVal = String((document.getElementById('chkCbMemoInput') && document.getElementById('chkCbMemoInput').value) || '').trim();
+          if (!(amt > 0)) { showToast('캐시백 실입금액을 1원 이상 입력하세요.'); return; }
+          saveMonthlyCheckCardCashback({ cardInst, cardProd, usageYM, date: dt, bank: bName, account: aName, amount: amt, memo: memoVal });
+          renderAll();
+          const acctMsg = bName ? ` → ${bName} ${aName}` : '';
+          showToast(`${cardInst} ${cardProd} 캐시백 +${fmtNum(amt)}원 입금${acctMsg} 반영 완료`);
+        });
+      }
+      const delBtn = document.getElementById('delCheckCbBtn');
+      if (delBtn) {
+        delBtn.addEventListener('click', () => {
+          if (deleteMonthlyCheckCardCashback(cardInst, cardProd, usageYM)) {
+            renderAll();
+            showToast(`${cardInst} ${cardProd} ${m}월 캐시백 입금이 취소되고 계좌 잔고가 복원되었습니다.`);
           }
         });
       }

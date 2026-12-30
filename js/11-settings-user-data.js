@@ -1839,7 +1839,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.68',
+    appVersion: 'v37.69',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -2029,7 +2029,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.68',
+    appVersion: 'v37.69',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -2516,7 +2516,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.68',
+    appVersion: 'v37.69',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -2802,15 +2802,21 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     const existingCardBillKeys = typeKey === 'asset'
       ? new Set(state[stateKey].filter(t => t && t.isCardBillPayment && t.cardInst && t.billYM).map(t => `${t.cardInst}|${t.billYM}`))
       : null;
+    const existingMonthlyCbKeys = typeKey === 'income'
+      ? new Set(state[stateKey].filter(t => t && t.isCheckCardCashback && t.isMonthlyCheckCardCashback && t.cashbackCardInst && t.cashbackCardProd && t.cashbackUsageYM).map(t => `${t.cashbackCardInst}|${t.cashbackCardProd}|${t.cashbackUsageYM}`))
+      : null;
     incoming.forEach(tx => {
       const cbpKey = (typeKey === 'asset' && tx && tx.isCardBillPayment && tx.cardInst && tx.billYM) ? `${tx.cardInst}|${tx.billYM}` : '';
       const isDupCardBill = mode !== 'replace' && cbpKey && existingCardBillKeys && existingCardBillKeys.has(cbpKey);
-      if (!isDupCardBill && (mode === 'replace' || !tx.id || !existingIds.has(tx.id))) {
+      const mcbKey = (typeKey === 'income' && tx && tx.isCheckCardCashback && tx.isMonthlyCheckCardCashback && tx.cashbackCardInst && tx.cashbackCardProd && tx.cashbackUsageYM) ? `${tx.cashbackCardInst}|${tx.cashbackCardProd}|${tx.cashbackUsageYM}` : '';
+      const isDupMonthlyCb = mode !== 'replace' && mcbKey && existingMonthlyCbKeys && existingMonthlyCbKeys.has(mcbKey);
+      if (!isDupCardBill && !isDupMonthlyCb && (mode === 'replace' || !tx.id || !existingIds.has(tx.id))) {
         if (!tx.id) tx.id = `${typeKey.slice(0, 3)}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         state[stateKey].push(tx);
         applyDelta(tx, +1);
         existingIds.add(tx.id);
         if (cbpKey && existingCardBillKeys) existingCardBillKeys.add(cbpKey);
+        if (mcbKey && existingMonthlyCbKeys) existingMonthlyCbKeys.add(mcbKey);
         addedTotal++;
       }
     });

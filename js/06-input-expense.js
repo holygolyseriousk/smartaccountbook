@@ -1767,6 +1767,7 @@ function updateExpCancelPreview() {
 
 function openExpCancelPanel(tx) {
   if (typeof closeExpProxySettlePanel === 'function') closeExpProxySettlePanel();
+  if (typeof closeExpCashbackPanel === 'function') closeExpCashbackPanel();
   const panel = document.getElementById('expCancelPanel');
   if (!panel || !tx) return;
   const cInfo = getExpenseCancellationInfo(tx);
@@ -1797,6 +1798,7 @@ function resetExpEditMode() {
   document.getElementById('expEditBanner').style.display = 'none';
   closeExpCancelPanel();
   if (typeof closeExpProxySettlePanel === 'function') closeExpProxySettlePanel();
+  if (typeof closeExpCashbackPanel === 'function') closeExpCashbackPanel();
   document.getElementById('expCancelEditBtn').style.display = 'none';
   document.getElementById('expSubmitBtn').textContent = '내역 저장하기';
   setExpDateValue(getTodayISO());
@@ -1840,6 +1842,23 @@ function startEditExpTx(txId) {
   if (togCancelBtn) {
     togCancelBtn.textContent = cInfoEdit.isCancelled ? '결제취소 관리' : '결제취소';
   }
+  const togCbBtn = document.getElementById('expToggleCashbackBtn');
+  if (togCbBtn) {
+    const canCb = tx.payType === '체크카드' && !tx.isVoucherCharge && !cInfoEdit.isFullCancel;
+    togCbBtn.style.display = canCb ? '' : 'none';
+    if (canCb) {
+      const linkedCbs = typeof getLinkedCashbacksForExp === 'function' ? getLinkedCashbacksForExp(tx) : [];
+      const bTypeNow = typeof resolveExpenseBenefitType === 'function' ? resolveExpenseBenefitType(tx) : 'discount';
+      if (linkedCbs.length > 0) {
+        togCbBtn.textContent = `✓ 캐시백완료 (수정)`;
+      } else if (Number(tx.benefit) > 0 && bTypeNow === 'discount') {
+        togCbBtn.textContent = `캐시백 입금 (+${fmtCompact(tx.benefit)})`;
+      } else {
+        togCbBtn.textContent = '캐시백 입금';
+      }
+    }
+  }
+  if (typeof closeExpCashbackPanel === 'function') closeExpCashbackPanel();
   const togProxyBtn = document.getElementById('expToggleProxySettleBtn');
   if (togProxyBtn) {
     togProxyBtn.style.display = tx.isVoucherCharge ? 'none' : '';
@@ -2112,6 +2131,22 @@ function renderExpRecentLogs() {
     const proxyBadge = tx.isProxySettled
       ? `<span class="voucher-charge-pill" style="background:rgba(13,148,136,0.14); color:var(--col-teal); border-color:rgba(13,148,136,0.35);">정산완료</span>`
       : '';
+    let cashbackBadge = '';
+    if (tx.payType === '체크카드' && !tx.isVoucherCharge && !cInfo.isFullCancel) {
+      const linkedCbs = typeof getLinkedCashbacksForExp === 'function' ? getLinkedCashbacksForExp(tx) : [];
+      const bTypeTx = typeof resolveExpenseBenefitType === 'function' ? resolveExpenseBenefitType(tx) : 'discount';
+      if (linkedCbs.length > 0) {
+        const cbTot = linkedCbs.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+        cashbackBadge = `<span class="voucher-charge-pill" style="background:rgba(37,99,235,0.12); color:var(--col-asset); border-color:rgba(37,99,235,0.35);">💰 캐시백완료 +${fmtNum(cbTot)}원</span>`;
+      } else if (Number(tx.benefit) > 0 && bTypeTx === 'discount') {
+        const moCb = typeof findMonthlyCheckCardCashbackTx === 'function'
+          ? findMonthlyCheckCardCashbackTx(tx.payInst, tx.payProd, (tx.date || '').slice(0, 7))
+          : null;
+        cashbackBadge = moCb
+          ? `<span class="voucher-charge-pill" style="background:rgba(37,99,235,0.10); color:var(--col-asset); border-color:rgba(37,99,235,0.30);">💰 월캐시백완료</span>`
+          : `<span class="voucher-charge-pill" style="background:rgba(217,119,6,0.12); color:#d97706; border-color:rgba(217,119,6,0.35);">💰 캐시백대기 +${fmtNum(tx.benefit)}원</span>`;
+      }
+    }
     const effNetAmt = cInfo.isCancelled ? Math.max(0, (Number(tx.netAmount) || 0) - cInfo.cancelAmount) : (Number(tx.netAmount) || 0);
     const amtHtml = cInfo.isFullCancel
       ? `<div class="log-amount cancelled-amt">-${fmtNum(tx.netAmount)}원</div>`
@@ -2123,7 +2158,7 @@ function renderExpRecentLogs() {
             <span class="tx-badge" data-quick-exp-cat="${escE(tx.cat1)}" style="background:${getExpenseCatBadgeColor(tx.cat1)}; cursor:pointer;" title="클릭하여 '${escE(tx.cat1)}' 카테고리만 필터">${escE(tx.cat1)}</span>
             <span class="${tx.date === todayIso ? 'log-date-today' : ''}" style="font-size:11px; color:var(--text-muted); font-weight:700;">${escE(tx.date)}</span>
             <strong>${escE(tx.cat2)} › ${escE(tx.cat3)}</strong>
-            <span style="font-size:11px; color:var(--text-muted);">(${escE(tx.user)})</span>${overseasBadge}${vChargeBadge}${proxyBadge}${cancelBadge}
+            <span style="font-size:11px; color:var(--text-muted);">(${escE(tx.user)})</span>${overseasBadge}${vChargeBadge}${proxyBadge}${cashbackBadge}${cancelBadge}
           </div>
           <div class="log-sub-line">${escE(tx.payInst)} · ${escE(tx.payProd)}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}${tx.memo ? ` | ${escE(tx.memo)}` : ''}</div>
         </div>
@@ -2160,6 +2195,7 @@ function renderExpRecentLogs() {
       document.getElementById('expEditBanner').style.display = 'none';
       closeExpCancelPanel();
       if (typeof closeExpProxySettlePanel === 'function') closeExpProxySettlePanel();
+      if (typeof closeExpCashbackPanel === 'function') closeExpCashbackPanel();
       document.getElementById('expCancelEditBtn').style.display = 'none';
       document.getElementById('expSubmitBtn').textContent = '내역 저장하기';
       setExpDateValue(getTodayISO());
@@ -2207,32 +2243,45 @@ function renderExpRecentLogs() {
       e.stopPropagation();
       const id = btn.dataset.delExptx;
       const tx = (state.expenseTransactions || []).find(t => t.id === id);
+      const linkedCbForDel = (tx && typeof getLinkedCashbacksForExp === 'function') ? getLinkedCashbacksForExp(tx) : [];
       const executeDelete = () => {
         if (tx) applyExpenseTransactionDelta(tx, -1);
+        if (tx && linkedCbForDel.length && typeof deleteExpCheckCardCashback === 'function') {
+          deleteExpCheckCardCashback(tx, true);
+        }
         state.expenseTransactions = state.expenseTransactions.filter(t => t.id !== id);
         if (tx) recomputeCurBillCardBenefits(tx.payType, tx.payInst, tx.payProd, (tx.date || '').slice(0, 7));
         if (editingExpTxId === id) resetExpEditMode();
-        recomputeCardInstallmentDebt();
-        if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
-        if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
-        if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
-        if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
+        if (typeof recomputeAllDerivedLedgers === 'function') {
+          recomputeAllDerivedLedgers();
+        } else {
+          recomputeCardInstallmentDebt();
+          if (typeof recomputePaymentCardHistoryFromLedger === 'function') recomputePaymentCardHistoryFromLedger();
+          if (typeof recomputeNonSecAssetDetails === 'function') recomputeNonSecAssetDetails();
+          if (typeof recomputeSecuritiesFromLedger === 'function') recomputeSecuritiesFromLedger();
+          if (typeof syncPastMonthsAssetAndDebtHistory === 'function') syncPastMonthsAssetAndDebtHistory();
+        }
         saveState();
         renderAll();
-        showToast('지출 내역이 삭제되었습니다.');
+        showToast(linkedCbForDel.length ? '지출 내역과 연동된 캐시백 입금이 함께 삭제되었습니다.' : '지출 내역이 삭제되었습니다.');
       };
       if (tx && typeof openDeleteConfirmModal === 'function') {
         const instPart = (Number(tx.installment) || 1) > 1 ? ` (${tx.installment}개월 할부)` : '';
+        const delRows = [
+          { label: '날짜', value: tx.date || '-' },
+          { label: '금액', value: `-${fmtNum(tx.netAmount ?? tx.amount)}원${instPart}`, highlight: true },
+          { label: '카드사 · 상품명', value: `${tx.payInst || ''} · ${tx.payProd || ''}${tx.payType ? ` (${tx.payType})` : ''}`.trim() },
+          { label: '분류', value: [tx.cat1, tx.cat2, tx.cat3].filter(Boolean).join(' › ') },
+          { label: '적요 (메모)', value: (tx.memo || '').trim() || '-' }
+        ];
+        if (linkedCbForDel.length) {
+          const cbSumDel = linkedCbForDel.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+          delRows.push({ label: '연동 캐시백 입금', value: `+${fmtNum(cbSumDel)}원 (함께 삭제 및 잔고 복원)` });
+        }
         openDeleteConfirmModal({
           tag: '지출 삭제',
           title: '지출 내역을 삭제할까요?',
-          rows: [
-            { label: '날짜', value: tx.date || '-' },
-            { label: '금액', value: `-${fmtNum(tx.netAmount ?? tx.amount)}원${instPart}`, highlight: true },
-            { label: '카드사 · 상품명', value: `${tx.payInst || ''} · ${tx.payProd || ''}${tx.payType ? ` (${tx.payType})` : ''}`.trim() },
-            { label: '분류', value: [tx.cat1, tx.cat2, tx.cat3].filter(Boolean).join(' › ') },
-            { label: '적요 (메모)', value: (tx.memo || '').trim() || '-' }
-          ]
+          rows: delRows
         }, executeDelete);
       } else {
         executeDelete();
@@ -2760,6 +2809,7 @@ function openExpProxySettlePanel(tx) {
   }
 
   closeExpCancelPanel();
+  if (typeof closeExpCashbackPanel === 'function') closeExpCashbackPanel();
   ensureProxySettleIncomeSubcat();
   panel.style.display = '';
 
@@ -3065,5 +3115,225 @@ if (expApplyProxySettleBtnEl) {
 
     const acctToast = payoutBank ? ` → ${payoutBank} ${payoutAcct}` : '';
     showToast(`대리결제 정산 완료: ${actionSummary} · 결제정산 +${fmtNum(settleAmt)}원${acctToast}`, { duration: 4200 });
+  });
+}
+
+
+/* ================= CHECK CARD CASHBACK PANEL UI (v37.69 · 건별 캐시백 입금 연동) ================= */
+function setExpCashbackDateValue(iso) {
+  const val = iso || getTodayISO();
+  const vEl = document.getElementById('expCashbackDateVal');
+  const dEl = document.getElementById('expCashbackDateDisplay');
+  if (vEl) vEl.value = val;
+  if (dEl) dEl.textContent = formatCompactDateDisplay(val);
+  updateExpCashbackPreview();
+}
+
+function updateExpCashbackPreview() {
+  const box = document.getElementById('expCashbackPreviewTxt');
+  if (!box || !editingExpTxId) return;
+  const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+  if (!tx) return;
+
+  const cbAmt = Math.round(Math.max(0, parseNum(document.getElementById('expCashbackAmtInput')?.value) || 0));
+  const cbDate = document.getElementById('expCashbackDateVal')?.value || getTodayISO();
+  const acctVal = (document.getElementById('expCashbackAcctSel')?.value || '').trim();
+  const [bName, aName] = acctVal ? acctVal.split('|') : ['', ''];
+  const escC = s => (typeof escapeHtml === 'function' ? escapeHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+
+  if (!(cbAmt > 0)) {
+    box.innerHTML = `<span style="color:var(--col-expense);">캐시백 실입금액을 1원 이상 입력하세요.</span>`;
+    return;
+  }
+
+  let acctLine = '입금 계좌 미지정 (수입 [카드캐시백]만 기록)';
+  if (bName && aName) {
+    const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(bName, aName) : null;
+    if (live) {
+      const existing = typeof getLinkedCashbacksForExp === 'function' ? (getLinkedCashbacksForExp(tx)[0] || null) : null;
+      const sameAcctPrev = (existing && existing.bank === bName && existing.account === aName) ? (Number(existing.amount) || 0) : 0;
+      const nextBal = live.balance - sameAcctPrev + cbAmt;
+      acctLine = `${escC(bName)} ${escC(aName)} 잔고 ${fmtNum(live.balance)}원 → <strong style="color:var(--col-income);">${fmtNum(nextBal)}원</strong>`;
+    } else {
+      acctLine = `${escC(bName)} ${escC(aName)} 계좌 연동 (기준점 미설정)`;
+    }
+  }
+  const uName = tx.user || (state.users && state.users[0] && state.users[0].name) || '본인';
+  box.innerHTML = `
+    <div><strong>[카드캐시백 입금]</strong> ${escC(cbDate)} · 양도·기타소득 › 카드캐시백 <strong style="color:var(--col-income);">+${fmtNum(cbAmt)}원</strong> (${escC(uName)} · 연말정산 제외)</div>
+    <div style="margin-top:3px;"><strong>[계좌 잔고 연동]</strong> ${acctLine}</div>
+  `;
+}
+
+function openExpCashbackPanel(tx) {
+  const panel = document.getElementById('expCashbackPanel');
+  if (!panel || !tx) return;
+  if (tx.payType !== '체크카드') {
+    showToast('체크카드 지출 내역만 캐시백 입금 처리가 가능합니다.');
+    return;
+  }
+  if (tx.isVoucherCharge) {
+    showToast('상품권·선불 충전 내역은 캐시백 입금 대상이 아닙니다.');
+    return;
+  }
+  const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false, isFullCancel: false };
+  if (cInfo.isFullCancel) {
+    showToast('전액 결제취소된 내역은 캐시백 입금할 수 없습니다.');
+    return;
+  }
+
+  closeExpCancelPanel();
+  if (typeof closeExpProxySettlePanel === 'function') closeExpProxySettlePanel();
+  if (typeof ensureCheckCardCashbackIncomeSubcat === 'function') ensureCheckCardCashbackIncomeSubcat();
+  panel.style.display = '';
+
+  const escC = s => (typeof escapeHtml === 'function' ? escapeHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
+  const linked = typeof getLinkedCashbacksForExp === 'function' ? getLinkedCashbacksForExp(tx) : [];
+  const existing = linked[0] || null;
+  const usageYM = (tx.date || '').slice(0, 7);
+  const monthlyCb = typeof findMonthlyCheckCardCashbackTx === 'function'
+    ? findMonthlyCheckCardCashbackTx(tx.payInst, tx.payProd, usageYM)
+    : null;
+
+  const titleEl = document.getElementById('expCashbackPanelTitle');
+  if (titleEl) {
+    titleEl.textContent = existing
+      ? `💰 체크카드 캐시백 완료 (${existing.date} · +${fmtNum(existing.amount)}원)`
+      : `💰 체크카드 캐시백 입금 (${tx.payInst || ''} ${tx.payProd || ''})`;
+  }
+
+  const existBox = document.getElementById('expCashbackExistingBox');
+  if (existBox) {
+    const notes = [];
+    if (existing) {
+      notes.push(`<strong style="color:var(--col-asset);">✓ 캐시백 입금 완료:</strong> ${escC(existing.date)} · +${fmtNum(existing.amount)}원 (${escC(existing.bank ? `${existing.bank} ${existing.account}` : '계좌미지정')})`);
+    }
+    if (monthlyCb) {
+      notes.push(`<span style="color:#d97706; font-weight:700;">※ ${escC(usageYM)} 월별 일괄 캐시백(+${fmtNum(monthlyCb.amount)}원 · ${escC(monthlyCb.date)})이 이미 등록되어 있습니다. 중복 입금에 유의하세요.</span>`);
+    }
+    if (notes.length) {
+      existBox.style.display = '';
+      existBox.innerHTML = notes.join('<br>');
+    } else {
+      existBox.style.display = 'none';
+      existBox.innerHTML = '';
+    }
+  }
+
+  const acctSel = document.getElementById('expCashbackAcctSel');
+  if (acctSel) {
+    const liqAccts = typeof getRegisteredLiquidAccounts === 'function' ? getRegisteredLiquidAccounts(true) : [];
+    const defAcct = existing
+      ? { bank: existing.bank || '', account: existing.account || '' }
+      : (typeof getDefaultCheckCashbackAccount === 'function' ? getDefaultCheckCashbackAccount(tx.payInst, tx.payProd) : { bank: '', account: '' });
+    const defVal = (defAcct.bank && defAcct.account) ? `${defAcct.bank}|${defAcct.account}` : '';
+    acctSel.innerHTML = `<option value="">입금 계좌 미지정 (수입만 기록)</option>` + liqAccts.map(a => {
+      const val = `${a.bank}|${a.account}`;
+      const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
+      const balTxt = live ? ` (잔고 ${fmtNum(live.balance)}원)` : '';
+      return `<option value="${escC(val)}"${val === defVal ? ' selected' : ''}>${escC(a.bank)} · ${escC(a.account)}${a.isSecurities ? ' [CMA]' : ''}${balTxt}</option>`;
+    }).join('');
+  }
+
+  const undoBtn = document.getElementById('expUndoCashbackBtn');
+  if (undoBtn) undoBtn.style.display = existing ? '' : 'none';
+  const applyBtn = document.getElementById('expApplyCashbackBtn');
+  if (applyBtn) applyBtn.textContent = existing ? '캐시백 수정' : '캐시백 입금 반영';
+
+  const defaultAmt = existing
+    ? (Number(existing.amount) || 0)
+    : Math.max(0, (Number(tx.benefit) || 0) - (cInfo.isCancelled ? (Number(cInfo.cancelBenefit) || 0) : 0));
+  setCommaVal('expCashbackAmtInput', defaultAmt > 0 ? defaultAmt : '', false);
+  const memoInp = document.getElementById('expCashbackMemoInput');
+  if (memoInp) memoInp.value = existing ? (existing.memo || '') : '';
+  setExpCashbackDateValue(existing ? existing.date : getTodayISO());
+}
+
+function closeExpCashbackPanel() {
+  const panel = document.getElementById('expCashbackPanel');
+  if (panel) panel.style.display = 'none';
+}
+
+const expToggleCashbackBtnEl = document.getElementById('expToggleCashbackBtn');
+if (expToggleCashbackBtnEl) {
+  expToggleCashbackBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+    if (!tx) return;
+    const panel = document.getElementById('expCashbackPanel');
+    if (panel && panel.style.display !== 'none') closeExpCashbackPanel();
+    else openExpCashbackPanel(tx);
+  });
+}
+
+const expCloseCashbackBtnEl = document.getElementById('expCloseCashbackBtn');
+if (expCloseCashbackBtnEl) expCloseCashbackBtnEl.addEventListener('click', closeExpCashbackPanel);
+
+const expCashbackDateBtnEl = document.getElementById('expCashbackDateBtn');
+if (expCashbackDateBtnEl) {
+  expCashbackDateBtnEl.addEventListener('click', () => {
+    const cur = document.getElementById('expCashbackDateVal')?.value || getTodayISO();
+    openFullDatePicker(cur, iso => setExpCashbackDateValue(iso));
+  });
+}
+const expCashbackDateTodayBtnEl = document.getElementById('expCashbackDateTodayBtn');
+if (expCashbackDateTodayBtnEl) expCashbackDateTodayBtnEl.addEventListener('click', () => setExpCashbackDateValue(getTodayISO()));
+
+const expCashbackAutoAmtBtnEl = document.getElementById('expCashbackAutoAmtBtn');
+if (expCashbackAutoAmtBtnEl) {
+  expCashbackAutoAmtBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+    if (!tx) return;
+    const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false, cancelBenefit: 0 };
+    const autoAmt = Math.max(0, (Number(tx.benefit) || 0) - (cInfo.isCancelled ? (Number(cInfo.cancelBenefit) || 0) : 0));
+    setCommaVal('expCashbackAmtInput', autoAmt > 0 ? autoAmt : '', false);
+    updateExpCashbackPreview();
+  });
+}
+
+['expCashbackAmtInput', 'expCashbackAcctSel'].forEach(elId => {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.addEventListener(elId === 'expCashbackAmtInput' ? 'input' : 'change', updateExpCashbackPreview);
+});
+
+const expApplyCashbackBtnEl = document.getElementById('expApplyCashbackBtn');
+if (expApplyCashbackBtnEl) {
+  expApplyCashbackBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+    if (!tx) return;
+    const cbAmt = Math.round(Math.max(0, parseNum(document.getElementById('expCashbackAmtInput')?.value) || 0));
+    if (!(cbAmt > 0)) {
+      showToast('캐시백 실입금액을 1원 이상 입력하세요.');
+      return;
+    }
+    const cbDate = document.getElementById('expCashbackDateVal')?.value || getTodayISO();
+    const acctVal = (document.getElementById('expCashbackAcctSel')?.value || '').trim();
+    const [bName, aName] = acctVal ? acctVal.split('|') : ['', ''];
+    const memoVal = String(document.getElementById('expCashbackMemoInput')?.value || '').trim();
+
+    if (typeof saveExpCheckCardCashback === 'function') {
+      saveExpCheckCardCashback({ expTx: tx, date: cbDate, bank: bName, account: aName, amount: cbAmt, memo: memoVal });
+    }
+    resetExpEditMode();
+    renderAll();
+    const acctMsg = bName ? ` → ${bName} ${aName}` : '';
+    showToast(`체크카드 캐시백 +${fmtNum(cbAmt)}원 입금${acctMsg} 반영 완료`, { duration: 3600 });
+  });
+}
+
+const expUndoCashbackBtnEl = document.getElementById('expUndoCashbackBtn');
+if (expUndoCashbackBtnEl) {
+  expUndoCashbackBtnEl.addEventListener('click', () => {
+    if (!editingExpTxId) return;
+    const tx = (state.expenseTransactions || []).find(t => t.id === editingExpTxId);
+    if (!tx) return;
+    if (typeof deleteExpCheckCardCashback === 'function' && deleteExpCheckCardCashback(tx)) {
+      resetExpEditMode();
+      renderAll();
+      showToast('체크카드 캐시백 입금이 취소되고 계좌 잔고가 복원되었습니다.');
+    }
   });
 }

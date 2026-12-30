@@ -2028,6 +2028,38 @@ function isPrevBillPerfBasis(prodOrBasis) {
   return b === 'cur_bill' || b === 'prev_bill';
 }
 
+function resolveExpenseBenefitType(tx) {
+  if (!tx) return 'discount';
+  const inst = (state.paymentHierarchy || []).find(i => i && i.name === tx.payInst);
+  if (!inst) return 'discount';
+  const method = (inst.methods || []).find(m => m && m.name === tx.payType);
+  if (!method) return 'discount';
+  const prod = (method.products || []).find(p => p && p.name === tx.payProd);
+  if (!prod) return 'discount';
+  const prodBType = prod.benefitType === 'point' ? 'point' : 'discount';
+  const bcs = Array.isArray(prod.benefitCategories) ? prod.benefitCategories : [];
+  if (!bcs.length) return prodBType;
+
+  const candidates = (tx.isOverseas ? ['해외결제'] : []).concat([tx.cat3, tx.cat2, tx.cat1].filter(Boolean));
+  for (const target of candidates) {
+    for (const bc of bcs) {
+      const expTargets = Array.isArray(bc.expenseTargets) ? bc.expenseTargets : [];
+      if (expTargets.includes(target) || (Array.isArray(bc.areas) && bc.areas.some(a => a && a.name === target))) {
+        return bc.benefitType === 'point' ? 'point' : (bc.benefitType === 'discount' ? 'discount' : prodBType);
+      }
+    }
+  }
+  for (const bc of bcs) {
+    const expTargets = Array.isArray(bc.expenseTargets) ? bc.expenseTargets : [];
+    const areas = Array.isArray(bc.areas) ? bc.areas : [];
+    const hasWild = areas.some(a => a && (a.name === '전가맹점/기타' || a.name === '국내외 전가맹점' || a.name === '전체'));
+    if (expTargets.length === 0 || hasWild) {
+      return bc.benefitType === 'point' ? 'point' : (bc.benefitType === 'discount' ? 'discount' : prodBType);
+    }
+  }
+  return prodBType;
+}
+
 function getExpenseBillingMonthOffset(tx) {
   // 모든 신용카드는 1일~말일 사용액이 익월(+1개월) 청구, 체크카드·현금은 당월(0개월) 즉시 결제
   return (tx && tx.payType === '신용카드') ? 1 : 0;
@@ -2149,12 +2181,64 @@ function getExpenseMonthlyEffects(tx) {
 
   } // end if (!tx.isOnnuriPay)
 
-  // 5) 전월 회수실적용 월별 청구(회수) 금액 (실적포함 거래의 billByYM 사용 · 온누리차감 시 perfByYM 반영)
+  // 5) 전월 회수실적용 월별 청구(회수) 금액 (할인 전 원금 기준 billByYM 사용 · 온누리차감 시 perfByYM 반영)
   if (tx.includePerf !== false) {
     const perfSrcMap = tx.isOnnuriPay ? perfByYM : billByYM;
     Object.entries(perfSrcMap).forEach(([mk, amt]) => {
       if (amt) addMap(billPerfByYM, mk, amt);
     });
+  }
+
+  // 6) v37.69: 신용카드 청구할인(discount) 혜택은 실제 월별 청구금액(billByYM)에서 차감 (적립·체크카드 캐시백 제외)
+  if (!tx.isOnnuriPay && tx.payType === '신용카드' && ben > 0 && resolveExpenseBenefitType(tx) === 'discount') {
+    const firstMo = shiftYM(ty, tm, billOffset);
+    const firstBillYM = ymKey(firstMo.y, firstMo.m);
+    const applyBillDiscAcross = (discAmt, stopBeforeYM = '') => {
+      let rem = Math.max(0, Math.round(discAmt));
+      let applied = 0;
+      if (!(rem > 0)) return 0;
+      for (let i = 0; i < instM && rem > 0; i++) {
+        const mo = shiftYM(ty, tm, i + billOffset);
+        const mk = ymKey(mo.y, mo.m);
+        if (stopBeforeYM && mk >= stopBeforeYM) break;
+        const curVal = Number(billByYM[mk]) || 0;
+        if (curVal <= 0) continue;
+        const cut = Math.min(curVal, rem);
+        addMap(billByYM, mk, -cut);
+        rem -= cut;
+        applied += cut;
+      }
+      if (rem > 0 && (!stopBeforeYM || firstBillYM < stopBeforeYM)) {
+        addMap(billByYM, firstBillYM, -rem);
+        applied += rem;
+      }
+      return applied;
+    };
+
+    if (!cInfo.isCancelled || !cInfo.cancelYM) {
+      applyBillDiscAcross(Math.min(net, ben));
+    } else if (cInfo.isFullCancel) {
+      if (cInfo.cancelYM > txYM) {
+        const [cy, cm] = cInfo.cancelYM.split('-').map(Number);
+        const cBillMo = shiftYM(cy, cm, billOffset);
+        const cBillYM = ymKey(cBillMo.y, cBillMo.m);
+        const appliedDisc = applyBillDiscAcross(Math.min(net, ben), cBillYM);
+        if (appliedDisc > 0) addMap(billByYM, cBillYM, appliedDisc);
+      }
+    } else {
+      if (cInfo.cancelYM <= txYM) {
+        const effNet = Math.max(0, net - cInfo.cancelAmount);
+        const effBen = Math.min(effNet, Math.max(0, ben - cInfo.cancelBenefit));
+        if (effBen > 0) applyBillDiscAcross(effBen);
+      } else {
+        const [cy, cm] = cInfo.cancelYM.split('-').map(Number);
+        const cBillMo = shiftYM(cy, cm, billOffset);
+        const cBillYM = ymKey(cBillMo.y, cBillMo.m);
+        const appliedDisc = applyBillDiscAcross(Math.min(net, ben));
+        const restoreDisc = Math.min(appliedDisc, Math.max(0, Number(cInfo.cancelBenefit) || 0));
+        if (restoreDisc > 0) addMap(billByYM, cBillYM, restoreDisc);
+      }
+    }
   }
 
   return { catByYM, billByYM, perfByYM, billPerfByYM, benByYM };
@@ -3293,6 +3377,236 @@ function deleteCardBillPayment(cardInst, billYM) {
   if (state.assetTransactions.length !== beforeLen) {
     recomputeAllDerivedLedgers();
     saveState();
+    return true;
+  }
+  return false;
+}
+
+/* ================= CHECK CARD CASHBACK LEDGER HELPERS (v37.69) ================= */
+const LAST_CHECK_CASHBACK_ACCT_KEY = 'smartview_last_check_cashback_acct';
+
+function ensureCheckCardCashbackIncomeSubcat() {
+  if (!state || !state.categories || !Array.isArray(state.categories.income)) return;
+  const capIncCat = state.categories.income.find(c => c && (c.id === 'inc_4' || c.name === '양도·기타소득'));
+  if (!capIncCat) return;
+  if (!Array.isArray(capIncCat.subcategories)) capIncCat.subcategories = [];
+  if (!capIncCat.subcategories.some(m => m && m.name === '카드캐시백')) {
+    const etcAt = capIncCat.subcategories.findIndex(m => m && m.name === '기타/중고거래');
+    const subObj = { id: `mid_cbk_${Date.now().toString(36)}`, name: '카드캐시백', items: [] };
+    if (etcAt >= 0) capIncCat.subcategories.splice(etcAt, 0, subObj);
+    else capIncCat.subcategories.push(subObj);
+  }
+}
+
+function getDefaultCheckCashbackAccount(cardInst = '', cardProd = '') {
+  const cbTxs = (state.incomeTransactions || [])
+    .filter(tx => tx && tx.isCheckCardCashback && tx.bank && tx.account)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0) - (a.createdAt || 0));
+  if (cardInst && cardProd) {
+    const exact = cbTxs.find(tx => tx.cashbackCardInst === cardInst && tx.cashbackCardProd === cardProd);
+    if (exact) return { bank: exact.bank, account: exact.account };
+  }
+  if (cardInst) {
+    const sameInst = cbTxs.find(tx => tx.cashbackCardInst === cardInst);
+    if (sameInst) return { bank: sameInst.bank, account: sameInst.account };
+  }
+  if (cbTxs.length) return { bank: cbTxs[0].bank, account: cbTxs[0].account };
+  try {
+    const saved = localStorage.getItem(LAST_CHECK_CASHBACK_ACCT_KEY) || '';
+    if (saved && saved.includes('|')) {
+      const [b, a] = saved.split('|');
+      if (b && a) return { bank: b, account: a };
+    }
+  } catch (e) {}
+  const accts = typeof getRegisteredLiquidAccounts === 'function' ? getRegisteredLiquidAccounts(true) : [];
+  const sameBank = cardInst ? accts.find(a => !a.isSecurities && a.bank && a.bank.slice(0, 2) === cardInst.slice(0, 2)) : null;
+  if (sameBank) return { bank: sameBank.bank, account: sameBank.account };
+  const bankFirst = accts.find(a => a.bank !== '현금' && !a.isSecurities) || accts[0];
+  return bankFirst ? { bank: bankFirst.bank, account: bankFirst.account } : { bank: '', account: '' };
+}
+
+function getLinkedCashbacksForExp(tx) {
+  if (!tx || !tx.id) return [];
+  return (state.incomeTransactions || []).filter(it =>
+    it && it.isCheckCardCashback && it.sourceCashbackExpId === tx.id
+  );
+}
+
+function findMonthlyCheckCardCashbackTx(cardInst, cardProd, usageYM) {
+  if (!cardInst || !cardProd || !usageYM) return null;
+  return (state.incomeTransactions || []).find(it =>
+    it && it.isCheckCardCashback && it.isMonthlyCheckCardCashback &&
+    it.cashbackCardInst === cardInst && it.cashbackCardProd === cardProd && it.cashbackUsageYM === usageYM
+  ) || null;
+}
+
+function getCheckCardCashbackStatusForMonth(cardInst, cardProd, usageYM) {
+  const allList = (state.incomeTransactions || []).filter(it =>
+    it && it.isCheckCardCashback &&
+    it.cashbackCardInst === cardInst && it.cashbackCardProd === cardProd && it.cashbackUsageYM === usageYM
+  );
+  const monthlyTx = allList.find(it => it.isMonthlyCheckCardCashback) || null;
+  const perTxList = allList.filter(it => !it.isMonthlyCheckCardCashback);
+  const perTxTotal = perTxList.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+  const monthlyTotal = monthlyTx ? (Number(monthlyTx.amount) || 0) : 0;
+  return {
+    monthlyTx,
+    perTxList,
+    perTxTotal,
+    monthlyTotal,
+    totalReceived: perTxTotal + monthlyTotal,
+    allList
+  };
+}
+
+function saveExpCheckCardCashback({ expTx, date, bank, account, amount, memo = '' }) {
+  const amt = Math.round(Math.max(0, Number(amount) || 0));
+  if (!expTx || !expTx.id || !(amt > 0)) return null;
+  ensureCheckCardCashbackIncomeSubcat();
+  if (!Array.isArray(state.incomeTransactions)) state.incomeTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const cbDate = date || getTodayISO();
+  const usageYM = (expTx.date || '').slice(0, 7) || cbDate.slice(0, 7);
+  const baseLabel = String(expTx.memo || '').trim() || [expTx.cat2, expTx.cat3].filter(Boolean).join(' ') || expTx.cat1 || '체크카드';
+  const finalMemo = String(memo || '').trim() || `[체크카드 캐시백] ${expTx.payInst || ''} ${expTx.payProd || ''} · ${baseLabel}`.trim();
+
+  if (bank && account) {
+    try { localStorage.setItem(LAST_CHECK_CASHBACK_ACCT_KEY, `${bank}|${account}`); } catch (e) {}
+  }
+
+  const existing = getLinkedCashbacksForExp(expTx)[0] || null;
+  let savedInc = existing;
+  if (existing) {
+    existing.date = cbDate;
+    existing.user = expTx.user || existing.user || primaryUser;
+    existing.cat1 = '양도·기타소득';
+    existing.cat2 = '카드캐시백';
+    existing.bank = bank || '';
+    existing.account = account || '';
+    existing.amount = amt;
+    existing.includeTax = false;
+    existing.cashbackCardInst = expTx.payInst || '';
+    existing.cashbackCardProd = expTx.payProd || '';
+    existing.cashbackUsageYM = usageYM;
+    existing.memo = finalMemo;
+    existing.updatedAt = Date.now();
+  } else {
+    savedInc = {
+      id: `itx_cbk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      date: cbDate,
+      user: expTx.user || primaryUser,
+      cat1: '양도·기타소득',
+      cat2: '카드캐시백',
+      bank: bank || '',
+      account: account || '',
+      amount: amt,
+      includeTax: false,
+      isCheckCardCashback: true,
+      isMonthlyCheckCardCashback: false,
+      sourceCashbackExpId: expTx.id,
+      cashbackCardInst: expTx.payInst || '',
+      cashbackCardProd: expTx.payProd || '',
+      cashbackUsageYM: usageYM,
+      memo: finalMemo,
+      createdAt: Date.now()
+    };
+    state.incomeTransactions.push(savedInc);
+  }
+
+  expTx.isCashbackSettled = true;
+  expTx.cashbackDate = cbDate;
+  expTx.cashbackAmount = amt;
+  expTx.cashbackIncomeId = savedInc.id;
+
+  recomputeAllDerivedLedgers();
+  if (typeof flushSaveState === 'function') flushSaveState({ forceToast: false });
+  else saveState();
+  return savedInc;
+}
+
+function deleteExpCheckCardCashback(expTx, skipRecompute = false) {
+  if (!expTx || !expTx.id) return false;
+  const beforeLen = (state.incomeTransactions || []).length;
+  state.incomeTransactions = (state.incomeTransactions || []).filter(it =>
+    !(it && it.isCheckCardCashback && it.sourceCashbackExpId === expTx.id)
+  );
+  const removed = state.incomeTransactions.length !== beforeLen;
+  expTx.isCashbackSettled = false;
+  expTx.cashbackDate = '';
+  expTx.cashbackAmount = 0;
+  expTx.cashbackIncomeId = '';
+  if (removed && !skipRecompute) {
+    recomputeAllDerivedLedgers();
+    if (typeof flushSaveState === 'function') flushSaveState({ forceToast: false });
+    else saveState();
+  }
+  return removed;
+}
+
+function saveMonthlyCheckCardCashback({ cardInst, cardProd, usageYM, date, bank, account, amount, user = '', memo = '' }) {
+  const amt = Math.round(Math.max(0, Number(amount) || 0));
+  if (!cardInst || !cardProd || !usageYM || !(amt > 0)) return null;
+  ensureCheckCardCashbackIncomeSubcat();
+  if (!Array.isArray(state.incomeTransactions)) state.incomeTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const cbDate = date || getTodayISO();
+  const finalMemo = String(memo || '').trim() || `[체크카드 캐시백] ${cardInst} ${cardProd} (${usageYM} 사용분)`;
+
+  if (bank && account) {
+    try { localStorage.setItem(LAST_CHECK_CASHBACK_ACCT_KEY, `${bank}|${account}`); } catch (e) {}
+  }
+
+  const existing = findMonthlyCheckCardCashbackTx(cardInst, cardProd, usageYM);
+  let savedInc = existing;
+  if (existing) {
+    existing.date = cbDate;
+    existing.user = user || existing.user || primaryUser;
+    existing.cat1 = '양도·기타소득';
+    existing.cat2 = '카드캐시백';
+    existing.bank = bank || '';
+    existing.account = account || '';
+    existing.amount = amt;
+    existing.includeTax = false;
+    existing.memo = finalMemo;
+    existing.updatedAt = Date.now();
+  } else {
+    savedInc = {
+      id: `itx_cbkm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      date: cbDate,
+      user: user || primaryUser,
+      cat1: '양도·기타소득',
+      cat2: '카드캐시백',
+      bank: bank || '',
+      account: account || '',
+      amount: amt,
+      includeTax: false,
+      isCheckCardCashback: true,
+      isMonthlyCheckCardCashback: true,
+      cashbackCardInst: cardInst,
+      cashbackCardProd: cardProd,
+      cashbackUsageYM: usageYM,
+      memo: finalMemo,
+      createdAt: Date.now()
+    };
+    state.incomeTransactions.push(savedInc);
+  }
+
+  recomputeAllDerivedLedgers();
+  if (typeof flushSaveState === 'function') flushSaveState({ forceToast: false });
+  else saveState();
+  return savedInc;
+}
+
+function deleteMonthlyCheckCardCashback(cardInst, cardProd, usageYM) {
+  const beforeLen = (state.incomeTransactions || []).length;
+  state.incomeTransactions = (state.incomeTransactions || []).filter(it =>
+    !(it && it.isCheckCardCashback && it.isMonthlyCheckCardCashback &&
+      it.cashbackCardInst === cardInst && it.cashbackCardProd === cardProd && it.cashbackUsageYM === usageYM)
+  );
+  if (state.incomeTransactions.length !== beforeLen) {
+    recomputeAllDerivedLedgers();
+    if (typeof flushSaveState === 'function') flushSaveState({ forceToast: false });
+    else saveState();
     return true;
   }
   return false;
