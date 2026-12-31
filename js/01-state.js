@@ -1206,7 +1206,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.82'
+        appVersion: 'v37.83'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

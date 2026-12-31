@@ -535,17 +535,23 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       slot.actualSpendSum += amt;
     }
 
-    // Direct cash outflow (신용카드·상품권·포인트·외화계좌는 통장/CMA 직접출금 아님)
-    const isDirectCash = !tx.isOnnuriPay && (tx.payType === '체크카드' || tx.payType === '계좌이체' || tx.payType === '현금');
+    const chkLinked = (tx.payType === '체크카드' && typeof getCheckCardLinkedAccount === 'function')
+      ? getCheckCardLinkedAccount(tx.payInst, tx.payProd)
+      : null;
+    const isDirectCash = !tx.isOnnuriPay && (tx.payType === '계좌이체' || tx.payType === '현금' || (tx.payType === '체크카드' && tx.syncAccountBalance !== false));
     if (isDirectCash) {
+      const chkSub = tx.payType === '체크카드'
+        ? (chkLinked ? `체크연동 ${chkLinked.bank} ${chkLinked.account} (${tx.payInst} ${tx.payProd})` : `체크카드 · ${tx.payInst || ''} ${tx.payProd || ''} (연결계좌 미지정)`)
+        : `${tx.payType} · ${tx.payInst || ''} ${tx.payProd || ''}`.trim();
       const cfItem = {
         id: tx.id,
         date: tx.date,
         title: memoStr || tx.cat3 || tx.cat2 || tx.cat1 || '지출',
-        sub: `${tx.payType} · ${tx.payInst || ''} ${tx.payProd || ''}`.trim(),
+        sub: chkSub,
         amount: amt,
         kind: 'direct_exp',
-        isProjected: tx.date > todayIso
+        isProjected: tx.date > todayIso,
+        affectsCash: tx.payType === '체크카드' ? !!chkLinked : true
       };
       if (tx.date > todayIso) {
         if (cfLayerState.confirmed) { slot.projExpenses.push(cfItem); slot.projExpenseSum += amt; }

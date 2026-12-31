@@ -982,11 +982,25 @@ function updateExpBenefitAndPreview() {
   document.getElementById('expBenefitLabel').textContent = `${bTypeLabel} 혜택 (${metricPart}${capLabelNote}${svcShort})`;
 
   const isCardPay = pt === '신용카드' || pt === '체크카드';
+  const isCheckCard = pt === '체크카드';
   const instMonths = Number(document.getElementById('expInstVal').value) || 1;
   const monthlyPart = instMonths > 1 ? ` · 월 ${fmtNum(Math.round(netAmt / instMonths))}원 (${instMonths}개월${expInterestFree ? ' 무이자' : ''})` : '';
   const matchedPerfExcl = isCardPay ? findCardPerfExclusionMatch(pt, inst, prod, c1, c2, c3, expOverseas) : null;
   let nonCardBalTxt = '즉시결제';
-  if (!isCardPay) {
+  if (isCheckCard) {
+    const linkedChk = typeof getCheckCardLinkedAccount === 'function' ? getCheckCardLinkedAccount(inst, prod) : null;
+    if (linkedChk && typeof getLiveCashBalanceForAccount === 'function') {
+      const liveChk = getLiveCashBalanceForAccount(linkedChk.bank, linkedChk.account);
+      if (liveChk) {
+        const nextChk = liveChk.balance - netAmt;
+        nonCardBalTxt = `체크연동 ${linkedChk.bank} ${linkedChk.account} ${fmtNum(liveChk.balance)}원 → <strong style="color:${nextChk < 0 ? 'var(--col-expense)' : 'var(--col-teal)'};">${fmtNum(nextChk)}원</strong>`;
+      } else {
+        nonCardBalTxt = `체크연동 ${linkedChk.bank} ${linkedChk.account} (기준점 미설정)`;
+      }
+    } else {
+      nonCardBalTxt = '체크카드 · 연결계좌 미지정(설정에서 연결)';
+    }
+  } else if (!isCardPay) {
     if (!expSyncAccountBalance) {
       nonCardBalTxt = '즉시결제 · 잔고미연동';
     } else if (pt === '외화계좌' && typeof getLiveFxWallet === 'function') {
@@ -1020,11 +1034,12 @@ function updateExpBenefitAndPreview() {
       }
     }
   }
+  const cardPerfStatusTxt = expIncludePerf
+    ? (matchedPerfExcl ? '실적포함(수동)' : '실적포함')
+    : (matchedPerfExcl ? `<span style="color:var(--col-debt); font-weight:800;">실적제외(${matchedPerfExcl})</span>` : '실적제외');
   const perfTxt = !isCardPay
     ? nonCardBalTxt
-    : (expIncludePerf
-        ? (matchedPerfExcl ? '실적포함(수동)' : '실적포함')
-        : (matchedPerfExcl ? `<span style="color:var(--col-debt); font-weight:800;">실적제외(${matchedPerfExcl})</span>` : '실적제외'));
+    : (isCheckCard ? `${nonCardBalTxt} · ${cardPerfStatusTxt}` : cardPerfStatusTxt);
 
   const previewNotes = [];
   if (!isCardPay) {
@@ -2567,7 +2582,7 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
         ? { isOnnuriPay: true, onnuriVoucherGroup: oCtx.group, onnuriVoucherItem: oCtx.item, installment: 1, interestFree: false }
         : { isOnnuriPay: false, onnuriVoucherGroup: '', onnuriVoucherItem: '' };
     })(),
-    syncAccountBalance: (document.getElementById('expPayType').value !== '신용카드' && document.getElementById('expPayType').value !== '체크카드') ? expSyncAccountBalance : false,
+    syncAccountBalance: document.getElementById('expPayType').value === '신용카드' ? false : (document.getElementById('expPayType').value === '체크카드' ? true : expSyncAccountBalance),
     isVoucherCharge: expVoucherCharge,
     voucherGroup: expVoucherCharge ? ((document.getElementById('expVoucherGroupSel') && document.getElementById('expVoucherGroupSel').value) || '') : '',
     voucherItem: expVoucherCharge ? ((document.getElementById('expVoucherItemSel') && document.getElementById('expVoucherItemSel').value) || '') : '',

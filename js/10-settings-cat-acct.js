@@ -464,6 +464,8 @@ let acctSvcUseTierDiff = false;        // 혜택 서비스의 실적 구간별 �
 let acctSvcTierRulesMap = {};          // { [step]: { limit, rate, fixedAmount } }
 let acctCardPerfExcludedCats = new Set(); // Level 2 카드 상품 실적제외 카테고리
 let acctCardPerfExclPickerOpen = false;
+let acctCardLinkedBank = '';
+let acctCardLinkedAccount = '';
 const DEFAULT_PERF_EXCL_PRESET = ['해외결제', '상품권', '국세', '지방세', '과태료', '관리비', '연회비', '수수료', '연체료'];
 
 function getAcctModalLevel() {
@@ -1219,6 +1221,8 @@ function resetAcctModalEditState() {
   setAcctCardPerfBasisUI('prev_perf');
   setAcctCardRecUI('include');
   setAcctCardOnnuriUI(false);
+  acctCardLinkedBank = '';
+  acctCardLinkedAccount = '';
   setAcctSvcTierDiffUI(false);
 
   const inst = getActiveAcctInst();
@@ -1380,6 +1384,7 @@ function renderAccountSettingsModal() {
     captionEl.textContent = `카드사 통합한도 ${fmtNum(inst.creditLimit || 0)}원 · 카드 상품을 누르면 혜택(할인/적립) 서비스 설정으로 이동합니다.`;
     renderAcctCardTierLimitsEditor();
     renderAcctCardPerfExclPicker();
+    syncCheckCardLinkedAccountRowUI();
   } else if (level === 3 && !isCardMode) {
     nameLabel.textContent = `'${prod.name}' 계좌명`;
     nameInput.placeholder = '예: 중개형 ISA, 급여통장, 신용대출 계좌';
@@ -1711,6 +1716,8 @@ function renderAccountSettingsModal() {
         updateAcctProdTagPreviewAndChips();
       } else if (level === 2 && isCardMode) {
         document.getElementById('acctCardTypeSelect').value = target.cardType === '체크카드' ? '체크카드' : '신용카드';
+        acctCardLinkedBank = target.linkedBank || '';
+        acctCardLinkedAccount = target.linkedAccount || '';
         setAcctCardBenefitTypeUI(target.benefitType === 'point' ? 'point' : 'discount');
         setAcctCardPerfBasisUI(target.perfBasis === 'cur_bill' ? 'cur_bill' : 'prev_perf');
         const curRecOn = typeof isCardIncludedInRecommend === 'function'
@@ -1856,6 +1863,8 @@ document.querySelectorAll('#acctSvcBenefitTypeSeg .svc-seg-btn').forEach(btn => 
 document.querySelectorAll('#acctSvcCalcModeSeg .svc-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setAcctSvcCalcModeUI(btn.dataset.svcCmode));
 });
+const cardTypeSelEl10 = document.getElementById('acctCardTypeSelect');
+if (cardTypeSelEl10) cardTypeSelEl10.addEventListener('change', () => syncCheckCardLinkedAccountRowUI());
 document.getElementById('acctCardPerfInput').addEventListener('input', renderAcctCardTierLimitsEditor);
 document.getElementById('acctSvcTierDiffToggleBtn').addEventListener('click', () => setAcctSvcTierDiffUI(!acctSvcUseTierDiff));
 document.getElementById('acctCardPerfExclToggleBtn').addEventListener('click', () => {
@@ -1945,6 +1954,8 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
       showToast('이미 같은 이름의 카드 상품이 있습니다.'); return;
     }
     const cardType = document.getElementById('acctCardTypeSelect').value || '신용카드';
+    const linkedRaw = cardType === '체크카드' ? ((document.getElementById('acctCardLinkedAcctSel') && document.getElementById('acctCardLinkedAcctSel').value) || '') : '';
+    const [linkedBank, linkedAccount] = linkedRaw.includes('|') ? linkedRaw.split('|') : ['', ''];
     const benefitType = document.getElementById('acctCardBenefitTypeVal').value === 'point' ? 'point' : 'discount';
     const perfBasis = document.getElementById('acctCardPerfBasisVal').value === 'cur_bill' ? 'cur_bill' : 'prev_perf';
     const perfTiers = parsePerfTiersInput(document.getElementById('acctCardPerfInput').value, acctCardTierLimitsMap);
@@ -1961,6 +1972,8 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         const oldName = target.name;
         target.name = name;
         target.cardType = cardType;
+        target.linkedBank = linkedBank || '';
+        target.linkedAccount = linkedAccount || '';
         target.benefitType = benefitType;
         target.perfBasis = perfBasis;
         target.perfTiers = perfTiers;
@@ -1980,6 +1993,8 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         id: `cprod_${Date.now()}`,
         name,
         cardType,
+        linkedBank: linkedBank || '',
+        linkedAccount: linkedAccount || '',
         benefitType,
         perfBasis,
         noPerfTotalLimit,
@@ -2138,3 +2153,80 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
   renderAll();
   renderAccountSettingsModal();
 });
+
+
+function buildCheckCardLinkedAccountOptionsHtml(selBank = '', selAcct = '') {
+  const curVal = (selBank && selAcct) ? `${selBank}|${selAcct}` : '';
+  const list = [];
+  const seen = new Set();
+  const addOpt = (bank, acct, tag) => {
+    const b = String(bank || '').trim();
+    const a = String(acct || '').trim();
+    if (!b || !a) return;
+    const v = `${b}|${a}`;
+    if (seen.has(v)) return;
+    seen.add(v);
+    list.push({ v, label: `${b} · ${a}${tag ? ` [${tag}]` : ''}` });
+  };
+  if (typeof getRegisteredLiquidAccounts === 'function') {
+    getRegisteredLiquidAccounts(true).forEach(a => {
+      if (a.isSecurities && !/CMA/i.test(`${a.bank}|${a.account}`)) return;
+      addOpt(a.bank, a.account, a.isSecurities ? 'CMA' : '입출금');
+    });
+  }
+  (state.accountHierarchy || []).forEach(inst => {
+    if (!inst || inst.isCardCompany) return;
+    (inst.methods || []).forEach(m => {
+      (m.products || []).forEach(p => {
+        (p.accounts || []).forEach(acc => addOpt(inst.name, acc.name, /CMA/i.test(acc.name) ? 'CMA' : '입출금'));
+      });
+    });
+  });
+  return `<option value="">연결 계좌 미지정 (자동 매칭)</option>` + list.map(o =>
+    `<option value="${o.v.replace(/"/g, '&quot;')}"${o.v === curVal ? ' selected' : ''}>${escapeHtml(o.label)}</option>`
+  ).join('');
+}
+
+function syncCheckCardLinkedAccountRowUI() {
+  const cTypeEl = document.getElementById('acctCardTypeSelect');
+  const rowEl = document.getElementById('acctCardLinkedAcctRow');
+  const selEl = document.getElementById('acctCardLinkedAcctSel');
+  if (!rowEl) return;
+  const isCheck = cTypeEl && cTypeEl.value === '체크카드';
+  rowEl.style.display = isCheck ? 'flex' : 'none';
+  if (isCheck && selEl) {
+    selEl.innerHTML = buildCheckCardLinkedAccountOptionsHtml(acctCardLinkedBank, acctCardLinkedAccount);
+  }
+}
+
+(function initCheckCardLinkedAcctRowHook() {
+  if (typeof renderAccountSettingsModal !== 'function' || window._chkCardLinkedRowHooked) return;
+  window._chkCardLinkedRowHooked = true;
+  const _orig = renderAccountSettingsModal;
+  renderAccountSettingsModal = function() {
+    const res = _orig.apply(this, arguments);
+    const area = document.getElementById('acctCardProdArea');
+    if (area && !document.getElementById('acctCardLinkedAcctRow')) {
+      const row = document.createElement('div');
+      row.id = 'acctCardLinkedAcctRow';
+      row.style.cssText = 'display:none; align-items:center; gap:8px; flex-wrap:wrap; padding:7px 9px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px;';
+      row.innerHTML = `
+        <strong style="color:var(--col-teal); white-space:nowrap;">💳 연결 출금계좌(입출금·CMA)</strong>
+        <select id="acctCardLinkedAcctSel" style="flex:1; min-width:180px; padding:4px 7px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-size:11.5px;"></select>
+        <span style="font-size:10.5px; color:var(--text-muted);">결제 즉시 잔고 차감 &amp; 현금흐름 실지출 반영</span>
+      `;
+      area.parentNode.insertBefore(row, area.nextSibling);
+      const sel = row.querySelector('#acctCardLinkedAcctSel');
+      if (sel) {
+        sel.addEventListener('change', () => {
+          const v = sel.value || '';
+          const [b, a] = v.includes('|') ? v.split('|') : ['', ''];
+          acctCardLinkedBank = b || '';
+          acctCardLinkedAccount = a || '';
+        });
+      }
+    }
+    syncCheckCardLinkedAccountRowUI();
+    return res;
+  };
+})();
