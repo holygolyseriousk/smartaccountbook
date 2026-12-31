@@ -994,7 +994,7 @@ function getFireConfig() {
       ? Math.max(0, Math.round(Number(cfg.penSavNonTaxPrincipalManual)))
       : null,
     drawMode: cfg.drawMode === 'rate' ? 'rate' : 'priority',
-    lifeChartMode: cfg.lifeChartMode === 'buckets' ? 'buckets' : 'networth',
+    lifeChartMode: cfg.lifeChartMode === 'networth' ? 'networth' : 'buckets',
     showNpsInChart: cfg.showNpsInChart !== false,
     bucketsCollapsed: !!cfg.bucketsCollapsed,
     actualExpScope: cfg.actualExpScope === 'all' ? 'all' : 'self',
@@ -1127,6 +1127,181 @@ function projectPensionBucketsAndDividends(cfg, autoBuckets, dcNps, autoDivStats
     totalRetireAnnualDiv: Math.round(totalRetireAnnualDiv),
     autoRetireMonthlyDiv: Math.round(totalRetireAnnualDiv / 12),
     weightedRetireDivYield
+  };
+}
+
+/* ---- v37.80: 2020년~현재 과거 실적 계좌별 연말잔고 & 연간 근로소득 재구성 ---- */
+function buildFireHistoricalTimeline(cfg, autoBuckets) {
+  const curY = Number(state.currentYear) || new Date().getFullYear();
+  const curM = Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const startYear = Math.min(2020, curY);
+  const keys = FIRE_BUCKET_KEYS;
+
+  // 1) 연도별 실제 근로소득 (실수령) 집계 (2020 ~ curY)
+  const earnedByYear = {};
+  for (let yr = startYear; yr <= curY; yr++) earnedByYear[yr] = 0;
+
+  const incTxs = state.incomeTransactions || [];
+  incTxs.forEach(tx => {
+    if (!tx || tx.cat1 !== '근로소득' || !tx.date) return;
+    const yr = Number(String(tx.date).slice(0, 4));
+    if (yr >= startYear && yr <= curY) {
+      earnedByYear[yr] = (earnedByYear[yr] || 0) + Math.max(0, Number(tx.amount) || 0);
+    }
+  });
+
+  const wageCat = ((state.categories && state.categories.income) || []).find(c => c.name === '근로소득');
+  for (let yr = startYear; yr <= curY; yr++) {
+    if (earnedByYear[yr] <= 0 && wageCat && typeof getCatValue === 'function') {
+      let s = 0;
+      for (let mo = 1; mo <= 12; mo++) s += Math.max(0, Number(getCatValue(wageCat, yr, mo)) || 0);
+      if (s > 0) earnedByYear[yr] = Math.round(s);
+    }
+    if (earnedByYear[yr] <= 0 && Array.isArray(state.payrollRecords)) {
+      const pYr = state.payrollRecords.filter(p => p && String(p.payYM || p.payDate || '').startsWith(`${yr}-`));
+      if (pYr.length) {
+        earnedByYear[yr] = Math.round(pYr.reduce((s, p) => s + (Number(p.netPay) || Math.round((Number(p.grossPay) || 0) * 0.82)), 0));
+      }
+    }
+    earnedByYear[yr] = Math.round(earnedByYear[yr] || 0);
+  }
+
+  // 세전 연봉 -> 예상 실수령 환산비율 (실적과 2027~ 예측의 자연스러운 연결)
+  let netToGrossRatio = 0.82;
+  const curPayRecs = (state.payrollRecords || []).filter(p => p && String(p.payYM || p.payDate || '').startsWith(`${curY}-`) && Number(p.grossPay) > 0 && Number(p.netPay) > 0);
+  if (curPayRecs.length > 0) {
+    const gSum = curPayRecs.reduce((s, p) => s + Number(p.grossPay), 0);
+    const nSum = curPayRecs.reduce((s, p) => s + Number(p.netPay), 0);
+    if (gSum > 0) netToGrossRatio = Math.max(0.62, Math.min(0.96, nSum / gSum));
+  } else if (earnedByYear[curY] > 0 && cfg.baseSalary2026 > 0) {
+    const annEst = curM < 12 ? (earnedByYear[curY] * (12 / Math.max(1, curM))) : earnedByYear[curY];
+    netToGrossRatio = Math.max(0.62, Math.min(0.96, annEst / cfg.baseSalary2026));
+  }
+
+  // 2) 연도별(2020 ~ curY-1) 6개 계좌 연말 잔고 재구성 (secTransactions 단일 패스 리플레이)
+  const bucketBalByYear = {};
+  const emptyBuckets = () => {
+    const obj = {};
+    keys.forEach(k => { obj[k] = 0; });
+    return obj;
+  };
+
+  const secGroup = (state.assetDetails || []).find(g => g.catId === 'ast_sec');
+  const penGroup = (state.assetDetails || []).find(g => g.catId === 'ast_pen');
+  const cashByAcct = {};
+  const bucketOfAcct = {};
+  (state.investAccounts || []).forEach(acc => {
+    if (!acc) return;
+    const k = `${acc.institution}|${acc.account}`;
+    const bk = classifyPensionIsaBucketKey(acc.institution, acc.account, acc.groupCatId);
+    if (!bk) return;
+    bucketOfAcct[k] = bk;
+    cashByAcct[k] = Number(acc.baseCash) || 0;
+  });
+
+  const holdingMap = new Map();
+  const seedBase = (grp) => {
+    if (!grp) return;
+    (grp.baseItems || []).forEach(b => {
+      const bk = classifyPensionIsaBucketKey(b.institution, b.account, grp.catId);
+      if (!bk) return;
+      const hk = `${b.institution}|${b.account}|${b.name}`;
+      holdingMap.set(hk, {
+        bucket: bk,
+        qty: Number(b.qty) || 0,
+        avgPrice: Number(b.avgPrice) || 0,
+        lastPrice: Number(b.avgPrice) || Number(b.curPrice) || 0
+      });
+    });
+  };
+  seedBase(secGroup);
+  seedBase(penGroup);
+
+  const sortedTxs = (state.secTransactions || [])
+    .filter(tx => tx && tx.date)
+    .slice()
+    .sort((a, b) => (a.date !== b.date ? (a.date || '').localeCompare(b.date || '') : (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)));
+
+  const snapshotBuckets = () => {
+    const res = emptyBuckets();
+    Object.entries(cashByAcct).forEach(([ak, c]) => {
+      const bk = bucketOfAcct[ak];
+      if (bk && res[bk] !== undefined) res[bk] += Number(c) || 0;
+    });
+    holdingMap.forEach(h => {
+      if (h.qty > 1e-9 && res[h.bucket] !== undefined) {
+        const px = h.lastPrice > 0 ? h.lastPrice : h.avgPrice;
+        res[h.bucket] += h.qty * px;
+      }
+    });
+    keys.forEach(k => { res[k] = Math.max(0, Math.round(res[k])); });
+    return res;
+  };
+
+  let txIdx = 0;
+  for (let yr = startYear; yr < curY; yr++) {
+    const cutoff = `${yr}-12-31`;
+    while (txIdx < sortedTxs.length && String(sortedTxs[txIdx].date || '') <= cutoff) {
+      const tx = sortedTxs[txIdx++];
+      const ak = `${tx.institution}|${tx.account}`;
+      const bk = bucketOfAcct[ak] || classifyPensionIsaBucketKey(tx.institution, tx.account, tx.groupCatId);
+      if (!bk) continue;
+      bucketOfAcct[ak] = bk;
+      if (cashByAcct[ak] === undefined) cashByAcct[ak] = 0;
+
+      if (tx.txType === 'deposit' || tx.txType === 'dividend') {
+        cashByAcct[ak] += Number(tx.amount) || 0;
+      } else if (tx.txType === 'withdraw') {
+        cashByAcct[ak] -= Number(tx.amount) || 0;
+      } else if (tx.txType === 'buy' || tx.txType === 'sell') {
+        const hk = `${tx.institution}|${tx.account}|${tx.itemName}`;
+        const qty = Number(tx.qty) || 0;
+        const price = Number(tx.price) || 0;
+        const tradeAmt = Number(tx.amount) || Math.round(qty * price);
+        const fee = Number(tx.fee) || 0;
+        const tax = Number(tx.tax) || 0;
+        if (tx.txType === 'buy') {
+          const buyTot = tradeAmt + fee;
+          cashByAcct[ak] -= buyTot;
+          let h = holdingMap.get(hk);
+          if (!h) {
+            h = { bucket: bk, qty: 0, avgPrice: 0, lastPrice: price };
+            holdingMap.set(hk, h);
+          }
+          if (h.qty <= 0) {
+            h.qty = qty;
+            h.avgPrice = qty > 0 ? (buyTot / qty) : price;
+          } else {
+            const totCost = h.qty * h.avgPrice + buyTot;
+            h.qty += qty;
+            h.avgPrice = h.qty > 0 ? (totCost / h.qty) : price;
+          }
+          if (price > 0) h.lastPrice = price;
+        } else {
+          cashByAcct[ak] += Math.max(0, tradeAmt - fee - tax);
+          const h = holdingMap.get(hk);
+          if (h) {
+            h.qty = Math.max(0, h.qty - qty);
+            if (price > 0) h.lastPrice = price;
+            if (h.qty <= 1e-9) { h.qty = 0; h.avgPrice = 0; }
+          }
+        }
+      }
+    }
+    bucketBalByYear[yr] = snapshotBuckets();
+  }
+
+  // curY는 현재 실제 평가잔액(autoBuckets) 그대로 사용 (KPI·테이블과 100% 일치)
+  const curSnap = emptyBuckets();
+  keys.forEach(k => { curSnap[k] = Math.max(0, Math.round(Number(autoBuckets && autoBuckets[k]) || 0)); });
+  bucketBalByYear[curY] = curSnap;
+
+  return {
+    startYear,
+    curYear: curY,
+    earnedByYear,
+    bucketBalByYear,
+    netToGrossRatio
   };
 }
 
@@ -2134,6 +2309,7 @@ function runFullRetirementSimulation(curNetWorth, cfg, autoBuckets, dcNps, bucke
 let _lastFireModalCtx = null;
 let _fireChartSelectedKeys = []; // [] = 전체 6계좌 선택
 let _fireChartViewStyle = 'compare'; // 'compare' (개별 비교) | 'sum' (선택 합산)
+let _fireChartHorizon = 'focus'; // 'focus' (2020~은퇴+10년 · 기본) | 'all' (2020~기대수명 전체)
 let _fireViewModeOverride = 'auto';  // 'auto' | 'simple' | 'detail' (세션 전용: 기기 간 백업 충돌 방지)
 let _fireSimpleAiCardsOpen = false;  // 간편보기 AI 정량 진단 카드 4개 기본 접힘 (v37.29)
 let _fireDetailAiCardsOpen = true;   // 상세보기 AI 정량 진단 카드 4개 기본 펼침 (v37.29)
@@ -3043,23 +3219,31 @@ function renderGoalRetirementTabInner(container) {
   const showNpsBar = cfg.showNpsInChart !== false;
   const npsAnnualAmt = Math.max(0, Math.round(effNpsMonthly * 12));
 
-  const w = 640, h = isBucketsChart ? 236 : 215;
-  const lx = 52, rx = isBucketsChart ? 582 : 615, ty = 18, by = isBucketsChart ? 200 : 182;
-  const spanAge = Math.max(1, cfg.lifeExpectancy - cfg.curAge);
-  const mapX = (age) => lx + ((age - cfg.curAge) / spanAge) * (rx - lx);
-  const retX = mapX(cfg.retireAge);
-  const npsX = mapX(cfg.npsStartAge);
+  const histData = buildFireHistoricalTimeline(cfg, autoBuckets);
+  const curCalYear = histData.curYear;
+  const retireCalYear = curCalYear + Math.max(0, cfg.retireAge - cfg.curAge);
+  const npsCalYear = curCalYear + Math.max(0, cfg.npsStartAge - cfg.curAge);
+  const endCalYearAll = curCalYear + Math.max(1, cfg.lifeExpectancy - cfg.curAge);
+  const horizonMode = _fireChartHorizon === 'all' ? 'all' : 'focus';
+  const focusEndCalYear = Math.min(endCalYearAll, Math.max(retireCalYear + 10, curCalYear + 16));
 
-  const xLabels = [];
-  for (let a = cfg.curAge; a <= cfg.lifeExpectancy; a += 5) {
-    xLabels.push(`<text x="${mapX(a).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text-muted)">${a}세</text>`);
-  }
-
-  let lifeChartSvgInner = '';
+  let w = 640, h = 215;
+  let lifeChartSvgHtml = '';
   let lifeChartLegendHtml = '';
   let lifeChartSubFooterHtml = '';
+  let lifeChartRangeBtnsHtml = '';
 
   if (!isBucketsChart) {
+    const lx = 52, rx = 615, ty = 18, by = 182;
+    const spanAge = Math.max(1, cfg.lifeExpectancy - cfg.curAge);
+    const mapX = (age) => lx + ((age - cfg.curAge) / spanAge) * (rx - lx);
+    const retX = mapX(cfg.retireAge);
+    const npsX = mapX(cfg.npsStartAge);
+    const xLabels = [];
+    for (let a = cfg.curAge; a <= cfg.lifeExpectancy; a += 5) {
+      xLabels.push(`<text x="${mapX(a).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text-muted)">${a}세</text>`);
+    }
+
     const netRePts = (isReLinked && simReq.pts.some(p => p.netWithRe !== undefined))
       ? simReq.pts.map(p => ({ age: p.age, val: p.netWithRe }))
       : [];
@@ -3084,7 +3268,7 @@ function renderGoalRetirementTabInner(container) {
       <span style="color:var(--col-debt);">┆ ${cfg.retireAge}세 은퇴</span>
       <span style="color:var(--col-asset);">┆ ${cfg.npsStartAge}세 국민연금</span>
     `;
-    lifeChartSvgInner = `
+    const svgInner = `
       <line x1="${lx}" y1="${midY.toFixed(1)}" x2="${rx}" y2="${midY.toFixed(1)}" stroke="var(--border)" stroke-width="0.8" stroke-dasharray="2 3" />
       <line x1="${retX.toFixed(1)}" y1="${ty}" x2="${retX.toFixed(1)}" y2="${by}" stroke="var(--col-debt)" stroke-width="1.5" stroke-dasharray="4 3" />
       <line x1="${npsX.toFixed(1)}" y1="${ty}" x2="${npsX.toFixed(1)}" y2="${by}" stroke="var(--col-asset)" stroke-width="1.2" stroke-dasharray="3 3" />
@@ -3098,208 +3282,365 @@ function renderGoalRetirementTabInner(container) {
       <text x="${lx - 4}" y="${by}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">0원</text>
       ${xLabels.join('')}
     `;
+    lifeChartSvgHtml = `<svg viewBox="0 0 ${w} ${h}" style="width:100%; height:${isSimpleView ? '185px' : '220px'}; display:block;">${svgInner}</svg>`;
   } else {
-    const yearCount = traj.allSeries.length;
-    // 선택된 계좌들의 연도별 합산 시계열 계산
-    const combinedSeries = [];
+    // ================= OPTION B: X-AXIS SYNCHRONIZED 2-TIER FULL-WIDTH CHART (2020 ~ RETIREMENT ~ LIFE) =================
+    const startCalYear = histData.startYear;
+    const visEndYear = horizonMode === 'all' ? endCalYearAll : focusEndCalYear;
+    const trajByCalYear = new Map();
+    (traj.allSeries || []).forEach((pt, idx) => trajByCalYear.set(pt.calYear, idx));
+    const salGrowth = (Number(cfg.salaryGrowthPct) || 0) / 100;
+    const targetAnnualSpend = Math.max(0, Math.round(cfg.retireMonthlySpend * 12));
+    const npsBarCol = '#f59e0b';
+
+    // Build unified timeline from 2020 to endCalYearAll
+    const fullTimeline = [];
     let combDepletedAge = null;
     let combDepletedYear = null;
     let combHadFunds = false;
     let combRetireBal = 0;
     let combTotalDraw = 0;
-    for (let idx = 0; idx < yearCount; idx++) {
-      const refPt = traj.allSeries[idx];
-      let endBal = 0, draw = 0;
-      selectedKeys.forEach(k => {
-        const pt = traj.series[k] && traj.series[k][idx];
-        if (pt) {
-          endBal += pt.endBal || 0;
-          draw += pt.draw || 0;
-        }
-      });
-      if (endBal > 0) combHadFunds = true;
-      if (refPt.age === cfg.retireAge) combRetireBal = endBal;
-      if (refPt.age > cfg.retireAge) {
-        combTotalDraw += draw;
-        if (endBal <= 0 && combHadFunds && combDepletedAge === null) {
-          combDepletedAge = refPt.age;
-          combDepletedYear = refPt.calYear;
+
+    for (let yr = startCalYear; yr <= endCalYearAll; yr++) {
+      const age = cfg.curAge + (yr - curCalYear);
+      const isHist = yr <= curCalYear;
+      const isRet = yr > retireCalYear;
+      const balByK = {};
+      const drawByK = {};
+      let sumSelBal = 0;
+      let sumSelDraw = 0;
+      let rentIn = 0;
+      let loanPmt = 0;
+      let postSellRent = 0;
+
+      if (yr < curCalYear) {
+        const snapY = histData.bucketBalByYear[yr] || {};
+        FIRE_BUCKET_KEYS.forEach(k => {
+          balByK[k] = Math.max(0, Math.round(Number(snapY[k]) || 0));
+          drawByK[k] = 0;
+        });
+      } else {
+        const tIdx = trajByCalYear.get(yr);
+        const refAll = (tIdx !== undefined && traj.allSeries[tIdx]) ? traj.allSeries[tIdx] : null;
+        FIRE_BUCKET_KEYS.forEach(k => {
+          const pt = (tIdx !== undefined && traj.series[k]) ? traj.series[k][tIdx] : null;
+          balByK[k] = pt ? Math.max(0, Math.round(pt.endBal || 0)) : 0;
+          drawByK[k] = pt ? Math.max(0, Math.round(pt.draw || 0)) : 0;
+        });
+        if (refAll) {
+          rentIn = isReLinked ? Math.max(0, Number(refAll.netRent) || 0) : (isRet ? Math.round(effRent * 12) : 0);
+          loanPmt = Number(refAll.loanPmt) || 0;
+          postSellRent = Number(refAll.postSellRent) || 0;
         }
       }
-      combinedSeries.push({ age: refPt.age, calYear: refPt.calYear, endBal, draw });
+
+      selectedKeys.forEach(k => {
+        sumSelBal += balByK[k] || 0;
+        sumSelDraw += drawByK[k] || 0;
+      });
+      if (yr >= curCalYear) {
+        if (sumSelBal > 0) combHadFunds = true;
+        if (yr === retireCalYear) combRetireBal = sumSelBal;
+        if (isRet) {
+          combTotalDraw += sumSelDraw;
+          if (sumSelBal <= 0 && combHadFunds && combDepletedAge === null) {
+            combDepletedAge = age;
+            combDepletedYear = yr;
+          }
+        }
+      }
+
+      let earnedIn = 0;
+      let earnedGrossRef = 0;
+      if (!isRet) {
+        if (isHist) {
+          earnedIn = Math.max(0, Math.round(Number(histData.earnedByYear[yr]) || 0));
+        } else {
+          earnedGrossRef = Math.round(cfg.baseSalary2026 * Math.pow(1 + salGrowth, yr - curCalYear));
+          earnedIn = Math.round(earnedGrossRef * histData.netToGrossRatio);
+        }
+      }
+      const npsIn = (isRet && showNpsBar && age >= cfg.npsStartAge) ? npsAnnualAmt : 0;
+      const totalBarIn = isRet ? (sumSelDraw + rentIn + npsIn) : earnedIn;
+
+      fullTimeline.push({
+        year: yr,
+        age,
+        isHist,
+        isRet,
+        balByK,
+        drawByK,
+        sumSelBal,
+        sumSelDraw,
+        earnedIn,
+        earnedGrossRef,
+        rentIn,
+        npsIn,
+        loanPmt,
+        postSellRent,
+        totalBarIn
+      });
     }
+
     const combCurBal = selectedKeys.reduce((s, k) => s + ((traj.stats[k] && traj.stats[k].curBal) || 0), 0);
-    const combEndBal = combinedSeries.length ? combinedSeries[combinedSeries.length - 1].endBal : 0;
+    const combEndBal = fullTimeline.length ? fullTimeline[fullTimeline.length - 1].sumSelBal : 0;
 
-    // 좌축 최대값 (합산 보기면 합산 시계열 기준, 비교 보기면 개별 계좌 최대값 기준)
-    let maxBal = 1;
-    if (chartViewStyle === 'sum') {
-      combinedSeries.forEach(p => { if (p.endBal > maxBal) maxBal = p.endBal; });
+    const visRows = fullTimeline.filter(r => r.year <= visEndYear);
+    const nCols = Math.max(1, visRows.length);
+    const padL = 64, padR = 24;
+    const minColW = isSimpleView ? 24 : (horizonMode === 'all' ? 27 : 34);
+    const svgW = Math.max(isSimpleView ? 640 : 1120, padL + padR + nCols * minColW);
+    const svgH = isSimpleView ? 392 : 444;
+    const plotW = svgW - padL - padR;
+    const colW = plotW / nCols;
+    const barW = Math.max(11, Math.min(30, colW * 0.68));
+
+    const tTop = 34, tH = isSimpleView ? 140 : 164;
+    const tBase = tTop + tH;
+    const divY = tBase + 20;
+    const bTop = divY + 20, bH = isSimpleView ? 142 : 166;
+    const bBase = bTop + bH;
+
+    // Top Tier Y Scale (Balance)
+    let maxBal = 10000;
+    if (chartViewStyle === 'sum' || isAllSelected) {
+      visRows.forEach(r => { if (r.sumSelBal > maxBal) maxBal = r.sumSelBal; });
     } else {
-      selectedKeys.forEach(k => {
-        (traj.series[k] || []).forEach(p => { if (p.endBal > maxBal) maxBal = p.endBal; });
+      visRows.forEach(r => {
+        selectedKeys.forEach(k => { if ((r.balByK[k] || 0) > maxBal) maxBal = r.balByK[k]; });
       });
     }
-    const hiBal = maxBal * 1.1;
-    const mapYBal = (v) => by - (Math.max(0, v) / Math.max(1, hiBal)) * (by - ty);
+    const hiBal = maxBal * 1.18;
+    const yBal = v => tBase - (Math.max(0, v) / Math.max(1, hiBal)) * tH;
 
-    // 우축 연간 수입(계좌 출금 + 국민연금) 막대 스케일
-    let maxYearIn = 0;
-    for (let idx = 0; idx < yearCount; idx++) {
-      const refPt = traj.allSeries[idx];
-      if (!refPt || refPt.age <= cfg.retireAge) continue;
-      const drawSum = combinedSeries[idx] ? combinedSeries[idx].draw : 0;
-      const npsIn = (showNpsBar && refPt.age >= cfg.npsStartAge) ? npsAnnualAmt : 0;
-      const rentIn = isReLinked ? Math.max(0, Number(refPt.netRent) || 0) : 0;
-      if (drawSum + npsIn + rentIn > maxYearIn) maxYearIn = drawSum + npsIn + rentIn;
+    // Bottom Tier Y Scale (Annual Cashflow: Earned Income -> Retirement Inflows + Target Spend)
+    let maxCF = Math.max(targetAnnualSpend, 10000);
+    visRows.forEach(r => { if (r.totalBarIn > maxCF) maxCF = r.totalBarIn; });
+    const hiCF = maxCF * 1.16;
+    const yCF = v => bBase - (Math.max(0, v) / Math.max(1, hiCF)) * bH;
+
+    const colCenter = idx => padL + idx * colW + colW / 2;
+    const curIdx = visRows.findIndex(r => r.year === curCalYear);
+    const retIdx = visRows.findIndex(r => r.year === retireCalYear);
+    const npsIdx = visRows.findIndex(r => r.year === npsCalYear);
+
+    const xCurDivider = curIdx >= 0 ? (padL + (curIdx + 1) * colW) : padL;
+    const xRetDivider = retIdx >= 0 ? (padL + (retIdx + 1) * colW) : (svgW - padR);
+    const xNpsLine = npsIdx >= 0 ? colCenter(npsIdx) : null;
+
+    const svgParts = [];
+
+    // Phase background shading spanning both tiers
+    [[tTop, tH], [bTop, bH]].forEach(([y0, hh]) => {
+      if (curIdx >= 0) {
+        svgParts.push(`<rect x="${padL}" y="${y0}" width="${(xCurDivider - padL).toFixed(1)}" height="${hh}" fill="var(--surface-2)" fill-opacity="0.82"/>`);
+      }
+      if (retIdx >= 0 && xRetDivider < svgW - padR) {
+        svgParts.push(`<rect x="${xRetDivider.toFixed(1)}" y="${y0}" width="${(svgW - padR - xRetDivider).toFixed(1)}" height="${hh}" fill="rgba(124,58,237,0.045)"/>`);
+      }
+    });
+
+    // Zone titles at very top
+    if (curIdx >= 0) {
+      svgParts.push(`<text x="${((padL + xCurDivider) / 2).toFixed(1)}" y="18" text-anchor="middle" font-size="11" font-weight="800" fill="var(--text-sub)">실적 구간 (${startCalYear}~${curCalYear})</text>`);
     }
-    const hiDraw = maxYearIn > 0 ? Math.ceil(maxYearIn * 1.15) : 1;
-    const maxBarPx = (by - ty) * 0.52;
-    const barW = Math.max(3.5, Math.min(11, ((rx - lx) / Math.max(1, spanAge)) * 0.62));
-    const npsBarCol = '#f59e0b';
-
-    // 누적 출금 + 국민연금 수입 막대
-    const drawBarsParts = [];
-    for (let idx = 0; idx < yearCount; idx++) {
-      const refPt = traj.allSeries[idx];
-      if (!refPt || refPt.age <= cfg.retireAge) continue;
-      const cx = mapX(refPt.age);
-      let accH = 0;
-      const tipParts = [];
-      let totalYearIn = 0;
-      selectedKeys.forEach(k => {
-        const pt = traj.series[k] && traj.series[k][idx];
-        if (!pt || !(pt.draw > 0)) return;
-        const mObj = FIRE_BUCKET_META.find(x => x.key === k);
-        const segH = Math.max(1.5, (pt.draw / hiDraw) * maxBarPx);
-        const yTop = by - accH - segH;
-        accH += segH;
-        totalYearIn += pt.draw;
-        tipParts.push(`${mObj ? mObj.shortName : k} ${fmtCompact(pt.draw)}`);
-        drawBarsParts.push(
-          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${segH.toFixed(1)}" rx="1" fill="${mObj ? mObj.col : '#e11d48'}" fill-opacity="0.30" stroke="${mObj ? mObj.col : '#e11d48'}" stroke-opacity="0.45" stroke-width="0.5"><title>${refPt.age}세(${refPt.calYear}) ${mObj ? mObj.shortName : k} 출금 ${fmtCompact(pt.draw)} (기말잔고 ${fmtCompact(pt.endBal)})</title></rect>`
-        );
-      });
-      const yrRentAmt = isReLinked ? Math.max(0, Number(refPt.netRent) || 0) : 0;
-      if (yrRentAmt > 0) {
-        const rentH = Math.max(1.5, (yrRentAmt / hiDraw) * maxBarPx);
-        const yTop = by - accH - rentH;
-        accH += rentH;
-        totalYearIn += yrRentAmt;
-        tipParts.push(`순월세 ${fmtCompact(yrRentAmt)}`);
-        drawBarsParts.push(
-          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${rentH.toFixed(1)}" rx="1" fill="#0d9488" fill-opacity="0.45" stroke="#0d9488" stroke-opacity="0.8" stroke-width="0.6"><title>${refPt.age}세(${refPt.calYear}) 순월세 연 ${fmtCompact(yrRentAmt)} (월 ${fmtCompact(Math.round(yrRentAmt / 12))})</title></rect>`
-        );
-      }
-      if (showNpsBar && refPt.age >= cfg.npsStartAge && npsAnnualAmt > 0) {
-        const npsH = Math.max(1.5, (npsAnnualAmt / hiDraw) * maxBarPx);
-        const yTop = by - accH - npsH;
-        accH += npsH;
-        totalYearIn += npsAnnualAmt;
-        tipParts.push(`국민연금 ${fmtCompact(npsAnnualAmt)}`);
-        drawBarsParts.push(
-          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${npsH.toFixed(1)}" rx="1" fill="${npsBarCol}" fill-opacity="0.48" stroke="${npsBarCol}" stroke-opacity="0.8" stroke-width="0.6"><title>${refPt.age}세(${refPt.calYear}) 국민연금 연 ${fmtCompact(npsAnnualAmt)} (월 ${fmtCompact(effNpsMonthly)})</title></rect>`
-        );
-      }
-      if (totalYearIn > 0 && (tipParts.length > 1 || refPt.loanPmt > 0 || refPt.postSellRent > 0)) {
-        const yrNhiEst = refPt.age >= cfg.npsStartAge ? nhiPost65.annualTotal : nhiBridge.annualTotal;
-        const extraOutTxt = [
-          refPt.loanPmt > 0 ? `대출원리금 연 ${fmtCompact(refPt.loanPmt)}` : '',
-          refPt.postSellRent > 0 ? `임차월세 연 ${fmtCompact(refPt.postSellRent)}` : ''
-        ].filter(Boolean).join(' · ');
-        drawBarsParts.push(
-          `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(by - accH).toFixed(1)}" width="${barW.toFixed(1)}" height="${accH.toFixed(1)}" fill="transparent"><title>${refPt.age}세(${refPt.calYear}) 연간 총수입 ${fmtCompact(totalYearIn)} (월 ${fmtCompact(Math.round(totalYearIn / 12))}) = ${tipParts.join(' + ')}${extraOutTxt ? ` | 추가지출 ${extraOutTxt}` : ''} | 연간 예상 건보료 약 ${fmtCompact(yrNhiEst)}</title></rect>`
-        );
-      }
+    if (retIdx > curIdx) {
+      svgParts.push(`<text x="${((xCurDivider + xRetDivider) / 2).toFixed(1)}" y="18" text-anchor="middle" font-size="11" font-weight="800" fill="var(--col-teal)">은퇴 준비 · 근로소득 (${curCalYear + 1}~${retireCalYear})</text>`);
+    }
+    if (retIdx >= 0 && xRetDivider < svgW - padR - 40) {
+      svgParts.push(`<text x="${((xRetDivider + svgW - padR) / 2).toFixed(1)}" y="18" text-anchor="middle" font-size="11" font-weight="800" fill="var(--col-purple)">은퇴 후 연금 · 인출 (${retireCalYear + 1}~${visEndYear})</text>`);
     }
 
-    // 계좌별 잔고 꺾은선 (개별 비교 vs 선택 합산) + 고갈 시점 마커
-    const lineParts = [];
-    const depMarkerParts = [];
+    // --- TOP TIER: Account Balance Curves ---
+    svgParts.push(`<text x="${padL + 8}" y="${tTop + 14}" font-size="11" font-weight="900" fill="var(--text)">① 계좌별 잔고 곡선 (${chartViewStyle === 'sum' ? '선택 합산' : (isAllSelected ? '합계 + 6계좌 개별' : '선택 계좌 비교')})</text>`);
+    [0, 1 / 3, 2 / 3, 1].forEach(frac => {
+      const gy = tBase - tH * frac;
+      svgParts.push(`<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${svgW - padR}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${frac === 0 ? '' : '3 3'}" stroke-width="${frac === 0 ? '1' : '0.85'}"/>`);
+      svgParts.push(`<text x="${padL - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="var(--text-muted)">${frac === 0 ? '0' : fmtCompact(Math.round(hiBal * frac))}</text>`);
+    });
+
     if (chartViewStyle === 'sum') {
       const col = '#2563eb';
-      const ptsStr = combinedSeries.map(p => `${mapX(p.age).toFixed(1)},${mapYBal(p.endBal).toFixed(1)}`).join(' ');
-      const areaStr = `${mapX(combinedSeries[0].age).toFixed(1)},${by} ${ptsStr} ${mapX(combinedSeries[combinedSeries.length - 1].age).toFixed(1)},${by}`;
-      lineParts.push(`<polygon points="${areaStr}" fill="${col}" fill-opacity="0.12" />`);
-      lineParts.push(
-        `<polyline fill="none" stroke="${col}" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" points="${ptsStr}"><title>선택 ${selectedKeys.length}개 계좌 합산 · 은퇴 ${fmtCompact(combRetireBal)} · ${combDepletedAge ? `${combDepletedAge}세 고갈` : `${cfg.lifeExpectancy}세 유지`}</title></polyline>`
-      );
-      const retPt = combinedSeries.find(p => p.age === cfg.retireAge);
-      if (retPt && retPt.endBal > 0) {
-        depMarkerParts.push(
-          `<circle cx="${mapX(retPt.age).toFixed(1)}" cy="${mapYBal(retPt.endBal).toFixed(1)}" r="3.5" fill="${col}" stroke="#fff" stroke-width="1.4" />` +
-          `<text x="${mapX(retPt.age).toFixed(1)}" y="${Math.max(ty + 10, mapYBal(retPt.endBal) - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="${col}">합산 ${fmtCompact(retPt.endBal)}</text>`
-        );
-      }
-      if (combDepletedAge) {
-        const dx = mapX(combDepletedAge);
-        depMarkerParts.push(
-          `<line x1="${dx.toFixed(1)}" y1="${ty}" x2="${dx.toFixed(1)}" y2="${by}" stroke="var(--col-expense)" stroke-width="1.3" stroke-dasharray="3 2" />` +
-          `<circle cx="${dx.toFixed(1)}" cy="${by}" r="4.5" fill="var(--col-expense)" stroke="#fff" stroke-width="1.4" />` +
-          `<text x="${Math.min(rx - 32, Math.max(lx + 32, dx)).toFixed(1)}" y="${ty + 11}" text-anchor="middle" font-size="10.5" font-weight="800" fill="var(--col-expense)">▼ 합산 ${combDepletedAge}세 고갈</text>`
-        );
-      }
+      const ptsStr = visRows.map((r, i) => `${colCenter(i).toFixed(1)},${yBal(r.sumSelBal).toFixed(1)}`).join(' ');
+      const areaStr = `${colCenter(0).toFixed(1)},${tBase} ${ptsStr} ${colCenter(nCols - 1).toFixed(1)},${tBase}`;
+      svgParts.push(`<polygon points="${areaStr}" fill="${col}" fill-opacity="0.11"/>`);
+      svgParts.push(`<polyline fill="none" stroke="${col}" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" points="${ptsStr}"/>`);
     } else {
+      // Subtle total sum area + bold dark curve when multiple accounts selected
+      if (selectedKeys.length > 1) {
+        const sumPts = visRows.map((r, i) => `${colCenter(i).toFixed(1)},${yBal(r.sumSelBal).toFixed(1)}`).join(' ');
+        const sumArea = `${colCenter(0).toFixed(1)},${tBase} ${sumPts} ${colCenter(nCols - 1).toFixed(1)},${tBase}`;
+        svgParts.push(`<polygon points="${sumArea}" fill="#2563eb" fill-opacity="0.06"/>`);
+        svgParts.push(`<polyline fill="none" stroke="var(--text)" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" points="${sumPts}"><title>선택 계좌 합계 · 현재 ${fmtCompact(combCurBal)} → ${cfg.retireAge}세 ${fmtCompact(combRetireBal)}</title></polyline>`);
+      }
       const isSingle = selectedKeys.length === 1;
       selectedKeys.forEach(k => {
         const mObj = FIRE_BUCKET_META.find(x => x.key === k);
-        const ser = traj.series[k] || [];
         const st = traj.stats[k] || {};
-        if (!ser.length) return;
-        const hasAny = ser.some(p => p.endBal > 0);
+        const hasAny = visRows.some(r => (r.balByK[k] || 0) > 0);
         if (!hasAny && isAllSelected) return;
-        const ptsStr = ser.map(p => `${mapX(p.age).toFixed(1)},${mapYBal(p.endBal).toFixed(1)}`).join(' ');
         const col = mObj ? mObj.col : '#2563eb';
+        const ptsStr = visRows.map((r, i) => `${colCenter(i).toFixed(1)},${yBal(r.balByK[k] || 0).toFixed(1)}`).join(' ');
         if (isSingle) {
-          const areaStr = `${mapX(ser[0].age).toFixed(1)},${by} ${ptsStr} ${mapX(ser[ser.length - 1].age).toFixed(1)},${by}`;
-          lineParts.push(`<polygon points="${areaStr}" fill="${col}" fill-opacity="0.10" />`);
+          const areaStr = `${colCenter(0).toFixed(1)},${tBase} ${ptsStr} ${colCenter(nCols - 1).toFixed(1)},${tBase}`;
+          svgParts.push(`<polygon points="${areaStr}" fill="${col}" fill-opacity="0.11"/>`);
         }
-        lineParts.push(
-          `<polyline fill="none" stroke="${col}" stroke-width="${isSingle ? '2.8' : '2.1'}" stroke-linejoin="round" stroke-linecap="round" points="${ptsStr}"><title>${mObj ? mObj.name : k} · 은퇴 ${fmtCompact(st.retireBal)} · ${st.depletedAge ? `${st.depletedAge}세 고갈` : `${cfg.lifeExpectancy}세 유지`}</title></polyline>`
-        );
-        if (st.depletedAge) {
-          const dx = mapX(st.depletedAge);
-          depMarkerParts.push(
-            `<circle cx="${dx.toFixed(1)}" cy="${by}" r="4" fill="${col}" stroke="#fff" stroke-width="1.3"><title>${mObj ? mObj.shortName : k} · ${st.depletedAge}세(${st.depletedYear}년) 고갈</title></circle>`
-          );
-          if (isSingle) {
-            depMarkerParts.push(
-              `<line x1="${dx.toFixed(1)}" y1="${ty}" x2="${dx.toFixed(1)}" y2="${by}" stroke="${col}" stroke-width="1.2" stroke-dasharray="3 2" />` +
-              `<text x="${Math.min(rx - 28, Math.max(lx + 28, dx)).toFixed(1)}" y="${ty + 11}" text-anchor="middle" font-size="10.5" font-weight="800" fill="${col}">▼ ${st.depletedAge}세 고갈</text>`
-            );
+        svgParts.push(`<polyline fill="none" stroke="${col}" stroke-width="${isSingle ? '2.8' : '1.9'}" stroke-linejoin="round" stroke-linecap="round" points="${ptsStr}"><title>${mObj ? mObj.name : k} · 현재 ${fmtCompact(st.curBal)} → 은퇴 ${fmtCompact(st.retireBal)} · ${st.depletedAge ? `${st.depletedAge}세 고갈` : `${cfg.lifeExpectancy}세 유지`}</title></polyline>`);
+        if (st.depletedYear && st.depletedYear <= visEndYear) {
+          const dIdx = visRows.findIndex(r => r.year === st.depletedYear);
+          if (dIdx >= 0) {
+            const dx = colCenter(dIdx);
+            svgParts.push(`<circle cx="${dx.toFixed(1)}" cy="${tBase}" r="3.8" fill="${col}" stroke="var(--surface)" stroke-width="1.3"><title>${mObj ? mObj.shortName : k} · ${st.depletedAge}세(${st.depletedYear}년) 고갈</title></circle>`);
           }
         }
       });
     }
 
-    const midY = mapYBal(hiBal * 0.5);
-    const drawTopY = by - maxBarPx;
+    // Milestone labels on top total/selected curve
+    const markYears = [
+      { idx: 0, prefix: '' },
+      { idx: curIdx, prefix: '현재 ' },
+      { idx: retIdx, prefix: '은퇴 ' },
+      { idx: nCols - 1, prefix: '' }
+    ];
+    const usedMarkIdx = new Set();
+    markYears.forEach(({ idx, prefix }) => {
+      if (idx < 0 || idx >= nCols || usedMarkIdx.has(idx)) return;
+      usedMarkIdx.add(idx);
+      const r = visRows[idx];
+      const v = r.sumSelBal;
+      if (idx === 0 && v <= 0) return;
+      const cx = colCenter(idx);
+      const cy = yBal(v);
+      const dx = idx === nCols - 1 ? -10 : (idx === retIdx ? -6 : 0);
+      svgParts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="var(--surface)" stroke="var(--text)" stroke-width="2.2"/>`);
+      svgParts.push(`<text x="${(cx + dx).toFixed(1)}" y="${Math.max(tTop + 12, cy - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="900" fill="var(--text)" stroke="var(--surface)" stroke-width="2.5" paint-order="stroke">${prefix}${fmtCompact(v)}</text>`);
+    });
+
+    // Divider line between Top Tier & Bottom Tier
+    svgParts.push(`<line x1="${padL}" y1="${divY}" x2="${svgW - padR}" y2="${divY}" stroke="var(--border-strong)" stroke-width="1"/>`);
+
+    // --- BOTTOM TIER: Annual Earned Income -> Retirement Pension & Withdrawal Bars ---
+    svgParts.push(`<text x="${padL + 8}" y="${bTop + 14}" font-size="11" font-weight="900" fill="var(--text)">② 연간 현금흐름: 은퇴 전 근로소득(실수령) → 은퇴 후 계좌출금·월세·국민연금</text>`);
+    [0, 1 / 3, 2 / 3, 1].forEach(frac => {
+      const gy = bBase - bH * frac;
+      svgParts.push(`<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${svgW - padR}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${frac === 0 ? '' : '3 3'}" stroke-width="${frac === 0 ? '1' : '0.85'}"/>`);
+      svgParts.push(`<text x="${padL - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="var(--text-muted)">${frac === 0 ? '0' : fmtCompact(Math.round(hiCF * frac))}</text>`);
+    });
+
+    visRows.forEach((r, i) => {
+      const cx = colCenter(i);
+      const bx = cx - barW / 2;
+
+      if (!r.isRet) {
+        if (r.earnedIn > 0) {
+          const bh = Math.max(2, (r.earnedIn / hiCF) * bH);
+          const fill = r.isHist ? '#10b981' : '#34d399';
+          const op = r.isHist ? '0.92' : '0.70';
+          const tip = r.isHist
+            ? `${r.year}년(${r.age}세 · 실적) · 근로소득 ${fmtNum(r.earnedIn)}원 · 선택계좌 잔고 ${fmtCompact(r.sumSelBal)}`
+            : `${r.year}년(${r.age}세 · 예상) · 예상 근로소득(실수령) ${fmtNum(r.earnedIn)}원 (세전 약 ${fmtCompact(r.earnedGrossRef)}) · 선택계좌 잔고 ${fmtCompact(r.sumSelBal)}`;
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(bBase - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" fill-opacity="${op}"><title>${tip}</title></rect>`);
+          const showLbl = r.year === startCalYear || r.year === curCalYear || r.year === retireCalYear || (r.year > curCalYear && r.year < retireCalYear && (r.year - curCalYear) % 6 === 0);
+          if (showLbl) {
+            svgParts.push(`<text x="${cx.toFixed(1)}" y="${Math.max(bTop + 12, bBase - bh - 4).toFixed(1)}" text-anchor="middle" font-size="8.8" font-weight="800" fill="#047857">${fmtCompact(r.earnedIn)}</text>`);
+          }
+        } else {
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(bBase - 2).toFixed(1)}" width="${barW.toFixed(1)}" height="2" rx="1" fill="var(--border)"><title>${r.year}년(${r.age}세) · 근로소득 기록 없음 · 선택계좌 잔고 ${fmtCompact(r.sumSelBal)}</title></rect>`);
+        }
+      } else {
+        let curB = bBase;
+        const tipParts = [];
+        // Stack: National Pension (bottom) -> Rental Cash -> Selected Buckets
+        if (r.npsIn > 0) {
+          const sh = Math.max(1.8, (r.npsIn / hiCF) * bH);
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(curB - sh).toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="${npsBarCol}" fill-opacity="0.88" stroke="var(--surface)" stroke-width="0.6"/>`);
+          curB -= sh;
+          tipParts.push(`국민연금 ${fmtCompact(r.npsIn)}`);
+        }
+        if (r.rentIn > 0) {
+          const sh = Math.max(1.8, (r.rentIn / hiCF) * bH);
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(curB - sh).toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="#0d9488" fill-opacity="0.86" stroke="var(--surface)" stroke-width="0.6"/>`);
+          curB -= sh;
+          tipParts.push(`순월세 ${fmtCompact(r.rentIn)}`);
+        }
+        selectedKeys.forEach(k => {
+          const dv = r.drawByK[k] || 0;
+          if (!(dv > 0)) return;
+          const mObj = FIRE_BUCKET_META.find(x => x.key === k);
+          const sh = Math.max(1.8, (dv / hiCF) * bH);
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(curB - sh).toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="${mObj ? mObj.col : '#7c3aed'}" fill-opacity="0.85" stroke="var(--surface)" stroke-width="0.6"/>`);
+          curB -= sh;
+          tipParts.push(`${mObj ? mObj.shortName : k} ${fmtCompact(dv)}`);
+        });
+        const fullRetTip = `${r.year}년(${r.age}세 · 은퇴 후) · 연 총수입 ${fmtCompact(r.totalBarIn)} (월 ${fmtCompact(Math.round(r.totalBarIn / 12))})${tipParts.length ? ` = ${tipParts.join(' + ')}` : ''} · 목표생활비 연 ${fmtCompact(targetAnnualSpend)} · 잔고 ${fmtCompact(r.sumSelBal)}`;
+        if (r.totalBarIn > 0) {
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${curB.toFixed(1)}" width="${barW.toFixed(1)}" height="${(bBase - curB).toFixed(1)}" fill="transparent"><title>${fullRetTip}</title></rect>`);
+        }
+        const showRetLbl = r.year === retireCalYear + 1 || r.year === npsCalYear || r.year === visEndYear;
+        if (showRetLbl && r.totalBarIn > 0) {
+          svgParts.push(`<text x="${cx.toFixed(1)}" y="${Math.max(bTop + 12, curB - 4).toFixed(1)}" text-anchor="middle" font-size="8.8" font-weight="800" fill="var(--col-purple)">${fmtCompact(r.totalBarIn)}</text>`);
+        }
+      }
+
+      // Shared X-Axis year & milestone age labels
+      const isKeyYr = r.year === curCalYear || r.year === retireCalYear || r.year === npsCalYear;
+      const stepYr = nCols > 36 ? 3 : 2;
+      if (isKeyYr || i === 0 || i === nCols - 1 || r.year % stepYr === 0) {
+        svgParts.push(`<text x="${cx.toFixed(1)}" y="${bBase + 15}" text-anchor="middle" font-size="9.8" font-weight="${isKeyYr ? '900' : '700'}" fill="${isKeyYr ? 'var(--text)' : 'var(--text-muted)'}">${String(r.year).slice(2)}년</text>`);
+        if (isKeyYr || i === nCols - 1) {
+          svgParts.push(`<text x="${cx.toFixed(1)}" y="${bBase + 26}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--text-muted)">${r.age}세</text>`);
+        }
+      }
+    });
+
+    // Target Annual Living Cost dashed line across bottom tier
+    if (targetAnnualSpend > 0) {
+      const spendY = yCF(targetAnnualSpend);
+      svgParts.push(`<line x1="${padL}" y1="${spendY.toFixed(1)}" x2="${svgW - padR}" y2="${spendY.toFixed(1)}" stroke="#e11d48" stroke-width="1.8" stroke-dasharray="5 4" style="pointer-events:none;"/>`);
+      svgParts.push(`<text x="${svgW - padR - 4}" y="${Math.max(bTop + 12, spendY - 5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="800" fill="#e11d48" stroke="var(--surface)" stroke-width="2.4" paint-order="stroke">목표 생활비 연 ${fmtCompact(targetAnnualSpend)}</text>`);
+    }
+
+    // Continuous vertical milestone lines spanning BOTH top & bottom tiers
+    if (curIdx >= 0) {
+      svgParts.push(`<line x1="${xCurDivider.toFixed(1)}" y1="${tTop}" x2="${xCurDivider.toFixed(1)}" y2="${bBase}" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>`);
+      svgParts.push(`<rect x="${(xCurDivider - 26).toFixed(1)}" y="${divY - 9}" width="52" height="18" rx="9" fill="#2563eb"/>`);
+      svgParts.push(`<text x="${xCurDivider.toFixed(1)}" y="${divY + 3.5}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">현재 ${String(curCalYear).slice(2)}</text>`);
+    }
+    if (retIdx >= 0) {
+      svgParts.push(`<line x1="${xRetDivider.toFixed(1)}" y1="${tTop}" x2="${xRetDivider.toFixed(1)}" y2="${bBase}" stroke="#e11d48" stroke-width="1.8" stroke-dasharray="4 3"/>`);
+      svgParts.push(`<rect x="${(xRetDivider - 26).toFixed(1)}" y="${divY - 9}" width="52" height="18" rx="9" fill="#e11d48"/>`);
+      svgParts.push(`<text x="${xRetDivider.toFixed(1)}" y="${divY + 3.5}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">은퇴 ${String(retireCalYear).slice(2)}</text>`);
+    }
+    if (xNpsLine !== null && Math.abs(xNpsLine - xRetDivider) > 28) {
+      svgParts.push(`<line x1="${xNpsLine.toFixed(1)}" y1="${tTop}" x2="${xNpsLine.toFixed(1)}" y2="${bBase}" stroke="${npsBarCol}" stroke-width="1.3" stroke-dasharray="3 3" stroke-opacity="0.75"/>`);
+      svgParts.push(`<rect x="${(xNpsLine - 27).toFixed(1)}" y="${divY - 8.5}" width="54" height="17" rx="8.5" fill="${npsBarCol}"/>`);
+      svgParts.push(`<text x="${xNpsLine.toFixed(1)}" y="${divY + 3}" text-anchor="middle" font-size="9" font-weight="800" fill="#fff">국민 ${cfg.npsStartAge}세</text>`);
+    }
 
     lifeChartLegendHtml = `
-      <span style="color:var(--text-muted);">─ ${chartViewStyle === 'sum' ? '선택 합산 잔고' : '계좌별 잔고'}(좌축)</span>
-      <span style="color:var(--col-expense);">▮ 계좌 출금(우축)</span>
+      <span style="color:var(--text);">─ 선택 합계</span>
+      <span style="color:#10b981;">▮ 근로(실적)</span>
+      <span style="color:#34d399;">▮ 근로(예상)</span>
+      <span style="color:var(--col-purple);">▮ 계좌출금</span>
       ${isReLinked && reEvt && reEvt.mode === 'rental' && reEvt.netMonthlyRentPost > 0 ? `<span style="color:#0d9488;">▮ 순월세</span>` : ''}
       ${showNpsBar ? `<span style="color:${npsBarCol};">▮ 국민연금(${cfg.npsStartAge}세~)</span>` : ''}
-      <span style="color:var(--col-debt);">┆ ${cfg.retireAge}세 은퇴</span>
-      <span style="color:var(--col-asset);">┆ ${cfg.npsStartAge}세 국민연금</span>
+      <span style="color:#e11d48;">┄ 목표생활비</span>
     `;
 
-    lifeChartSvgInner = `
-      <line x1="${lx}" y1="${midY.toFixed(1)}" x2="${rx}" y2="${midY.toFixed(1)}" stroke="var(--border)" stroke-width="0.8" stroke-dasharray="2 3" />
-      <line x1="${lx}" y1="${by}" x2="${rx}" y2="${by}" stroke="var(--border)" stroke-width="1" />
-      <line x1="${retX.toFixed(1)}" y1="${ty}" x2="${retX.toFixed(1)}" y2="${by}" stroke="var(--col-debt)" stroke-width="1.5" stroke-dasharray="4 3" />
-      <line x1="${npsX.toFixed(1)}" y1="${ty}" x2="${npsX.toFixed(1)}" y2="${by}" stroke="var(--col-asset)" stroke-width="1.2" stroke-dasharray="3 3" />
-      ${drawBarsParts.join('')}
-      ${lineParts.join('')}
-      ${depMarkerParts.join('')}
-      <text x="${lx - 4}" y="${ty + 6}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${fmtCompact(hiBal)}</text>
-      <text x="${lx - 4}" y="${midY.toFixed(1)}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtCompact(Math.round(hiBal * 0.5))}</text>
-      <text x="${lx - 4}" y="${by}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">0원</text>
-      ${maxYearIn > 0 ? `
-        <text x="${rx + 4}" y="${(drawTopY + 3).toFixed(1)}" text-anchor="start" font-size="9" font-weight="700" fill="var(--col-expense)">수입 ${fmtCompact(hiDraw)}</text>
-        <text x="${rx + 4}" y="${by}" text-anchor="start" font-size="9" fill="var(--text-muted)">0원</text>
-      ` : ''}
-      ${xLabels.join('')}
+    lifeChartRangeBtnsHtml = `
+      <div style="display:inline-flex; gap:3px; background:var(--surface-2); padding:2px; border-radius:8px; border:1px solid var(--border);">
+        <button type="button" class="btn-mini ${horizonMode === 'focus' ? 'accent' : ''}" data-fire-horizon="focus" style="padding:2px 7px; font-size:10.5px; border:none;">${startCalYear}~은퇴+10년</button>
+        <button type="button" class="btn-mini ${horizonMode === 'all' ? 'accent' : ''}" data-fire-horizon="all" style="padding:2px 7px; font-size:10.5px; border:none;">전체 (${cfg.lifeExpectancy}세)</button>
+      </div>
+    `;
+
+    lifeChartSvgHtml = `
+      <div class="fire-wide-chart-scroll" id="fireWideChartScroll">
+        <svg viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}" style="min-width:${svgW}px; width:100%; height:auto; display:block;">
+          ${svgParts.join('')}
+        </svg>
+      </div>
     `;
 
     // 계좌 다중 선택 칩 (중복 선택 가능 · 비교/합산 + 국민연금 수입 토글)
@@ -4148,25 +4489,24 @@ function renderGoalRetirementTabInner(container) {
       ${reLinkPanelHtml}
     `}
 
-    <!-- 생애 곡선 (토글: 순자산 곡선 / 계좌별 잔고·출금 곡선) (v37.20) -->
+    <!-- 생애 곡선 (v37.80: 2020년 실적~은퇴후 X축 동기화 2단 풀와이드 차트) -->
     <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:${isSimpleView ? '11px 11px' : '14px 16px'}; margin-bottom:${isSimpleView ? '9px' : '12px'};">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
         <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
           <span style="font-size:${isSimpleView ? '12px' : '13px'}; font-weight:800; color:var(--text);">
             ${isBucketsChart
-              ? (isSimpleView ? `■ 계좌별 잔고 · 수입 (${cfg.curAge}→${cfg.lifeExpectancy}세)` : `■ 계좌별 잔고 · 수입(출금+국민연금) 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`)
+              ? (isSimpleView ? `■ 계좌별 잔고 · 현금흐름 (${histData.startYear}→${cfg.lifeExpectancy}세)` : `■ 생애 계좌별 잔고 & 현금흐름 통합 차트 (${histData.startYear}년 실적 → ${retireCalYear}년 은퇴 → ${cfg.lifeExpectancy}세)`)
               : (isSimpleView ? `■ 생애 순자산 (${cfg.curAge}→${cfg.lifeExpectancy}세)` : `■ 생애 순자산 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`)}
           </span>
           <div style="display:inline-flex; gap:3px; background:var(--surface-2); padding:2px; border-radius:8px; border:1px solid var(--border);">
             <button type="button" class="btn-mini ${!isBucketsChart ? 'accent' : ''}" data-fire-chartmode="networth" style="padding:2px 7px; font-size:10.5px; border:none;">순자산</button>
-            <button type="button" class="btn-mini ${isBucketsChart ? 'accent' : ''}" data-fire-chartmode="buckets" style="padding:2px 7px; font-size:10.5px; border:none;">${isSimpleView ? '계좌별' : '계좌별 잔고·출금'}</button>
+            <button type="button" class="btn-mini ${isBucketsChart ? 'accent' : ''}" data-fire-chartmode="buckets" style="padding:2px 7px; font-size:10.5px; border:none;">${isSimpleView ? '계좌별 2단' : '계좌별 잔고·현금흐름(2단)'}</button>
           </div>
+          ${lifeChartRangeBtnsHtml}
         </div>
         ${isSimpleView ? '' : `<span style="font-size:11px; font-weight:700; display:flex; gap:10px; flex-wrap:wrap;">${lifeChartLegendHtml}</span>`}
       </div>
-      <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:${isSimpleView ? (isBucketsChart ? '200px' : '185px') : (isBucketsChart ? '235px' : '220px')}; display:block;">
-        ${lifeChartSvgInner}
-      </svg>
+      ${lifeChartSvgHtml}
       ${isSimpleView ? `<div style="font-size:10px; color:var(--text-muted); display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">${lifeChartLegendHtml}</div>` : ''}
       ${lifeChartSubFooterHtml}
     </div>
@@ -4577,10 +4917,10 @@ function renderGoalRetirementTabInner(container) {
     });
   }
 
-  // Bind life chart mode toggle (순자산 / 계좌별 잔고·출금) (v37.20)
+  // Bind life chart mode toggle (순자산 / 계좌별 잔고·현금흐름 2단) & horizon toggle (v37.80)
   container.querySelectorAll('[data-fire-chartmode]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const nextChartMode = btn.dataset.fireChartmode === 'buckets' ? 'buckets' : 'networth';
+      const nextChartMode = btn.dataset.fireChartmode === 'networth' ? 'networth' : 'buckets';
       if (cfg.lifeChartMode === nextChartMode) return;
       cfg.lifeChartMode = nextChartMode;
       state.fireSimConfig = cfg;
@@ -4588,6 +4928,20 @@ function renderGoalRetirementTabInner(container) {
       renderGoalRetirementTab();
     });
   });
+
+  container.querySelectorAll('[data-fire-horizon]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextH = btn.dataset.fireHorizon === 'all' ? 'all' : 'focus';
+      if (_fireChartHorizon === nextH) return;
+      _fireChartHorizon = nextH;
+      renderGoalRetirementTab();
+    });
+  });
+
+  const fireWideScrollEl = document.getElementById('fireWideChartScroll');
+  if (fireWideScrollEl && typeof enableDragScroll === 'function') {
+    enableDragScroll(fireWideScrollEl);
+  }
 
   // Bind multi-select account filter chips inside buckets chart (v37.21)
   container.querySelectorAll('[data-fire-chart-focus]').forEach(btn => {

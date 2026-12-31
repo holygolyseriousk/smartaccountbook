@@ -1637,3 +1637,48 @@
   .dash-ann-ai-subcard li {
     margin-bottom: 2px;
   }
+
+/* ================= v37.80 FIRE 2-TIER FULL-WIDTH SCROLL CHART & DUAL-AXIS COMBO ================= */
+  .fire-wide-chart-scroll {
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+  .fire-wide-chart-scroll::-webkit-scrollbar {
+    height: 7px;
+  }
+  .fire-wide-chart-scroll::-webkit-scrollbar-track {
+    background: var(--surface-2);
+    border-radius: 999px;
+  }
+  .fire-wide-chart-scroll::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 999px;
+  }
+  .dash-nw-legend-dual {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-sub);
+    font-weight: 700;
+  }
+  .dash-nw-legend-sep {
+    color: var(--border-strong);
+    font-weight: 400;
+  }
+  .dash-nw-line-swatch {
+    display: inline-block;
+    width: 14px;
+    height: 2.5px;
+    border-radius: 2px;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .dash-nw-line-swatch.dashed {
+    height: 0;
+    border-top: 2px dashed var(--col-debt);
+  }

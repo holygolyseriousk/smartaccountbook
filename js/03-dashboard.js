@@ -1904,6 +1904,186 @@ function buildAnnualRoiLeveragePanelsHtml(roiModel) {
   `;
 }
 
+function buildAnnualNetWorthComboSvg(monthsData, roiModel, selectedMo) {
+  const roiMonths = (roiModel && roiModel.roiMonths) ? roiModel.roiMonths : [];
+  const W = 1120, H = 264, padL = 62, padR = 62, padT = 32, padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const colW = plotW / 12;
+  const baseY = padT + plotH;
+
+  // Left Y-Axis: Asset · Debt · NetWorth balances
+  const valid = (monthsData || []).filter(d => d.asset !== null && d.debt !== null);
+  const balVals = valid.flatMap(d => [d.asset, d.debt, Math.max(0, d.netWorth)]);
+  const minBal = balVals.length ? Math.min(...balVals) : 0;
+  const maxBal = balVals.length ? Math.max(...balVals, 10000) : 10000;
+  const balSpan = (maxBal - minBal) || Math.max(maxBal * 0.2, 1);
+  const yBalMin = Math.max(0, minBal - balSpan * 0.22);
+  const yBalMax = maxBal + balSpan * 0.16;
+  const yBal = v => baseY - ((v - yBalMin) / (yBalMax - yBalMin || 1)) * plotH;
+
+  // Right Y-Axis: Monthly Asset Return (+) & Debt Interest Cost (−) bars
+  const segDefs = [
+    { key: 'dividend', name: '배당금', color: '#7c3aed' },
+    { key: 'interest', name: '이자소득', color: '#0ea5e9' },
+    { key: 'realized', name: '매매·환차익', color: '#10b981' },
+    { key: 'rentCash', name: '임대월세', color: '#14b8a6' }
+  ];
+  if (roiModel && roiModel.includeVirtual && roiModel.totRentVirtual > 0) {
+    segDefs.push({ key: 'rentVirtual', name: '가상임대', color: '#f59e0b' });
+  }
+  const posTotals = roiMonths.map(m => segDefs.reduce((s, sd) => s + Math.max(0, Number(m[sd.key]) || 0), 0));
+  const rawMaxCf = Math.max(...posTotals, ...roiMonths.map(m => Number(m.debtInterest) || 0), 10000);
+  // Give headroom so bars stay cleanly proportioned on right axis while balance curves stay crisp above
+  const yCfMax = rawMaxCf * 1.45;
+
+  // Horizontal grid + Left/Right dual Y-Axis ticks
+  const gridTicksHtml = [0, 1 / 3, 2 / 3, 1].map(frac => {
+    const gy = baseY - plotH * frac;
+    const leftVal = yBalMin + (yBalMax - yBalMin) * frac;
+    const rightVal = yCfMax * frac;
+    return `
+      <line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${frac === 0 ? '' : '3 3'}" stroke-width="${frac === 0 ? '1.1' : '0.9'}"/>
+      <text x="${padL - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="var(--col-asset)">${fmtCompact(Math.round(leftVal))}</text>
+      <text x="${W - padR + 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="start" font-size="9.5" font-weight="700" fill="#7c3aed">${frac === 0 ? '0' : fmtCompact(Math.round(rightVal))}</text>
+    `;
+  }).join('');
+
+  const axisTitlesHtml = `
+    <text x="${padL - 8}" y="${padT - 13}" text-anchor="end" font-size="9.5" font-weight="800" fill="var(--col-asset)">자산·부채(좌)</text>
+    <text x="${W - padR + 8}" y="${padT - 13}" text-anchor="start" font-size="9.5" font-weight="800" fill="#7c3aed">수익·이자(우)</text>
+  `;
+
+  const clipDefs = [];
+  const assetPts = [], debtPts = [], nwPts = [];
+  const barW = Math.min(18, colW * 0.28);
+
+  const colsHtml = (monthsData || []).map((d, i) => {
+    const cx = padL + colW * i + colW / 2;
+    const isSel = d.month === selectedMo;
+    const m = roiMonths[i] || { month: d.month, label: d.label, dividend: 0, interest: 0, realized: 0, rentCash: 0, rentVirtual: 0, debtInterest: 0, assetReturn: 0, netCarry: 0 };
+
+    if (d.asset !== null && d.debt !== null) {
+      assetPts.push({ x: cx, y: yBal(d.asset), d });
+      debtPts.push({ x: cx, y: yBal(d.debt), d });
+      nwPts.push({ x: cx, y: yBal(Math.max(0, d.netWorth)), d });
+    }
+
+    const selBg = isSel
+      ? `<rect x="${(padL + colW * i + 2).toFixed(1)}" y="${padT - 5}" width="${(colW - 4).toFixed(1)}" height="${plotH + 9}" rx="8" fill="var(--col-teal)" fill-opacity="0.09" stroke="var(--col-teal)" stroke-opacity="0.36" stroke-width="1"/>`
+      : '';
+
+    const retBarX = cx - barW - 1.5;
+    const costBarX = cx + 1.5;
+    const segs = segDefs.map(sd => ({
+      name: sd.name,
+      color: sd.color,
+      val: Math.max(0, Number(m[sd.key]) || 0)
+    })).filter(s => s.val > 0);
+    const posRetTot = posTotals[i] || 0;
+
+    const retBuilt = buildStackedBarSvgGroup({
+      clipId: `nwComboRetClip_${i}`,
+      barX: retBarX,
+      barW,
+      baseY,
+      maxV: yCfMax,
+      plotH,
+      segments: segs,
+      secKey: 'income',
+      colLabel: d.label,
+      totalVal: posRetTot,
+      isSel,
+      hlCat: null,
+      rx: 2.5
+    });
+    if (retBuilt.defs) clipDefs.push(retBuilt.defs);
+
+    const costH = m.debtInterest > 0 ? Math.max(2, (m.debtInterest / yCfMax) * plotH) : 0;
+    const costY = baseY - costH;
+    const costRect = costH > 0
+      ? `<rect x="${costBarX.toFixed(1)}" y="${costY.toFixed(1)}" width="${barW.toFixed(1)}" height="${costH.toFixed(1)}" rx="2.5" fill="#f43f5e" fill-opacity="${isSel ? '0.88' : '0.68'}"><title>${d.label} · 부채 이자비용: -${fmtNum(m.debtInterest)}원</title></rect>`
+      : '';
+
+    // Compact bar top label on selected month or notable peak
+    let barTopLbl = '';
+    if (isSel && (posRetTot > 0 || m.debtInterest > 0)) {
+      if (posRetTot > 0) {
+        barTopLbl += `<text x="${(retBarX + barW / 2).toFixed(1)}" y="${Math.max(padT + 10, retBuilt.topY - 4).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="800" fill="#7c3aed">+${fmtCompact(posRetTot)}</text>`;
+      }
+      if (m.debtInterest > 0) {
+        barTopLbl += `<text x="${(costBarX + barW / 2).toFixed(1)}" y="${Math.max(padT + 10, costY - 4).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="800" fill="#f43f5e">-${fmtCompact(m.debtInterest)}</text>`;
+      }
+    }
+
+    const balTip = (d.asset !== null && d.debt !== null)
+      ? `순자산 ${fmtCompact(d.netWorth)} (총자산 ${fmtCompact(d.asset)} · 부채 ${fmtCompact(d.debt)})`
+      : '잔액 미기록';
+    const cfParts = [];
+    if (m.dividend > 0) cfParts.push(`배당 +${fmtCompact(m.dividend)}`);
+    if (m.interest > 0) cfParts.push(`이자 +${fmtCompact(m.interest)}`);
+    if (m.realized !== 0) cfParts.push(`매매 ${m.realized > 0 ? '+' : '-'}${fmtCompact(Math.abs(m.realized))}`);
+    if (m.rentCash > 0) cfParts.push(`월세 +${fmtCompact(m.rentCash)}`);
+    if (roiModel && roiModel.includeVirtual && m.rentVirtual > 0) cfParts.push(`가상 +${fmtCompact(m.rentVirtual)}`);
+    const fullTip = `${d.label} · ${balTip} | 자산수익 ${m.assetReturn >= 0 ? '+' : '-'}${fmtNum(Math.abs(m.assetReturn))}원${cfParts.length ? ` (${cfParts.join('·')})` : ''} · 부채이자 -${fmtNum(m.debtInterest)}원 · 순금융수익 ${m.netCarry >= 0 ? '+' : '-'}${fmtNum(Math.abs(m.netCarry))}원`;
+
+    return `
+      <g class="dash-ann-col-hit" data-ann-mo="${d.month}" style="cursor:pointer;">
+        <title>${_escDash(fullTip)}</title>
+        ${selBg}
+        <g opacity="${isSel ? '0.94' : '0.68'}">${retBuilt.rects}</g>
+        ${costRect}
+        ${barTopLbl}
+        <text x="${cx.toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="11" font-weight="${isSel ? '800' : '600'}" fill="${isSel ? 'var(--col-teal)' : 'var(--text-muted)'}">${d.label}</text>
+      </g>
+    `;
+  }).join('');
+
+  const mkPath = pts => pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+  const nwLine = nwPts.length >= 2 ? mkPath(nwPts) : '';
+  const nwArea = nwPts.length >= 2
+    ? `${nwLine} L ${nwPts[nwPts.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${nwPts[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`
+    : '';
+  const assetLine = assetPts.length >= 2 ? mkPath(assetPts) : '';
+  const debtLine = debtPts.length >= 2 ? mkPath(debtPts) : '';
+
+  const dotsHtml = nwPts.map((p, idx) => {
+    const aPt = assetPts[idx];
+    const dPt = debtPts[idx];
+    const isSel = p.d.month === selectedMo;
+    const isLast = idx === nwPts.length - 1;
+    const lbl = (isSel || isLast || idx === 0)
+      ? `<text x="${p.x.toFixed(1)}" y="${Math.max(12, p.y - 9).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="800" fill="var(--col-teal)" stroke="var(--surface)" stroke-width="2.6" paint-order="stroke">${fmtCompact(p.d.netWorth)}</text>`
+      : '';
+    return `
+      ${aPt ? `<circle cx="${aPt.x.toFixed(1)}" cy="${aPt.y.toFixed(1)}" r="${isSel ? 4.2 : 2.8}" fill="var(--surface)" stroke="var(--col-asset)" stroke-width="2" style="pointer-events:none;"/>` : ''}
+      ${dPt && isSel ? `<circle cx="${dPt.x.toFixed(1)}" cy="${dPt.y.toFixed(1)}" r="3.6" fill="var(--surface)" stroke="var(--col-debt)" stroke-width="2" style="pointer-events:none;"/>` : ''}
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${isSel ? 5.2 : 3.5}" fill="var(--surface)" stroke="var(--col-teal)" stroke-width="2.6" style="pointer-events:none;"/>
+      ${lbl}
+    `;
+  }).join('');
+
+  return `
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; overflow:visible;">
+      <defs>
+        ${clipDefs.join('')}
+        <linearGradient id="dashNwComboAreaGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--col-teal)" stop-opacity="0.14"/>
+          <stop offset="100%" stop-color="var(--col-teal)" stop-opacity="0.01"/>
+        </linearGradient>
+      </defs>
+      ${gridTicksHtml}
+      ${axisTitlesHtml}
+      ${colsHtml}
+      ${nwArea ? `<path d="${nwArea}" fill="url(#dashNwComboAreaGrad)" style="pointer-events:none;"/>` : ''}
+      ${assetLine ? `<path d="${assetLine}" fill="none" stroke="var(--col-asset)" stroke-width="2.2" style="pointer-events:none;"/>` : ''}
+      ${debtLine ? `<path d="${debtLine}" fill="none" stroke="var(--col-debt)" stroke-width="2" stroke-dasharray="4 3" style="pointer-events:none;"/>` : ''}
+      ${nwLine ? `<path d="${nwLine}" fill="none" stroke="var(--col-teal)" stroke-width="2.8" style="pointer-events:none;"/>` : ''}
+      ${dotsHtml}
+    </svg>
+  `;
+}
+
 function buildAnnualNetWorthSvg(monthsData, selectedMo) {
   const W = 1120, H = 205, padL = 18, padR = 18, padT = 26, padB = 28;
   const plotW = W - padL - padR;
@@ -2573,15 +2753,19 @@ function renderDashboardAnnualAnalysis() {
     chartBodyHtml = `
       <div class="dash-annual-chart-box" style="margin-bottom:10px;">
         <div class="dash-nw-controls-row">
-          <div class="dash-legend-items" style="font-size:11px;">
-            <strong style="color:var(--text); margin-right:4px;">■ 월별 자산수익(+) vs 부채이자(−)</strong>
+          <div class="dash-nw-legend-dual">
+            <span style="color:var(--col-asset);">[좌축 추이]</span>
+            <span><span class="dash-nw-line-swatch" style="background:var(--col-teal);"></span>순자산</span>
+            <span><span class="dash-nw-line-swatch" style="background:var(--col-asset);"></span>총자산</span>
+            <span><span class="dash-nw-line-swatch dashed"></span>총부채</span>
+            <span class="dash-nw-legend-sep">|</span>
+            <span style="color:#7c3aed;">[우축 막대]</span>
             <span><span class="dash-legend-dot" style="background:#7c3aed;"></span>배당</span>
             <span><span class="dash-legend-dot" style="background:#0ea5e9;"></span>이자</span>
             <span><span class="dash-legend-dot" style="background:#10b981;"></span>매매·환차익</span>
             <span><span class="dash-legend-dot" style="background:#14b8a6;"></span>임대월세</span>
             ${rm.includeVirtual && rm.totRentVirtual > 0 ? `<span><span class="dash-legend-dot" style="background:#f59e0b;"></span>가상임대</span>` : ''}
             <span><span class="dash-legend-dot" style="background:#f43f5e;"></span>부채이자</span>
-            <span><span class="dash-legend-dot" style="background:var(--col-teal); border-radius:999px;"></span>순금융수익</span>
           </div>
           <div class="dash-nw-toggle-group">
             ${rm.totRentVirtual > 0 ? `<label class="filter-matured-toggle" title="전세보증금 가상임대수익을 자산수익 및 ROI에 포함"><input type="checkbox" id="dashAnnNwVirtChk" ${rm.includeVirtual ? 'checked' : ''} /><span>가상임대 포함</span></label>` : ''}
@@ -2589,24 +2773,11 @@ function renderDashboardAnnualAnalysis() {
             <button type="button" class="btn-mini exp-rec-ai-trigger-btn ${nwAiOpen ? 'is-open' : ''}" id="dashAnnAssetAiBtn" title="ROA·ROE·레버리지·부채금리·자산군별 수익률을 Gemini AI로 심층 진단">✦ AI 연간 자산·부채 진단</button>
           </div>
         </div>
-        ${buildAnnualAssetRoiBarSvg(rm, selMo)}
+        ${buildAnnualNetWorthComboSvg(monthsData, rm, selMo)}
         <div id="dashAnnAssetAiSlot"></div>
       </div>
 
       ${buildAnnualRoiLeveragePanelsHtml(rm)}
-
-      <div class="dash-annual-chart-box">
-        <div class="dash-annual-legend">
-          <div class="dash-legend-items">
-            <strong style="color:var(--text); margin-right:4px;">■ 월별 자산 · 부채 · 순자산 추이</strong>
-            <span><span class="dash-legend-dot" style="background:var(--col-teal);"></span>순자산</span>
-            <span><span class="dash-legend-dot" style="background:var(--col-asset);"></span>총자산</span>
-            <span><span class="dash-legend-dot" style="background:var(--col-debt);"></span>총부채</span>
-          </div>
-          <span>월을 클릭하면 상세 내역을 확인합니다</span>
-        </div>
-        ${buildAnnualNetWorthSvg(monthsData, selMo)}
-      </div>
     `;
   } else if (dashAnnualMode === 'breakdown') {
     kpisHtml = `
