@@ -3310,6 +3310,8 @@ function renderGoalRetirementTabInner(container) {
       let sumSelBal = 0;
       let sumSelDraw = 0;
       let rentIn = 0;
+      let nonPenDraw = 0;
+      let otherExtIn = 0;
       let loanPmt = 0;
       let postSellRent = 0;
 
@@ -3329,6 +3331,8 @@ function renderGoalRetirementTabInner(container) {
         });
         if (refAll) {
           rentIn = isReLinked ? Math.max(0, Number(refAll.netRent) || 0) : (isRet ? Math.round(effRent * 12) : 0);
+          nonPenDraw = isRet ? Math.max(0, Math.round(Number(refAll.nonPenDraw) || 0)) : 0;
+          otherExtIn = isRet ? Math.max(0, Math.round((effExtraOther + manualDivExtra) * 12)) : 0;
           loanPmt = Number(refAll.loanPmt) || 0;
           postSellRent = Number(refAll.postSellRent) || 0;
         }
@@ -3361,7 +3365,7 @@ function renderGoalRetirementTabInner(container) {
         }
       }
       const npsIn = (isRet && showNpsBar && age >= cfg.npsStartAge) ? npsAnnualAmt : 0;
-      const totalBarIn = isRet ? (sumSelDraw + rentIn + npsIn) : earnedIn;
+      const totalBarIn = isRet ? (sumSelDraw + nonPenDraw + rentIn + otherExtIn + npsIn) : earnedIn;
 
       fullTimeline.push({
         year: yr,
@@ -3372,6 +3376,8 @@ function renderGoalRetirementTabInner(container) {
         drawByK,
         sumSelBal,
         sumSelDraw,
+        nonPenDraw,
+        otherExtIn,
         earnedIn,
         earnedGrossRef,
         rentIn,
@@ -3521,7 +3527,19 @@ function renderGoalRetirementTabInner(container) {
     svgParts.push(`<line x1="${padL}" y1="${divY}" x2="${svgW - padR}" y2="${divY}" stroke="var(--border-strong)" stroke-width="1"/>`);
 
     // --- BOTTOM TIER: Annual Earned Income -> Retirement Pension & Withdrawal Bars ---
-    svgParts.push(`<text x="${padL + 8}" y="${bTop + 14}" font-size="11" font-weight="900" fill="var(--text)">② 연간 현금흐름: 은퇴 전 근로소득(실수령) → 은퇴 후 계좌출금·월세·국민연금</text>`);
+    const hasAnyNonPenDraw = visRows.some(r => r.isRet && r.nonPenDraw > 0);
+    const hasAnyOtherExt = visRows.some(r => r.isRet && r.otherExtIn > 0);
+    const nonPenBarCol = '#94a3b8';
+    const otherExtBarCol = '#ec4899';
+    const firstRetRow = visRows.find(r => r.isRet);
+    const firstRetExtraOut = firstRetRow ? ((firstRetRow.loanPmt || 0) + (firstRetRow.postSellRent || 0)) : 0;
+    svgParts.push(`<text x="${padL + 8}" y="${bTop + 14}" font-size="11" font-weight="900" fill="var(--text)">② 연간 현금흐름: 은퇴 전 근로소득(실수령) → 은퇴 후 ${hasAnyNonPenDraw ? '일반자산·' : ''}계좌출금·월세·국민연금</text>`);
+    if (targetAnnualSpend > 0) {
+      const spendBadgeTxt = firstRetExtraOut > 0
+        ? `┄ 기본 생활비 연 ${fmtCompact(targetAnnualSpend)} (+대출·임차 연 ${fmtCompact(firstRetExtraOut)})`
+        : `┄ 목표 생활비 연 ${fmtCompact(targetAnnualSpend)}`;
+      svgParts.push(`<text x="${svgW - padR - 4}" y="${bTop + 14}" text-anchor="end" font-size="10" font-weight="800" fill="#e11d48">${spendBadgeTxt}</text>`);
+    }
     [0, 1 / 3, 2 / 3, 1].forEach(frac => {
       const gy = bBase - bH * frac;
       svgParts.push(`<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${svgW - padR}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${frac === 0 ? '' : '3 3'}" stroke-width="${frac === 0 ? '1' : '0.85'}"/>`);
@@ -3551,7 +3569,7 @@ function renderGoalRetirementTabInner(container) {
       } else {
         let curB = bBase;
         const tipParts = [];
-        // Stack: National Pension (bottom) -> Rental Cash -> Selected Buckets
+        // Stack: National Pension (bottom) -> Rental Cash -> Other/Manual Div -> Non-Pension General Asset Draw -> Selected Buckets
         if (r.npsIn > 0) {
           const sh = Math.max(1.8, (r.npsIn / hiCF) * bH);
           svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(curB - sh).toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="${npsBarCol}" fill-opacity="0.88" stroke="var(--surface)" stroke-width="0.6"/>`);
@@ -3564,6 +3582,18 @@ function renderGoalRetirementTabInner(container) {
           curB -= sh;
           tipParts.push(`순월세 ${fmtCompact(r.rentIn)}`);
         }
+        if (r.otherExtIn > 0) {
+          const sh = Math.max(1.8, (r.otherExtIn / hiCF) * bH);
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(curB - sh).toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="${otherExtBarCol}" fill-opacity="0.82" stroke="var(--surface)" stroke-width="0.6"/>`);
+          curB -= sh;
+          tipParts.push(`기타·배당 ${fmtCompact(r.otherExtIn)}`);
+        }
+        if (r.nonPenDraw > 0) {
+          const sh = Math.max(1.8, (r.nonPenDraw / hiCF) * bH);
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(curB - sh).toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="${nonPenBarCol}" fill-opacity="0.85" stroke="var(--surface)" stroke-width="0.6"/>`);
+          curB -= sh;
+          tipParts.push(`일반자산(비연금) 인출 ${fmtCompact(r.nonPenDraw)}`);
+        }
         selectedKeys.forEach(k => {
           const dv = r.drawByK[k] || 0;
           if (!(dv > 0)) return;
@@ -3573,13 +3603,17 @@ function renderGoalRetirementTabInner(container) {
           curB -= sh;
           tipParts.push(`${mObj ? mObj.shortName : k} ${fmtCompact(dv)}`);
         });
-        const fullRetTip = `${r.year}년(${r.age}세 · 은퇴 후) · 연 총수입 ${fmtCompact(r.totalBarIn)} (월 ${fmtCompact(Math.round(r.totalBarIn / 12))})${tipParts.length ? ` = ${tipParts.join(' + ')}` : ''} · 목표생활비 연 ${fmtCompact(targetAnnualSpend)} · 잔고 ${fmtCompact(r.sumSelBal)}`;
+        const extraOutParts = [];
+        if (r.loanPmt > 0) extraOutParts.push(`대출원리금 연 ${fmtCompact(r.loanPmt)}`);
+        if (r.postSellRent > 0) extraOutParts.push(`임차월세 연 ${fmtCompact(r.postSellRent)}`);
+        const extraOutTip = extraOutParts.length ? ` (+${extraOutParts.join(' · ')})` : '';
+        const fullRetTip = `${r.year}년(${r.age}세 · 은퇴 후) · 연 총수입 ${fmtCompact(r.totalBarIn)} (월 ${fmtCompact(Math.round(r.totalBarIn / 12))})${tipParts.length ? ` = ${tipParts.join(' + ')}` : ''} · 목표생활비 연 ${fmtCompact(targetAnnualSpend)}${extraOutTip} · 연금·ISA 잔고 ${fmtCompact(r.sumSelBal)}`;
         if (r.totalBarIn > 0) {
           svgParts.push(`<rect x="${bx.toFixed(1)}" y="${curB.toFixed(1)}" width="${barW.toFixed(1)}" height="${(bBase - curB).toFixed(1)}" fill="transparent"><title>${fullRetTip}</title></rect>`);
         }
-        const showRetLbl = r.year === retireCalYear + 1 || r.year === npsCalYear || r.year === visEndYear;
+        const showRetLbl = r.year === retireCalYear + 1 || r.year === npsCalYear || (r.year === visEndYear && Math.abs(visEndYear - npsCalYear) >= 2);
         if (showRetLbl && r.totalBarIn > 0) {
-          svgParts.push(`<text x="${cx.toFixed(1)}" y="${Math.max(bTop + 12, curB - 4).toFixed(1)}" text-anchor="middle" font-size="8.8" font-weight="800" fill="var(--col-purple)">${fmtCompact(r.totalBarIn)}</text>`);
+          svgParts.push(`<text x="${cx.toFixed(1)}" y="${Math.max(bTop + 26, curB - 4).toFixed(1)}" text-anchor="middle" font-size="8.8" font-weight="800" fill="var(--col-purple)" stroke="var(--surface)" stroke-width="2.4" paint-order="stroke">${fmtCompact(r.totalBarIn)}</text>`);
         }
       }
 
@@ -3594,11 +3628,10 @@ function renderGoalRetirementTabInner(container) {
       }
     });
 
-    // Target Annual Living Cost dashed line across bottom tier
+    // Target Annual Living Cost dashed line across bottom tier (label placed in Tier 2 header to prevent overlap)
     if (targetAnnualSpend > 0) {
       const spendY = yCF(targetAnnualSpend);
       svgParts.push(`<line x1="${padL}" y1="${spendY.toFixed(1)}" x2="${svgW - padR}" y2="${spendY.toFixed(1)}" stroke="#e11d48" stroke-width="1.8" stroke-dasharray="5 4" style="pointer-events:none;"/>`);
-      svgParts.push(`<text x="${svgW - padR - 4}" y="${Math.max(bTop + 12, spendY - 5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="800" fill="#e11d48" stroke="var(--surface)" stroke-width="2.4" paint-order="stroke">목표 생활비 연 ${fmtCompact(targetAnnualSpend)}</text>`);
     }
 
     // Continuous vertical milestone lines spanning BOTH top & bottom tiers
@@ -3622,7 +3655,9 @@ function renderGoalRetirementTabInner(container) {
       <span style="color:var(--text);">─ 선택 합계</span>
       <span style="color:#10b981;">▮ 근로(실적)</span>
       <span style="color:#34d399;">▮ 근로(예상)</span>
+      ${hasAnyNonPenDraw ? `<span style="color:${nonPenBarCol};">▮ 일반자산 인출</span>` : ''}
       <span style="color:var(--col-purple);">▮ 계좌출금</span>
+      ${hasAnyOtherExt ? `<span style="color:${otherExtBarCol};">▮ 기타·배당</span>` : ''}
       ${isReLinked && reEvt && reEvt.mode === 'rental' && reEvt.netMonthlyRentPost > 0 ? `<span style="color:#0d9488;">▮ 순월세</span>` : ''}
       ${showNpsBar ? `<span style="color:${npsBarCol};">▮ 국민연금(${cfg.npsStartAge}세~)</span>` : ''}
       <span style="color:#e11d48;">┄ 목표생활비</span>
