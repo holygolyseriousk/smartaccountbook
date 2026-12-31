@@ -1682,3 +1682,59 @@
     height: 0;
     border-top: 2px dashed var(--col-debt);
   }
+
+/* ================= v37.89 EXECUTION CHECK (SHADING + LEFT BAR, NO STRIKETHROUGH) ================= */
+  .cf-modal-row.is-exec-clickable {
+    cursor: pointer;
+    border-radius: 7px;
+    padding-left: 7px;
+    padding-right: 7px;
+    margin-left: -4px;
+    margin-right: -4px;
+    transition: background 0.14s ease, opacity 0.14s ease;
+  }
+  .cf-modal-row.is-exec-clickable:hover {
+    background: var(--surface-2);
+  }
+  .cf-modal-row.is-executed {
+    background: var(--surface-2) !important;
+    border-left: 3px solid var(--col-income) !important;
+    opacity: 0.56;
+  }
+  .log-row-item.is-executed {
+    background: var(--surface-2) !important;
+    border-left: 3px solid var(--col-income) !important;
+  }
+  .log-row-item.is-executed .log-left,
+  .log-row-item.is-executed .log-amount {
+    opacity: 0.55;
+  }
+  .exp-exec-dot-btn {
+    width: 18px;
+    height: 18px;
+    min-width: 18px;
+    border-radius: 999px;
+    border: 1.5px solid var(--border-strong);
+    background: transparent;
+    color: transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    margin-right: 7px;
+    font-size: 10.5px;
+    font-weight: 900;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    align-self: center;
+    transition: all 0.14s ease;
+  }
+  .exp-exec-dot-btn:hover {
+    border-color: var(--col-income);
+  }
+  .exp-exec-dot-btn.is-done {
+    background: var(--col-income);
+    border-color: var(--col-income);
+    color: #fff;
+  }
