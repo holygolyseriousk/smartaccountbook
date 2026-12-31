@@ -1168,7 +1168,7 @@ if (debtHideMatEl) {
   debtHideMatEl.addEventListener('change', () => {
     if (typeof uiSessionState !== 'undefined') uiSessionState.hideMaturedDebts = !!debtHideMatEl.checked;
     rerenderDebtFilter();
-    if (typeof renderDebtAnalysisTab === 'function' && activeInvestSubTab === 'debt') renderDebtAnalysisTab();
+    if (typeof renderDebtAnalysisTab === 'function' && typeof activeInvestSubTab !== 'undefined' && activeInvestSubTab === 'debt') renderDebtAnalysisTab();
   });
 }
 document.getElementById('debtFilterAction').addEventListener('change', rerenderDebtFilter);
