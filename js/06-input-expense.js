@@ -2260,6 +2260,7 @@ function renderExpRecentLogs() {
         </div>
         <div class="log-right">
           ${amtHtml}
+          <button type="button" class="btn-mini" data-exec-exptx="${tx.id}" style="padding:3px 7px; font-size:11px; ${tx.isExecuted ? 'background:rgba(22,163,74,0.14); color:var(--col-income); border-color:rgba(22,163,74,0.45); font-weight:800;' : 'color:var(--text-muted);'}" title="실제 결제·실행 완료 여부 체크">${tx.isExecuted ? '☑ 실행' : '☐'}</button>
           <button type="button" class="btn-copy" data-copy-exptx="${tx.id}">복사</button>
           <button type="button" class="btn-danger" data-del-exptx="${tx.id}">삭제</button>
         </div>
@@ -2281,6 +2282,16 @@ function renderExpRecentLogs() {
   });
   el.querySelectorAll('[data-edit-exptx]').forEach(row => {
     row.addEventListener('click', () => startEditExpTx(row.dataset.editExptx));
+  });
+  el.querySelectorAll('[data-exec-exptx]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const tx = (state.expenseTransactions || []).find(t => t && t.id === btn.dataset.execExptx);
+      if (!tx) return;
+      tx.isExecuted = !tx.isExecuted;
+      saveState();
+      renderExpRecentLogs();
+    });
   });
   el.querySelectorAll('[data-copy-exptx]').forEach(btn => {
     btn.addEventListener('click', e => {

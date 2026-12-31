@@ -5,7 +5,8 @@ let cfLayerState = {
   assetDebtProj: true,
   recurring: true,
   incomeProj: true,
-  actualSpend: true
+  actualSpend: true,
+  includeVoucherSpend: false
 };
 let cfRulesDrawerOpen = false;
 let cfSelectedDateIso = '';
@@ -522,15 +523,19 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     if (memoStr) matchedExpEntries.push({ day: d, memo: memoStr.toLowerCase(), isVoucher: !!tx.isVoucherCharge });
     if (tx.sourceSubId && (!tx.subYM || tx.subYM === curYM)) matchedSubIds.add(tx.sourceSubId);
 
-    // Actual spend (실사용액 — 상품권 충전 제외 · 사용자 필터 연동)
-    if (!tx.isVoucherCharge && cfLayerState.actualSpend && passUser(tx.user)) {
+    // Actual spend (실사용액 — 충전포함 토글 · 사용자 필터 연동)
+    if ((!tx.isVoucherCharge || cfLayerState.includeVoucherSpend) && cfLayerState.actualSpend && passUser(tx.user)) {
+      const vTag = tx.isVoucherCharge ? `[충전→${tx.voucherItem || tx.voucherGroup || '상품권'}] ` : '';
       slot.actualSpends.push({
         id: tx.id,
+        expTxId: tx.id,
         date: tx.date,
         title: memoStr || tx.cat3 || tx.cat2 || tx.cat1 || '지출',
-        sub: `${tx.cat1 || ''} · ${tx.payInst || ''} ${tx.payProd || ''} (${tx.user || primaryUser})`.trim(),
+        sub: `${vTag}${tx.cat1 || ''} · ${tx.payInst || ''} ${tx.payProd || ''} (${tx.user || primaryUser})`.trim(),
         amount: amt,
-        user: tx.user || primaryUser
+        user: tx.user || primaryUser,
+        isVoucherCharge: !!tx.isVoucherCharge,
+        isExecuted: !!tx.isExecuted
       });
       slot.actualSpendSum += amt;
     }
@@ -548,12 +553,14 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         : `${tx.payType} · ${tx.payInst || ''} ${tx.payProd || ''}`.trim();
       const cfItem = {
         id: tx.id,
+        expTxId: tx.id,
         date: tx.date,
         title: memoStr || tx.cat3 || tx.cat2 || tx.cat1 || '지출',
         sub: chkSub,
         amount: amt,
         kind: 'direct_exp',
         isProjected: tx.date > todayIso,
+        isExecuted: !!tx.isExecuted,
         affectsCash: tx.payType === '체크카드' ? !!chkLinked : true
       };
       if (tx.date > todayIso) {
@@ -613,7 +620,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       const skipKey = `${curYM}|sub_${sub.id}`;
       const isSkipped = !!state.cashflowSkips[skipKey];
       const d = Math.max(1, Math.min(maxD, Number(sub.dayOfMonth) || 1));
-      const alreadyMatched = matchedSubIds.has(sub.id) || (kw && matchedExpEntries.some(e => e.memo.includes(kw) && (e.isVoucher ? e.day === d : Math.abs(e.day - d) <= 3)));
+      const alreadyMatched = matchedSubIds.has(sub.id) || (kw && matchedExpEntries.some(e => (e.memo === kw && Math.abs(e.day - d) <= 5) || (e.memo.includes(kw) && (e.isVoucher ? e.day === d : Math.abs(e.day - d) <= 3))));
       if (alreadyMatched) return;
       const amt = Math.round(Number(sub.amount) || 0);
       if (!(amt > 0)) return;
@@ -670,7 +677,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         });
         if (!isSkipped) slot.projIncomeSum += amt;
       } else {
-        const alreadyMatched = kw && matchedExpEntries.some(e => e.memo.includes(kw) && (e.isVoucher ? e.day === d : Math.abs(e.day - d) <= 3));
+        const alreadyMatched = kw && matchedExpEntries.some(e => (e.memo === kw && Math.abs(e.day - d) <= 5) || (e.memo.includes(kw) && (e.isVoucher ? e.day === d : Math.abs(e.day - d) <= 3)));
         if (alreadyMatched) return;
         // 과거 동일 키워드 지출이 신용카드 결제였다면 당일 CMA 잔고에서 차감하지 않음 (v36.98)
         let isCardRule = rule.isCardPay === true;
@@ -1398,6 +1405,7 @@ function renderCashflowCalendarTab() {
           <button type="button" class="cf-layer-pill ${cfLayerState.recurring ? 'active' : ''}" data-cf-layer="recurring">키워드 반복(예)</button>
           <button type="button" class="cf-layer-pill ${cfLayerState.incomeProj ? 'active' : ''}" data-cf-layer="incomeProj">수익 예정</button>
           <button type="button" class="cf-layer-pill ${cfLayerState.actualSpend ? 'active' : ''}" data-cf-layer="actualSpend">실사용액</button>
+          <button type="button" class="cf-layer-pill ${cfLayerState.includeVoucherSpend ? 'active' : ''}" data-cf-layer="includeVoucherSpend" title="상품권·포인트 충전 내역을 실사용액 합계에 포함">충전포함</button>
         </div>
         <div class="cf-month-nav">
           <button type="button" class="cf-month-arrow" id="cfPrevMonthBtn" title="이전 달">◀</button>
@@ -1664,8 +1672,12 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
           } else if (it.kind === 'loan_repay' && it.canUndoSched && it.loanId && it.schedYM) {
             actionHtml += `<button type="button" class="btn-mini" data-cf-loan-undo="${cfEsc(it.loanId)}" data-cf-loan-ym="${cfEsc(it.schedYM)}">예정 복구</button>`;
           }
+          if (it.expTxId) {
+            const done = !!it.isExecuted;
+            actionHtml += `<button type="button" class="btn-mini" data-cf-exec-exp="${cfEsc(it.expTxId)}" style="${done ? 'background:rgba(22,163,74,0.14); color:var(--col-income); border-color:rgba(22,163,74,0.45); font-weight:800;' : 'color:var(--text-muted);'}" title="실제 결제·실행 완료 여부 체크">${done ? '☑ 실행' : '☐ 미실행'}</button>`;
+          }
           return `
-          <div class="cf-modal-row ${it.isSkipped ? 'is-skipped' : ''}">
+          <div class="cf-modal-row ${it.isSkipped ? 'is-skipped' : ''}" style="${it.expTxId && it.isExecuted ? 'background:rgba(22,163,74,0.04);' : ''}">
             <div class="cf-modal-row-left">
               <div class="cf-modal-row-title">${cfEsc(it.title)}</div>
               <div class="cf-modal-row-sub">${cfEsc(it.sub || '')}</div>
@@ -1684,7 +1696,7 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
       html: `
         <div class="cf-modal-sec ${isFocus ? 'is-focus' : ''}">
           <div class="cf-modal-sec-head">
-            <span style="color:${color}; font-weight:800;">■ ${title} (${items.length}건)</span>
+            <span style="color:${color}; font-weight:800; display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">■ ${title} (${items.length}건)${key === 'spend' ? ` <button type="button" class="btn-mini ${cfLayerState.includeVoucherSpend ? 'accent' : ''}" id="cfModalToggleVoucherBtn" style="padding:1px 6px; font-size:10px;">충전포함 ${cfLayerState.includeVoucherSpend ? 'ON' : 'OFF'}</button>` : ''}</span>
             <strong style="color:${color};">${sign}${fmtNum(sum)}원</strong>
           </div>
           ${listHtml}
@@ -1698,11 +1710,33 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
     mkSection('proj_expense', '(예) 예상 지출 (카드대금·반복)', 'var(--col-expense)', row.projExpenses, '-'),
     mkSection('income', '실수입 (입금)', 'var(--col-income)', row.incomes, '+'),
     mkSection('expense', '실지출 (통장·결제 출금)', 'var(--col-expense)', row.expenses, '-'),
-    mkSection('spend', '실사용액 (카드대금 제외 · 사용자 필터)', 'var(--col-purple)', row.actualSpends, '-')
+    mkSection('spend', `실사용액 (${cfLayerState.includeVoucherSpend ? '충전 포함' : '충전 제외'} · 사용자 필터)`, 'var(--col-purple)', row.actualSpends, '-')
   ];
 
   const body = document.getElementById('cfDayModalBody');
   body.innerHTML = sections.map(s => s.html).join('');
+
+  const modalVoucherBtn = body.querySelector('#cfModalToggleVoucherBtn');
+  if (modalVoucherBtn) {
+    modalVoucherBtn.addEventListener('click', () => {
+      cfLayerState.includeVoucherSpend = !cfLayerState.includeVoucherSpend;
+      renderCashflowCalendarTab();
+      openCashflowDayModal(dateIso, focusSec);
+    });
+  }
+
+  body.querySelectorAll('[data-cf-exec-exp]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const txId = btn.dataset.cfExecExp;
+      const tx = (state.expenseTransactions || []).find(t => t && t.id === txId);
+      if (!tx) return;
+      tx.isExecuted = !tx.isExecuted;
+      saveState();
+      renderCashflowCalendarTab();
+      openCashflowDayModal(dateIso, focusSec);
+      if (typeof renderExpRecentLogs === 'function') renderExpRecentLogs();
+    });
+  });
 
   body.querySelectorAll('[data-cf-skip-key]').forEach(btn => {
     btn.addEventListener('click', () => {
