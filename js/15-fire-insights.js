@@ -5629,7 +5629,7 @@ function applySubscriptionBatchToLedger(targetYM) {
       ? String(draft.date)
       : getSubClampedDateISO(targetYM, sub.dayOfMonth);
     const effYM = dateIso.slice(0, 7);
-    const isCardPay = sub.payType === '신용카드' || sub.payType === '체크카드';
+    const isCreditCardPay = sub.payType === '신용카드';
 
     const benRes = typeof computeExpenseBenefitForTx === 'function'
       ? computeExpenseBenefitForTx({
@@ -5666,7 +5666,7 @@ function applySubscriptionBatchToLedger(targetYM) {
       isOnnuriPay: false,
       onnuriVoucherGroup: '',
       onnuriVoucherItem: '',
-      syncAccountBalance: isCardPay ? false : (sub.syncAccountBalance !== false),
+      syncAccountBalance: isCreditCardPay ? false : (sub.syncAccountBalance !== false),
       isVoucherCharge: false,
       voucherGroup: '',
       voucherItem: '',

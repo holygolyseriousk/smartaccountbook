@@ -766,6 +766,8 @@ function syncAccountRegistryToApp(targetState = state) {
           isOnnuriCard: !!cp.isOnnuriCard,
           onnuriVoucherGroup: cp.onnuriVoucherGroup || '',
           onnuriVoucherItem: cp.onnuriVoucherItem || '',
+          linkedBank: cType === '체크카드' ? (cp.linkedBank || '') : '',
+          linkedAccount: cType === '체크카드' ? (cp.linkedAccount || '') : '',
           history: oldProd && oldProd.history ? JSON.parse(JSON.stringify(oldProd.history)) : { [curKey]: 0 },
           perfHistory: oldProd && oldProd.perfHistory ? JSON.parse(JSON.stringify(oldProd.perfHistory)) : { [curKey]: 0 },
           benefitCategories: nextBCs
@@ -1206,7 +1208,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.90'
+        appVersion: 'v37.91'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

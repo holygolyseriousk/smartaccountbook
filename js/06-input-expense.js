@@ -2616,6 +2616,7 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
       prevTxForRecalc = state.expenseTransactions[idx];
       applyExpenseTransactionDelta(prevTxForRecalc, -1);
       txObj.createdAt = prevTxForRecalc.createdAt || Date.now();
+      if (prevTxForRecalc.isExecuted) txObj.isExecuted = true;
       if (prevTxForRecalc.isCancelled) {
         txObj.isCancelled = true;
         txObj.cancelDate = prevTxForRecalc.cancelDate || prevTxForRecalc.date || txObj.date;

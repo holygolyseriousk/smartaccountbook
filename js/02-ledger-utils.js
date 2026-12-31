@@ -6015,9 +6015,15 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
     addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
   });
   (state.expenseTransactions || []).forEach(tx => {
-    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
-    if (tx.syncAccountBalance === false) return;
-    const inst = (tx.payInst || '').trim(), acct = (tx.payProd || '').trim();
+    if (!tx || !tx.date || tx.isOnnuriPay || tx.payType === '신용카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
+    if (tx.payType === '체크카드' ? tx.syncAccountBalance !== true : tx.syncAccountBalance === false) return;
+    let inst = (tx.payInst || '').trim(), acct = (tx.payProd || '').trim();
+    if (tx.payType === '체크카드') {
+      const linked = getCheckCardLinkedAccount(inst, acct);
+      if (!linked) return;
+      inst = linked.bank;
+      acct = linked.account;
+    }
     if (tx.date <= cutoffIso) addSecCashAsOf(inst, acct, -(Number(tx.netAmount) || 0));
     if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
       const cInfo = getExpenseCancellationInfo(tx);
