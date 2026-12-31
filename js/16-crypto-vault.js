@@ -409,7 +409,7 @@ async function encryptBackupPayloadWithVault(payloadObj, metaPreview = {}) {
     throw new Error('VAULT_LOCKED');
   }
   const backupType = (payloadObj && payloadObj.type) || 'smartview_full_v1';
-  const appVersion = (payloadObj && payloadObj.appVersion) || 'v37.83';
+  const appVersion = (payloadObj && payloadObj.appVersion) || 'v37.84';
   const exportedAt = (payloadObj && payloadObj.exportedAt) || new Date().toISOString();
 
   const jsonStr = JSON.stringify(payloadObj);

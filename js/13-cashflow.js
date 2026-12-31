@@ -513,7 +513,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
   const matchedExpMemos = [];
   const matchedSubIds = new Set();
   (state.expenseTransactions || []).forEach(tx => {
-    if (!tx || tx.isVoucherCharge || !(tx.date || '').startsWith(curYM)) return;
+    if (!tx || !(tx.date || '').startsWith(curYM)) return;
     const d = Number(tx.date.slice(8, 10));
     const amt = Math.round(Number(tx.netAmount) || 0);
     if (!(amt > 0) || d < 1 || d > maxD) return;
@@ -522,8 +522,8 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     if (memoStr) matchedExpMemos.push(memoStr.toLowerCase());
     if (tx.sourceSubId && (!tx.subYM || tx.subYM === curYM)) matchedSubIds.add(tx.sourceSubId);
 
-    // Actual spend (실사용액 — 사용자 필터 연동)
-    if (cfLayerState.actualSpend && passUser(tx.user)) {
+    // Actual spend (실사용액 — 상품권 충전 제외 · 사용자 필터 연동)
+    if (!tx.isVoucherCharge && cfLayerState.actualSpend && passUser(tx.user)) {
       slot.actualSpends.push({
         id: tx.id,
         date: tx.date,
@@ -538,7 +538,10 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     const chkLinked = (tx.payType === '체크카드' && typeof getCheckCardLinkedAccount === 'function')
       ? getCheckCardLinkedAccount(tx.payInst, tx.payProd)
       : null;
-    const isDirectCash = !tx.isOnnuriPay && (tx.payType === '계좌이체' || tx.payType === '현금' || (tx.payType === '체크카드' && tx.syncAccountBalance !== false));
+    const isDirectCash = !tx.isOnnuriPay && (
+      tx.payType === '체크카드'
+      || ((tx.payType === '계좌이체' || tx.payType === '현금') && tx.syncAccountBalance !== false)
+    );
     if (isDirectCash) {
       const chkSub = tx.payType === '체크카드'
         ? (chkLinked ? `체크연동 ${chkLinked.bank} ${chkLinked.account} (${tx.payInst} ${tx.payProd})` : `체크카드 · ${tx.payInst || ''} ${tx.payProd || ''} (연결계좌 미지정)`)

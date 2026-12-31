@@ -1487,10 +1487,16 @@ function computeSecuritiesCashByAccountAsOf(cutoffIso) {
     applyExt((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
   });
   (state.expenseTransactions || []).forEach(tx => {
-    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
-    if (tx.syncAccountBalance === false) return;
-    const inst = (tx.payInst || '').trim();
-    const acct = (tx.payProd || '').trim();
+    if (!tx || !tx.date || tx.isOnnuriPay || tx.payType === '신용카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
+    if (tx.payType !== '체크카드' && tx.syncAccountBalance === false) return;
+    let inst = (tx.payInst || '').trim();
+    let acct = (tx.payProd || '').trim();
+    if (tx.payType === '체크카드') {
+      const linked = getCheckCardLinkedAccount(inst, acct);
+      if (!linked) return;
+      inst = linked.bank;
+      acct = linked.account;
+    }
     if (!cutoffIso || tx.date <= cutoffIso) {
       applyExt(inst, acct, -(Number(tx.netAmount) || 0));
     }
@@ -1721,10 +1727,16 @@ function recomputeSecuritiesFromLedger() {
     applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), Number(tx.amount) || 0);
   });
   (state.expenseTransactions || []).forEach(tx => {
-    if (!tx || !tx.date || tx.payType === '신용카드' || tx.payType === '체크카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
-    if (tx.syncAccountBalance === false) return;
-    const inst = (tx.payInst || '').trim();
-    const acct = (tx.payProd || '').trim();
+    if (!tx || !tx.date || tx.isOnnuriPay || tx.payType === '신용카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
+    if (tx.payType !== '체크카드' && tx.syncAccountBalance === false) return;
+    let inst = (tx.payInst || '').trim();
+    let acct = (tx.payProd || '').trim();
+    if (tx.payType === '체크카드') {
+      const linked = getCheckCardLinkedAccount(inst, acct);
+      if (!linked) return;
+      inst = linked.bank;
+      acct = linked.account;
+    }
     if (tx.date <= cutoffIso) {
       applyExternalFlowToSecCash(inst, acct, -(Number(tx.netAmount) || 0));
     }
@@ -3833,42 +3845,47 @@ function getCheckCardLinkedAccount(payInst, payProd) {
     return true;
   };
 
+  // 1) 설정 › 계좌·카드 관리 (state.accountHierarchy[].products)에 저장된 체크카드 연결계좌 우선 조회
   for (const inst of (state.accountHierarchy || [])) {
     if (!inst) continue;
-    for (const m of (inst.methods || [])) {
-      if (m.name !== '체크카드') continue;
-      for (const p of (m.products || [])) {
-        if (p.name !== prodName) continue;
-        if (inst.name === instName || !inst.isCardCompany) {
-          const lb = String(p.linkedBank || '').trim();
-          const la = String(p.linkedAccount || '').trim();
-          if (lb && la && isLiquidTarget(lb, la)) {
-            return { bank: lb, account: la, source: 'linked' };
-          }
+    const sameInst = inst.name === instName || inst.name.replace(/카드$/, '') === instName.replace(/카드$/, '');
+    for (const p of (inst.products || [])) {
+      if (!p || p.name !== prodName) continue;
+      if (p.cardType === '체크카드' && sameInst) {
+        const lb = String(p.linkedBank || '').trim();
+        const la = String(p.linkedAccount || '').trim();
+        if (lb && la && isLiquidTarget(lb, la)) {
+          return { bank: lb, account: la, source: 'linked' };
         }
       }
     }
   }
 
-  const checkCand = (b, a) => {
-    const bank = String(b || '').trim();
-    const acct = String(a || '').trim();
-    if (!bank || !acct) return null;
-    if (typeof isRegisteredSecuritiesAcct === 'function' && isRegisteredSecuritiesAcct(bank, acct)) {
-      return /CMA/i.test(`${bank}|${acct}`) ? { bank, account: acct, source: 'cma_match' } : null;
+  // 2) paymentHierarchy에 동기화된 linkedBank / linkedAccount 조회
+  for (const inst of (state.paymentHierarchy || [])) {
+    if (!inst || inst.name !== instName) continue;
+    for (const m of (inst.methods || [])) {
+      if (m.name !== '체크카드') continue;
+      for (const p of (m.products || [])) {
+        if (!p || p.name !== prodName) continue;
+        const lb = String(p.linkedBank || '').trim();
+        const la = String(p.linkedAccount || '').trim();
+        if (lb && la && isLiquidTarget(lb, la)) {
+          return { bank: lb, account: la, source: 'linked_ph' };
+        }
+      }
     }
-    return { bank, account: acct, source: 'name_match' };
-  };
+  }
 
+  // 3) 폴백: 동일 금융사·계좌명 매칭
   for (const inst of (state.accountHierarchy || [])) {
     if (!inst || inst.isCardCompany) continue;
-    for (const m of (inst.methods || [])) {
-      for (const p of (m.products || [])) {
-        for (const acc of (p.accounts || [])) {
-          if (acc.name === prodName && (inst.name === instName || inst.name.replace(/카드$/, '') === instName.replace(/카드$/, ''))) {
-            const hit = checkCand(inst.name, acc.name);
-            if (hit) return hit;
-          }
+    const sameInst = inst.name === instName || inst.name.replace(/카드$/, '') === instName.replace(/카드$/, '');
+    if (!sameInst) continue;
+    for (const p of (inst.products || [])) {
+      for (const acc of (p.accounts || [])) {
+        if (acc && acc.name === prodName && isLiquidTarget(inst.name, acc.name)) {
+          return { bank: inst.name, account: acc.name, source: 'name_match' };
         }
       }
     }
@@ -3985,8 +4002,8 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
     (state.expenseTransactions || []).forEach(tx => {
       if (!tx || !passUser(tx.user)) return;
       if (tx.payType === '신용카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
-      if (tx.isVoucherCharge || tx.isOnnuriPay) return;
-      if (tx.syncAccountBalance === false) return;
+      if (tx.isOnnuriPay) return;
+      if (tx.payType !== '체크카드' && tx.syncAccountBalance === false) return;
       let matchBank = (tx.payInst || '').trim();
       let matchAcct = (tx.payProd || '').trim();
       if (tx.payType === '체크카드') {
