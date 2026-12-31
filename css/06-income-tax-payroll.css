@@ -1301,3 +1301,110 @@
     accent-color: var(--col-teal);
     cursor: pointer;
   }
+
+/* ================= v37.78 ANNUAL EXPENSE 2-GROUP DRILLDOWN (SEPARATE SUB-CHARTS) ================= */
+  .dash-ann-drill-panel {
+    margin-top: 10px;
+    padding: 11px 12px;
+    border-radius: 12px;
+    background: var(--surface-2);
+    border: 1px solid color-mix(in srgb, var(--drill-col, var(--col-expense)) 38%, var(--border));
+    border-top: 3px solid var(--drill-col, var(--col-expense));
+  }
+  .dash-ann-drill-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 9px;
+  }
+  .dash-ann-drill-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--text);
+  }
+  .dash-ann-drill-sub {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .dash-ann-drill-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .dash-ann-drill-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 9px;
+  }
+  .dash-ann-drill-grid.cols-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .dash-ann-drill-grid.cols-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @media (max-width: 960px) {
+    .dash-ann-drill-grid.cols-3 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .dash-ann-mini-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 10px 7px;
+    border-top: 2.5px solid var(--mini-col, var(--col-expense));
+    transition: border-color 0.15s ease;
+  }
+  .dash-ann-mini-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 2px;
+  }
+  .dash-ann-mini-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--text);
+  }
+  .dash-ann-mini-total {
+    font-size: 12.5px;
+    font-weight: 900;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  .dash-ann-mini-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dash-ann-drill-stacked-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px 7px;
+  }
+  .dash-ann-drill-subchips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 7px;
+  }

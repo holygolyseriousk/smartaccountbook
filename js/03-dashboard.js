@@ -347,10 +347,12 @@ function renderDashboard() {
   }
 }
 
-/* ================= DASHBOARD ANNUAL GRAPHICAL ANALYSIS (v36.55 · v37.74 소득 대분류 + 지출 2그룹 누적) ================= */
+/* ================= DASHBOARD ANNUAL GRAPHICAL ANALYSIS (v36.55 · v37.78 지출 2그룹 세부 항목 드릴다운) ================= */
 let dashAnnualMode = 'cashflow'; // 'cashflow' | 'networth' | 'breakdown'
 let dashAnnualBarStyle = 'grouped'; // 'grouped' (지출 2그룹 · 기본) | 'stacked' (대분류 전체) | 'total' (합계 2색)
 let dashAnnualHighlightCat = null; // { sec: 'income' | 'expense', name: string } | null
+let dashAnnualDrillView = 'split'; // 'split' (항목별 분리 그래프 · 기본) | 'stacked' (그룹 내 누적 그래프)
+let dashAnnualDrillSubCat = null; // 그룹 내 누적 그래프에서 선택한 세부 대분류명
 let dashAnnualYearOverride = null;
 let dashAnnualSelectedMonth = null;
 
@@ -749,7 +751,7 @@ function buildStackedBarSvgGroup({ clipId, barX, barW, baseY, maxV, plotH, segme
     curBottom = segY;
 
     const isHlActive = !!hlCat;
-    const isThisHl = isHlActive && hlCat.sec === secKey && hlCat.name === seg.name;
+    const isThisHl = isHlActive && hlCat.sec === secKey && (hlCat.name === seg.name || (seg.groupName && hlCat.name === seg.groupName));
     let op = isSel ? 0.96 : 0.84;
     if (seg.isVirtual) op = isSel ? 0.86 : 0.70;
     if (isHlActive) op = isThisHl ? 1.0 : 0.16;
@@ -819,18 +821,45 @@ function buildAnnualCashflowSvg(monthsData, selectedMo, opts = {}) {
         isVirtual: !!item.isVirtual,
         val: Math.max(0, Number((d.incByCat || {})[item.name]) || 0)
       })).filter(s => s.val > 0);
-      const expSegs = barStyle === 'grouped'
-        ? expGroupLegend.map(item => ({
-            name: item.name,
-            color: item.color,
-            val: Math.max(0, Number((d.expByGroup || {})[item.name]) || 0),
-            detailNote: buildExpGroupDetailNote(d.expByCat, item.name)
-          })).filter(s => s.val > 0)
-        : expLegend.map(item => ({
+      const expSegs = (() => {
+        if (barStyle !== 'grouped') {
+          return expLegend.map(item => ({
             name: item.name,
             color: item.color,
             val: Math.max(0, Number((d.expByCat || {})[item.name]) || 0)
           })).filter(s => s.val > 0);
+        }
+        const splitGroupName = (hlCat && hlCat.sec === 'expense' && DASH_ANNUAL_EXP_GROUP_META[hlCat.name]) ? hlCat.name : '';
+        const out = [];
+        expGroupLegend.forEach(item => {
+          if (splitGroupName && item.name === splitGroupName) {
+            expLegend
+              .filter(catIt => getAnnualExpGroupName(catIt.name) === splitGroupName)
+              .forEach(catIt => {
+                const v = Math.max(0, Number((d.expByCat || {})[catIt.name]) || 0);
+                if (v > 0) {
+                  out.push({
+                    name: catIt.name,
+                    groupName: splitGroupName,
+                    color: catIt.color,
+                    val: v
+                  });
+                }
+              });
+          } else {
+            const v = Math.max(0, Number((d.expByGroup || {})[item.name]) || 0);
+            if (v > 0) {
+              out.push({
+                name: item.name,
+                color: item.color,
+                val: v,
+                detailNote: buildExpGroupDetailNote(d.expByCat, item.name)
+              });
+            }
+          }
+        });
+        return out;
+      })();
 
       const incBuilt = buildStackedBarSvgGroup({
         clipId: `cfIncClip_${i}`,
@@ -952,6 +981,243 @@ function buildAnnualCashflowSvg(monthsData, selectedMo, opts = {}) {
       ${netLinePath}
       ${netDots}
     </svg>
+  `;
+}
+
+function buildAnnualSingleCatMiniSvg(monthsData, catName, catColor, selectedMo, avgVal) {
+  const W = 400, H = 122, padL = 10, padR = 10, padT = 22, padB = 22;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const colW = plotW / 12;
+  const baseY = padT + plotH;
+
+  const vals = monthsData.map(d => Math.max(0, Number((d.expByCat || {})[catName]) || 0));
+  const maxV = Math.max(...vals, 10000);
+  const peakIdx = vals.reduce((best, v, idx) => (v > vals[best] ? idx : best), 0);
+  const yScale = v => baseY - (Math.max(0, v) / maxV) * plotH;
+
+  const gridLines = [0, 0.5, 1].map(r => {
+    const gy = (padT + plotH * r).toFixed(1);
+    return `<line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="var(--border)" stroke-dasharray="2.5 2.5" stroke-width="0.9"/>`;
+  }).join('');
+
+  const avgLineHtml = avgVal > 0
+    ? `<line x1="${padL}" y1="${yScale(avgVal).toFixed(1)}" x2="${W - padR}" y2="${yScale(avgVal).toFixed(1)}" stroke="${catColor}" stroke-opacity="0.45" stroke-dasharray="4 3" stroke-width="1.2"/>`
+    : '';
+
+  const barW = Math.min(18, colW * 0.58);
+  const colsHtml = monthsData.map((d, i) => {
+    const v = vals[i];
+    const cx = padL + colW * i + colW / 2;
+    const isSel = d.month === selectedMo;
+    const isPeak = v > 0 && i === peakIdx;
+    const bh = v > 0 ? Math.max(2.5, (v / maxV) * plotH) : 0;
+    const by = baseY - bh;
+    const selBg = isSel
+      ? `<rect x="${(padL + colW * i + 1).toFixed(1)}" y="${padT - 4}" width="${(colW - 2).toFixed(1)}" height="${plotH + 7}" rx="5" fill="${catColor}" fill-opacity="0.12" stroke="${catColor}" stroke-opacity="0.4" stroke-width="0.9"/>`
+      : '';
+    const rectHtml = bh > 0
+      ? `<rect x="${(cx - barW / 2).toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2.5" fill="${catColor}" fill-opacity="${isSel || isPeak ? '0.98' : '0.78'}"/>`
+      : `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(baseY - 1.5).toFixed(1)}" width="${barW.toFixed(1)}" height="1.5" rx="0.8" fill="var(--border)"/>`;
+    const valLbl = v > 0
+      ? `<text x="${cx.toFixed(1)}" y="${Math.max(10, by - 4).toFixed(1)}" text-anchor="middle" font-size="${isSel || isPeak ? '8.5' : '7.8'}" font-weight="${isSel || isPeak ? '800' : '600'}" fill="${isSel || isPeak ? catColor : 'var(--text-muted)'}">${fmtCompact(v)}</text>`
+      : '';
+    const tip = `${d.label} · ${catName}: ${fmtNum(v)}원`;
+    return `
+      <g class="dash-ann-col-hit" data-ann-mo="${d.month}" style="cursor:pointer;">
+        <title>${_escDash(tip)}</title>
+        ${selBg}
+        ${rectHtml}
+        ${valLbl}
+        <text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="9.5" font-weight="${isSel ? '800' : '600'}" fill="${isSel ? catColor : 'var(--text-muted)'}">${d.month}월</text>
+      </g>
+    `;
+  }).join('');
+
+  return `
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; overflow:visible;">
+      ${gridLines}
+      ${avgLineHtml}
+      ${colsHtml}
+    </svg>
+  `;
+}
+
+function buildAnnualExpGroupStackedSvg(monthsData, memberCats, groupName, selectedMo, activeSubCat) {
+  const W = 1120, H = 186, padL = 18, padR = 18, padT = 26, padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const colW = plotW / 12;
+  const baseY = padT + plotH;
+
+  const groupVals = monthsData.map(d => Math.max(0, Number((d.expByGroup || {})[groupName]) || 0));
+  const maxV = Math.max(...groupVals, 10000);
+  const avgVal = groupVals.reduce((s, v) => s + v, 0) / 12;
+  const yScale = v => baseY - (Math.max(0, v) / maxV) * plotH;
+
+  const gridLines = [0, 0.5, 1].map(r => {
+    const gy = (padT + plotH * r).toFixed(1);
+    return `<line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>`;
+  }).join('');
+
+  const avgLineHtml = avgVal > 0
+    ? `<line x1="${padL}" y1="${yScale(avgVal).toFixed(1)}" x2="${W - padR}" y2="${yScale(avgVal).toFixed(1)}" stroke="var(--text-muted)" stroke-opacity="0.45" stroke-dasharray="5 4" stroke-width="1.2"/>`
+    : '';
+
+  const hlObj = activeSubCat ? { sec: 'expense', name: activeSubCat } : null;
+  const clipDefs = [];
+  const barW = Math.min(34, colW * 0.44);
+
+  const colsHtml = monthsData.map((d, i) => {
+    const cx = padL + colW * i + colW / 2;
+    const isSel = d.month === selectedMo;
+    const gTot = groupVals[i];
+    const segs = memberCats.map(catIt => ({
+      name: catIt.name,
+      color: catIt.color,
+      val: Math.max(0, Number((d.expByCat || {})[catIt.name]) || 0)
+    })).filter(s => s.val > 0);
+
+    const built = buildStackedBarSvgGroup({
+      clipId: `drillExpClip_${i}`,
+      barX: cx - barW / 2,
+      barW,
+      baseY,
+      maxV,
+      plotH,
+      segments: segs,
+      secKey: 'expense',
+      colLabel: d.label,
+      totalVal: gTot,
+      isSel,
+      hlCat: hlObj,
+      rx: 3.5
+    });
+    if (built.defs) clipDefs.push(built.defs);
+
+    const selBg = isSel
+      ? `<rect x="${(padL + colW * i + 2).toFixed(1)}" y="${padT - 5}" width="${(colW - 4).toFixed(1)}" height="${plotH + 9}" rx="8" fill="var(--col-expense)" fill-opacity="0.08" stroke="var(--col-expense)" stroke-opacity="0.32" stroke-width="1"/>`
+      : '';
+
+    let topLbl = '';
+    if (activeSubCat) {
+      const sv = Math.max(0, Number((d.expByCat || {})[activeSubCat]) || 0);
+      if (sv > 0) {
+        const sc = getAnnualCatColor('expense', activeSubCat);
+        topLbl = `<text x="${cx.toFixed(1)}" y="${Math.max(12, built.topY - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="${sc}">${fmtCompact(sv)}</text>`;
+      }
+    } else if (gTot > 0) {
+      topLbl = `<text x="${cx.toFixed(1)}" y="${Math.max(12, built.topY - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isSel ? '800' : '700'}" fill="${isSel ? 'var(--text)' : 'var(--text-muted)'}">${fmtCompact(gTot)}</text>`;
+    }
+
+    const detailTxt = buildExpGroupDetailNote(d.expByCat, groupName);
+    const tip = `${d.label} · ${groupName} 합계 ${fmtNum(gTot)}원${detailTxt ? ` (${detailTxt})` : ''}`;
+
+    return `
+      <g class="dash-ann-col-hit" data-ann-mo="${d.month}" style="cursor:pointer;">
+        <title>${_escDash(tip)}</title>
+        ${selBg}
+        ${built.rects}
+        ${topLbl}
+        <text x="${cx.toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="11" font-weight="${isSel ? '800' : '600'}" fill="${isSel ? 'var(--col-expense)' : 'var(--text-muted)'}">${d.label}</text>
+      </g>
+    `;
+  }).join('');
+
+  return `
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" style="display:block; overflow:visible;">
+      ${clipDefs.length ? `<defs>${clipDefs.join('')}</defs>` : ''}
+      ${gridLines}
+      ${avgLineHtml}
+      ${colsHtml}
+    </svg>
+  `;
+}
+
+function buildAnnualExpGroupDrilldownHtml({ groupName, monthsData, expLegend, totExp, selectedMo, drillView, activeSubCat }) {
+  const meta = DASH_ANNUAL_EXP_GROUP_META[groupName];
+  if (!meta) return '';
+
+  const memberCats = (expLegend || [])
+    .filter(item => getAnnualExpGroupName(item.name) === groupName && item.total > 0);
+  if (!memberCats.length) return '';
+
+  const groupTotal = memberCats.reduce((s, c) => s + (Number(c.total) || 0), 0);
+  const groupShare = totExp > 0 ? ((groupTotal / totExp) * 100).toFixed(1) : '0.0';
+  const groupMoAvg = Math.round(groupTotal / 12);
+  const viewMode = drillView === 'stacked' ? 'stacked' : 'split';
+  const safeSubCat = (activeSubCat && memberCats.some(c => c.name === activeSubCat)) ? activeSubCat : null;
+
+  let contentHtml = '';
+  if (viewMode === 'split') {
+    const orderedCards = memberCats.slice().sort((a, b) => b.total - a.total);
+    const gridCls = orderedCards.length === 3 ? 'cols-3' : (orderedCards.length === 2 || orderedCards.length === 4 ? 'cols-2' : '');
+    const cardsHtml = orderedCards.map(catIt => {
+      const catShareInGroup = groupTotal > 0 ? ((catIt.total / groupTotal) * 100).toFixed(1) : '0.0';
+      const catAvg = Math.round(catIt.total / 12);
+      let peakMo = 0, peakVal = 0;
+      monthsData.forEach(d => {
+        const v = Math.max(0, Number((d.expByCat || {})[catIt.name]) || 0);
+        if (v > peakVal) { peakVal = v; peakMo = d.month; }
+      });
+      const selMoVal = Math.max(0, Number(((monthsData[selectedMo - 1] || {}).expByCat || {})[catIt.name]) || 0);
+      return `
+        <div class="dash-ann-mini-card" style="--mini-col:${catIt.color};">
+          <div class="dash-ann-mini-head">
+            <span class="dash-ann-mini-name">
+              <span class="dash-ann-leg-dot" style="background:${catIt.color};"></span>
+              <span>${_escDash(catIt.name)}</span>
+              <span style="font-size:10px; font-weight:700; color:var(--text-muted);">(${catShareInGroup}%)</span>
+            </span>
+            <span class="dash-ann-mini-total">${fmtNum(catIt.total)}원</span>
+          </div>
+          <div class="dash-ann-mini-meta">
+            <span>월평균 ${fmtCompact(catAvg)} · ${selectedMo}월 <strong style="color:${selMoVal > 0 ? catIt.color : 'var(--text-muted)'};">${fmtCompact(selMoVal)}</strong></span>
+            <span>${peakMo > 0 ? `최대 ${peakMo}월 ${fmtCompact(peakVal)}` : ''}</span>
+          </div>
+          ${buildAnnualSingleCatMiniSvg(monthsData, catIt.name, catIt.color, selectedMo, catAvg)}
+        </div>
+      `;
+    }).join('');
+    contentHtml = `<div class="dash-ann-drill-grid ${gridCls}">${cardsHtml}</div>`;
+  } else {
+    const subChipsHtml = memberCats.map(catIt => {
+      const isAct = safeSubCat === catIt.name;
+      const isDim = !!safeSubCat && !isAct;
+      const pct = groupTotal > 0 ? ((catIt.total / groupTotal) * 100).toFixed(1) : '0.0';
+      return `<button type="button" class="dash-ann-leg-chip ${isAct ? 'is-active' : (isDim ? 'is-dim' : '')}" data-ann-drill-sub="${_escDash(catIt.name)}" style="--chip-col:${catIt.color};" title="클릭하여 ${_escDash(catIt.name)} 강조"><span class="dash-ann-leg-dot" style="background:${catIt.color};"></span><span>${_escDash(catIt.name)} <span style="font-size:9.5px; color:var(--text-muted);">${fmtCompact(catIt.total)} · ${pct}%</span></span></button>`;
+    }).join('');
+
+    contentHtml = `
+      <div class="dash-ann-drill-stacked-box">
+        <div class="dash-ann-drill-subchips">
+          <span style="font-size:10.5px; font-weight:800; color:var(--text-muted); margin-right:2px;">세부 항목</span>
+          ${subChipsHtml}
+          ${safeSubCat ? `<button type="button" class="btn-mini" id="dashAnnClearDrillSubBtn" style="margin-left:auto; padding:1px 6px; font-size:10px;">항목강조 해제</button>` : `<span style="margin-left:auto; font-size:10.5px; color:var(--text-muted); font-weight:600;">점선: 월평균 ${fmtCompact(groupMoAvg)}</span>`}
+        </div>
+        ${buildAnnualExpGroupStackedSvg(monthsData, memberCats, groupName, selectedMo, safeSubCat)}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="dash-ann-drill-panel" id="dashAnnualDrillPanel" style="--drill-col:${meta.color};">
+      <div class="dash-ann-drill-head">
+        <div class="dash-ann-drill-title">
+          <span class="dash-ann-leg-dot" style="background:${meta.color};"></span>
+          <span>📂 ${_escDash(groupName)} 세부 항목별 연간 그래프 (${memberCats.length}개 항목)</span>
+          <span class="dash-ann-drill-sub">연간 ${fmtNum(groupTotal)}원 (지출 비중 ${groupShare}% · 월평균 ${fmtNum(groupMoAvg)}원)</span>
+        </div>
+        <div class="dash-ann-drill-actions">
+          <div class="dash-ann-style-seg" title="세부 항목 표시 방식 전환">
+            <button type="button" class="dash-ann-style-btn ${viewMode === 'split' ? 'active' : ''}" data-ann-drill-view="split">항목별 분리</button>
+            <button type="button" class="dash-ann-style-btn ${viewMode === 'stacked' ? 'active' : ''}" data-ann-drill-view="stacked">그룹 누적</button>
+          </div>
+          <button type="button" class="btn-mini" id="dashAnnCloseDrillBtn">닫기 ✕</button>
+        </div>
+      </div>
+      ${contentHtml}
+    </div>
   `;
 }
 
@@ -1090,18 +1356,31 @@ function buildAnnualBreakdownHtml(expCats, quarters, totalYearExp, hasVirtual = 
         isVirtual: !!item.isVirtual,
         val: Math.max(0, Number((q.incByCat || {})[item.name]) || 0)
       })).filter(s => s.val > 0);
-      const qExpSegs = barStyle === 'grouped'
-        ? expGroupLegend.map(item => ({
-            name: item.name,
-            color: item.color,
-            val: Math.max(0, Number((q.expByGroup || {})[item.name]) || 0),
-            detailNote: buildExpGroupDetailNote(q.expByCat, item.name)
-          })).filter(s => s.val > 0)
-        : expLegend.map(item => ({
+      const qExpSegs = (() => {
+        if (barStyle !== 'grouped') {
+          return expLegend.map(item => ({
             name: item.name,
             color: item.color,
             val: Math.max(0, Number((q.expByCat || {})[item.name]) || 0)
           })).filter(s => s.val > 0);
+        }
+        const splitG = (hlCat && hlCat.sec === 'expense' && DASH_ANNUAL_EXP_GROUP_META[hlCat.name]) ? hlCat.name : '';
+        const out = [];
+        expGroupLegend.forEach(item => {
+          if (splitG && item.name === splitG) {
+            expLegend
+              .filter(catIt => getAnnualExpGroupName(catIt.name) === splitG)
+              .forEach(catIt => {
+                const v = Math.max(0, Number((q.expByCat || {})[catIt.name]) || 0);
+                if (v > 0) out.push({ name: catIt.name, groupName: splitG, color: catIt.color, val: v });
+              });
+          } else {
+            const v = Math.max(0, Number((q.expByGroup || {})[item.name]) || 0);
+            if (v > 0) out.push({ name: item.name, color: item.color, val: v, detailNote: buildExpGroupDetailNote(q.expByCat, item.name) });
+          }
+        });
+        return out;
+      })();
 
       const qiBuilt = buildStackedBarSvgGroup({
         clipId: `qIncClip_${i}`,
@@ -1643,15 +1922,23 @@ function renderDashboardAnnualAnalysis() {
     const hlCat = isMultiSegBar ? dashAnnualHighlightCat : null;
     let stackedLegendHtml = '';
     if (isMultiSegBar) {
+      const isExpGroupDrill = !!(dashAnnualBarStyle === 'grouped' && hlCat && hlCat.sec === 'expense' && DASH_ANNUAL_EXP_GROUP_META[hlCat.name]);
+
       const renderChips = (secKey, list, showDesc = false) => list.map(item => {
         const isAct = hlCat && hlCat.sec === secKey && hlCat.name === item.name;
         const isDim = hlCat && !isAct;
         const subDesc = (showDesc && item.desc) ? ` <span style="font-size:9.5px; color:var(--text-muted); font-weight:600;">(${_escDash(item.desc)})</span>` : '';
-        return `<button type="button" class="dash-ann-leg-chip ${isAct ? 'is-active' : (isDim ? 'is-dim' : '')}" data-ann-hl-sec="${secKey}" data-ann-hl-name="${_escDash(item.name)}" style="--chip-col:${item.color};" title="${_escDash(item.name)}${item.desc ? ` (${_escDash(item.desc)})` : ''} · 연간 ${fmtNum(item.total)}원 · 클릭하여 강조"><span class="dash-ann-leg-dot" style="background:${item.color};"></span><span>${_escDash(item.name)}${subDesc}</span></button>`;
+        const drillArrow = (showDesc && secKey === 'expense' && DASH_ANNUAL_EXP_GROUP_META[item.name])
+          ? ` <span style="font-size:9.5px; color:${isAct ? 'var(--text)' : 'var(--text-muted)'};">${isAct ? '▴' : '▾'}</span>`
+          : '';
+        const chipTip = (showDesc && secKey === 'expense' && DASH_ANNUAL_EXP_GROUP_META[item.name])
+          ? `${item.name} (${item.desc}) · 연간 ${fmtNum(item.total)}원 · 클릭하면 세부 항목별 그래프를 나눠서 표시합니다`
+          : `${item.name}${item.desc ? ` (${item.desc})` : ''} · 연간 ${fmtNum(item.total)}원 · 클릭하여 강조`;
+        return `<button type="button" class="dash-ann-leg-chip ${isAct ? 'is-active' : (isDim ? 'is-dim' : '')}" data-ann-hl-sec="${secKey}" data-ann-hl-name="${_escDash(item.name)}" style="--chip-col:${item.color};" title="${_escDash(chipTip)}"><span class="dash-ann-leg-dot" style="background:${item.color};"></span><span>${_escDash(item.name)}${subDesc}${drillArrow}</span></button>`;
       }).join('');
 
       let hlBannerHtml = '';
-      if (hlCat) {
+      if (hlCat && !isExpGroupDrill) {
         const legArr = hlCat.sec === 'income' ? incLegend : activeExpLegend;
         const matchedItem = legArr.find(x => x.name === hlCat.name);
         const hlCol = matchedItem ? matchedItem.color : getAnnualCatColor(hlCat.sec, hlCat.name);
@@ -1693,7 +1980,7 @@ function renderDashboardAnnualAnalysis() {
       <div class="dash-annual-chart-box">
         <div class="dash-annual-legend">
           ${isMultiSegBar
-            ? `<span style="font-size:11px; color:var(--text-muted); font-weight:600;">${dashAnnualBarStyle === 'grouped' ? '수입 대분류 + 지출 2그룹(필수·변동) · 칩 클릭 시 강조' : '수입·지출 대분류 전체 · 칩 클릭 시 강조'}</span>`
+            ? `<span style="font-size:11px; color:var(--text-muted); font-weight:600;">${dashAnnualBarStyle === 'grouped' ? '필수·고정 / 변동·소비 칩 클릭 시 세부 항목별 그래프가 펼쳐집니다' : '수입·지출 대분류 전체 · 칩 클릭 시 강조'}</span>`
             : `<div class="dash-legend-items">
                 <span><span class="dash-legend-dot" style="background:var(--col-income);"></span>월 수입</span>
                 ${hasVirtual ? `<span><span class="dash-legend-dot" style="background:var(--col-debt); opacity:0.82;"></span>가상수익 (장부)</span>` : ''}
@@ -1705,6 +1992,17 @@ function renderDashboardAnnualAnalysis() {
         </div>
         ${stackedLegendHtml}
         ${buildAnnualCashflowSvg(monthsData, selMo, { barStyle: dashAnnualBarStyle, incLegend, expLegend, expGroupLegend, highlightCat: hlCat })}
+        ${(dashAnnualBarStyle === 'grouped' && hlCat && hlCat.sec === 'expense' && DASH_ANNUAL_EXP_GROUP_META[hlCat.name])
+          ? buildAnnualExpGroupDrilldownHtml({
+              groupName: hlCat.name,
+              monthsData,
+              expLegend,
+              totExp,
+              selectedMo: selMo,
+              drillView: dashAnnualDrillView,
+              activeSubCat: dashAnnualDrillSubCat
+            })
+          : ''}
       </div>
     `;
   }
@@ -1758,10 +2056,18 @@ function renderDashboardAnnualAnalysis() {
       const name = btn.dataset.annHlName;
       if (dashAnnualHighlightCat && dashAnnualHighlightCat.sec === sec && dashAnnualHighlightCat.name === name) {
         dashAnnualHighlightCat = null;
+        dashAnnualDrillSubCat = null;
       } else {
         dashAnnualHighlightCat = { sec, name };
+        dashAnnualDrillSubCat = null;
       }
       renderDashboardAnnualAnalysis();
+      if (dashAnnualHighlightCat && dashAnnualBarStyle === 'grouped' && sec === 'expense' && DASH_ANNUAL_EXP_GROUP_META[name]) {
+        const drillEl = document.getElementById('dashAnnualDrillPanel');
+        if (drillEl && typeof drillEl.scrollIntoView === 'function') {
+          drillEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
     });
   });
 
@@ -1769,6 +2075,43 @@ function renderDashboardAnnualAnalysis() {
   if (clearHlBtn) {
     clearHlBtn.addEventListener('click', () => {
       dashAnnualHighlightCat = null;
+      dashAnnualDrillSubCat = null;
+      renderDashboardAnnualAnalysis();
+    });
+  }
+
+  const closeDrillBtn = document.getElementById('dashAnnCloseDrillBtn');
+  if (closeDrillBtn) {
+    closeDrillBtn.addEventListener('click', () => {
+      dashAnnualHighlightCat = null;
+      dashAnnualDrillSubCat = null;
+      renderDashboardAnnualAnalysis();
+    });
+  }
+
+  host.querySelectorAll('[data-ann-drill-view]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextV = btn.dataset.annDrillView === 'stacked' ? 'stacked' : 'split';
+      if (dashAnnualDrillView !== nextV) {
+        dashAnnualDrillView = nextV;
+        if (nextV === 'split') dashAnnualDrillSubCat = null;
+        renderDashboardAnnualAnalysis();
+      }
+    });
+  });
+
+  host.querySelectorAll('[data-ann-drill-sub]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nm = btn.dataset.annDrillSub;
+      dashAnnualDrillSubCat = (dashAnnualDrillSubCat === nm) ? null : nm;
+      renderDashboardAnnualAnalysis();
+    });
+  });
+
+  const clearDrillSubBtn = document.getElementById('dashAnnClearDrillSubBtn');
+  if (clearDrillSubBtn) {
+    clearDrillSubBtn.addEventListener('click', () => {
+      dashAnnualDrillSubCat = null;
       renderDashboardAnnualAnalysis();
     });
   }
