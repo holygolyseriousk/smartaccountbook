@@ -353,7 +353,6 @@ let dashAnnualBarStyle = 'grouped'; // 'grouped' (지출 2그룹 · 기본) | 's
 let dashAnnualHighlightCat = null; // { sec: 'income' | 'expense', name: string } | null
 let dashAnnualDrillView = 'split'; // 'split' (항목별 분리 그래프 · 기본) | 'stacked' (그룹 내 누적 그래프)
 let dashAnnualDrillSubCat = null; // 그룹 내 누적 그래프에서 선택한 세부 대분류명
-let dashAnnualNwIncludeVirtual = false; // 자산·부채 ROI에 전세 가상임대수익 포함 여부
 let dashAnnualNwIncludeValuation = false; // 자산·부채 ROI에 시세·평가변동 포함 여부
 let dashAnnualYearOverride = null;
 let dashAnnualSelectedMonth = null;
@@ -1485,8 +1484,51 @@ function computeAnnualRoiAndLeverageModel(targetYear, monthsData, opts = {}) {
   const interestDebtRatePct = avgInterestDebt > 0 ? (totDebtInterest / avgInterestDebt) * 100 * annualizeFactor : 0;
   const spreadPct = avgDebt > 0 ? (roaPct - effectiveDebtRatePct) : null;
   const interestDebtSpreadPct = avgInterestDebt > 0 ? (roaPct - interestDebtRatePct) : null;
-  const refRateForSaved = interestDebtRatePct > 0 ? interestDebtRatePct : (Number(state.rentConversionRate) || 4.0);
-  const zeroIntInterestSaved = Math.round(avgZeroIntDebt * (refRateForSaved / 100));
+  // v37.82: 무이자 절감효과 기준금리를 실제 임대보증금 계약 전환율(가중평균)에 자동 연동
+  let depRateWeightedNum = 0;
+  let depRateWeightedDen = 0;
+  const yrStartIso = `${targetYear}-01-01`;
+  const yrEndIso = `${targetYear}-12-31`;
+  const allDebtForConv = state.debtTransactions || [];
+  allDebtForConv.forEach(tx => {
+    if (!tx || (tx.action || 'start') !== 'start' || tx.category !== '임대보증금') return;
+    if (ufActive && !isUserSelected(tx.debtor || primaryUser)) return;
+    const sDate = tx.startDate || '';
+    const terms = typeof resolveLoanEffectiveTermsAsOf === 'function'
+      ? resolveLoanEffectiveTermsAsOf(tx, allDebtForConv, yrEndIso)
+      : { endDate: tx.endDate || '', rate: Number(tx.rate) || 0 };
+    const eDate = terms.endDate || tx.endDate || '9999-12-31';
+    if (sDate && sDate > yrEndIso) return;
+    if (eDate && eDate < yrStartIso) return;
+    const rVal = Number(terms.rate) > 0 ? Number(terms.rate) : (Number(tx.rate) || 0);
+    const amtVal = Math.max(0, Number(tx.amount) || 0);
+    if (rVal > 0 && amtVal > 0) {
+      depRateWeightedNum += amtVal * rVal;
+      depRateWeightedDen += amtVal;
+    }
+  });
+  if (depRateWeightedDen <= 0) {
+    (state.leaseContracts || []).forEach(lc => {
+      if (!lc || lc.status === 'ended') return;
+      const rVal = Number(lc.conversionRate) || 0;
+      const amtVal = Math.max(0, Number(lc.deposit) || 0);
+      if (rVal > 0 && amtVal > 0) {
+        depRateWeightedNum += amtVal * rVal;
+        depRateWeightedDen += amtVal;
+      }
+    });
+  }
+  const depositConvRatePct = depRateWeightedDen > 0
+    ? (depRateWeightedNum / depRateWeightedDen)
+    : (Number(state.rentConversionRate) > 0 ? Number(state.rentConversionRate) : 4.5);
+  const otherZeroIntDebt = Math.max(0, avgZeroIntDebt - avgRentDeposit);
+  const otherZeroRefRatePct = interestDebtRatePct > 0 ? interestDebtRatePct : depositConvRatePct;
+  const zeroIntInterestSaved = Math.round(
+    avgRentDeposit * (depositConvRatePct / 100) + otherZeroIntDebt * (otherZeroRefRatePct / 100)
+  );
+  const zeroIntRefRatePct = avgZeroIntDebt > 0
+    ? (zeroIntInterestSaved / avgZeroIntDebt) * 100
+    : depositConvRatePct;
 
   // Per-Asset-Class ROI
   const catMetaList = [
@@ -1596,6 +1638,8 @@ function computeAnnualRoiAndLeverageModel(targetYear, monthsData, opts = {}) {
     interestDebtRatePct,
     spreadPct,
     interestDebtSpreadPct,
+    depositConvRatePct,
+    zeroIntRefRatePct,
     zeroIntInterestSaved,
     bridge: {
       nwDiff,
@@ -1877,7 +1921,7 @@ function buildAnnualRoiLeveragePanelsHtml(roiModel) {
             </div>
             <div style="font-size:10.5px; color:var(--text-muted); margin-top:4px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px;">
               <span>연 원금상환 <strong>${fmtCompact(m.totDebtRepaid)}</strong> · 이자 <strong>${fmtCompact(m.totDebtInterest)}</strong></span>
-              ${m.zeroIntInterestSaved > 0 ? `<span style="color:var(--col-teal); font-weight:700;">무이자 절감효과 연 약 +${fmtCompact(m.zeroIntInterestSaved)}</span>` : ''}
+              ${m.zeroIntInterestSaved > 0 ? `<span style="color:var(--col-teal); font-weight:700;" title="보증금·무이자 부채 ${fmtCompact(m.avgZeroIntDebt)} × 계약 전환율 연 ${m.zeroIntRefRatePct.toFixed(2)}% 기준 (가상임대수익 이중계상 없이 레버리지 효과로 단일 반영)">무이자 절감효과 연 약 +${fmtCompact(m.zeroIntInterestSaved)} (연 ${m.zeroIntRefRatePct.toFixed(1)}% 기준)</span>` : ''}
             </div>
           </div>
         ` : `<div style="font-size:11px; color:var(--text-muted);">해당 연도에 보유한 부채가 없어 100% 자기자본(1.00배)으로 운용 중입니다.</div>`}
@@ -2454,7 +2498,7 @@ function buildAnnualSelectedMonthDetailHtml(targetYear, selRow, mode) {
     let moCarryStripHtml = '';
     if (typeof computeAnnualRoiAndLeverageModel === 'function') {
       const mRoi = computeAnnualRoiAndLeverageModel(targetYear, [selRow], {
-        includeVirtual: dashAnnualNwIncludeVirtual,
+        includeVirtual: false,
         includeValuation: false
       }).roiMonths[mo - 1];
       if (mRoi && (mRoi.assetReturn !== 0 || mRoi.debtInterest > 0)) {
@@ -2715,7 +2759,7 @@ function renderDashboardAnnualAnalysis() {
   let nwRoiModel = null;
   if (dashAnnualMode === 'networth') {
     nwRoiModel = computeAnnualRoiAndLeverageModel(targetYear, monthsData, {
-      includeVirtual: dashAnnualNwIncludeVirtual,
+      includeVirtual: false,
       includeValuation: dashAnnualNwIncludeValuation
     });
     const rm = nwRoiModel;
@@ -2764,11 +2808,9 @@ function renderDashboardAnnualAnalysis() {
             <span><span class="dash-legend-dot" style="background:#0ea5e9;"></span>이자</span>
             <span><span class="dash-legend-dot" style="background:#10b981;"></span>매매·환차익</span>
             <span><span class="dash-legend-dot" style="background:#14b8a6;"></span>임대월세</span>
-            ${rm.includeVirtual && rm.totRentVirtual > 0 ? `<span><span class="dash-legend-dot" style="background:#f59e0b;"></span>가상임대</span>` : ''}
             <span><span class="dash-legend-dot" style="background:#f43f5e;"></span>부채이자</span>
           </div>
           <div class="dash-nw-toggle-group">
-            ${rm.totRentVirtual > 0 ? `<label class="filter-matured-toggle" title="전세보증금 가상임대수익을 자산수익 및 ROI에 포함"><input type="checkbox" id="dashAnnNwVirtChk" ${rm.includeVirtual ? 'checked' : ''} /><span>가상임대 포함</span></label>` : ''}
             <label class="filter-matured-toggle" title="시세·평가변동까지 합산한 총수익 기준 ROA·ROE·레버리지 계산"><input type="checkbox" id="dashAnnNwValChk" ${rm.includeValuation ? 'checked' : ''} /><span>시세변동 포함 ROI</span></label>
             <button type="button" class="btn-mini exp-rec-ai-trigger-btn ${nwAiOpen ? 'is-open' : ''}" id="dashAnnAssetAiBtn" title="ROA·ROE·레버리지·부채금리·자산군별 수익률을 Gemini AI로 심층 진단">✦ AI 연간 자산·부채 진단</button>
           </div>
@@ -3048,13 +3090,6 @@ function renderDashboardAnnualAnalysis() {
     });
   });
 
-  const nwVirtChk = document.getElementById('dashAnnNwVirtChk');
-  if (nwVirtChk) {
-    nwVirtChk.addEventListener('change', () => {
-      dashAnnualNwIncludeVirtual = !!nwVirtChk.checked;
-      renderDashboardAnnualAnalysis();
-    });
-  }
   const nwValChk = document.getElementById('dashAnnNwValChk');
   if (nwValChk) {
     nwValChk.addEventListener('change', () => {
@@ -3722,7 +3757,7 @@ function renderCreditLineDetailSection(secKey, cat, catId) {
               </div>
             </div>
             <div class="tax-extra-actions">
-              <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">연장된 만기일과 금리가 이자·가상임대수익 계산에 즉시 반영됩니다.</span>
+              <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">연장된 만기일과 금리가 이자·무이자 절감효과 계산에 즉시 반영됩니다.</span>
               <button type="button" class="btn-mini accent" id="regQuickSaveBtn" style="padding:5px 12px;">만기 연장 저장</button>
             </div>
           </div>

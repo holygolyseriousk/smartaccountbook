@@ -1078,7 +1078,6 @@ function getAnnualAssetAiSignature(annualData, roiModel, extraNote = '') {
   const ufLbl = typeof getSelectedUsersLabel === 'function' ? getSelectedUsersLabel() : '전체';
   return [
     roiModel.targetYear,
-    roiModel.includeVirtual ? '1' : '0',
     roiModel.includeValuation ? '1' : '0',
     Math.round(roiModel.avgAsset),
     Math.round(roiModel.avgDebt),
@@ -1100,7 +1099,6 @@ function buildAnnualAssetDebtAiPayload(annualData, roiModel, extraNote = '') {
     year: m.targetYear,
     activeMonths: m.activeMonthCount,
     evaluationBasis: m.includeValuation ? '시세·평가변동 포함 총수익 기준' : '확정 현금흐름 수익 기준',
-    includeVirtualRent: !!m.includeVirtual,
     userQuestion: String(extraNote || '').trim(),
     balanceSheet: {
       startMonth: firstM ? firstM.month : 1,
@@ -1120,7 +1118,6 @@ function buildAnnualAssetDebtAiPayload(annualData, roiModel, extraNote = '') {
       interest: m.totInterest,
       realizedGain: m.totRealized,
       rentCash: m.totRentCash,
-      rentVirtual: m.includeVirtual ? m.totRentVirtual : 0,
       totalConfirmedAssetReturn: m.totConfirmedReturn,
       totalAssetReturnUsed: m.effectiveAssetReturn,
       totalDebtInterestCost: m.totDebtInterest,
@@ -1138,6 +1135,8 @@ function buildAnnualAssetDebtAiPayload(annualData, roiModel, extraNote = '') {
       effectiveAllDebtRatePct: Number(m.effectiveDebtRatePct.toFixed(2)),
       spreadVsAllDebtPctPoint: m.spreadPct !== null ? Number(m.spreadPct.toFixed(2)) : null,
       spreadVsInterestDebtPctPoint: m.interestDebtSpreadPct !== null ? Number(m.interestDebtSpreadPct.toFixed(2)) : null,
+      zeroInterestRefRatePct: Number((m.zeroIntRefRatePct || 0).toFixed(2)),
+      depositConvRatePct: Number((m.depositConvRatePct || 0).toFixed(2)),
       zeroInterestDebtSavedAnnualEst: m.zeroIntInterestSaved
     },
     netWorthBridge: m.bridge,

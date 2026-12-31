@@ -2613,71 +2613,9 @@ function recomputePaymentCardHistoryFromLedger() {
    from 임대보증금 debts using 전월세전환율, and reflects book income in '임대소득'.
 */
 function recomputeVirtualRentIncome() {
-  const virtualList = [];
-  const monthlyVirtualMap = {};
-  const allDebtTxs = state.debtTransactions || [];
-
-  const depositDebts = allDebtTxs.filter(tx =>
-    tx.category === '임대보증금' && (tx.action || 'start') === 'start' && (Number(tx.amount) || 0) > 0 && (Number(tx.rate) || 0) > 0 && tx.startDate && tx.endDate
-  );
-
-  depositDebts.forEach(tx => {
-    const effTerms = typeof resolveLoanEffectiveTermsAsOf === 'function'
-      ? resolveLoanEffectiveTermsAsOf(tx, allDebtTxs, '9999-12-31')
-      : { endDate: tx.endDate, rate: Number(tx.rate) || 0 };
-    const effEndDate = effTerms.endDate || tx.endDate;
-    const linkedRepays = allDebtTxs.filter(r =>
-      r && r.action === 'repay' && r.startDate &&
-      ((r.targetDebtId && r.targetDebtId === tx.id) || (tx.sourceLeaseId && r.sourceLeaseId === tx.sourceLeaseId))
-    );
-    const [sy, sm, sd] = tx.startDate.split('-').map(Number);
-    const [ey, em] = effEndDate.split('-').map(Number);
-
-    let cy = sy, cm = sm;
-    let guard = 0;
-    while ((cy < ey || (cy === ey && cm <= em)) && guard < 240) {
-      const day = Math.min(sd, daysInMonth(cy, cm));
-      const iso = `${cy}-${pad2(cm)}-${pad2(day)}`;
-      if (iso >= tx.startDate && (tx.startDate === effEndDate ? iso <= effEndDate : iso < effEndDate)) {
-        const repaidSoFar = linkedRepays.reduce((s, r) => (r.startDate <= iso ? s + (Number(r.amount) || 0) : s), 0);
-        const remDep = Math.max(0, (Number(tx.amount) || 0) - repaidSoFar);
-        if (remDep <= 0) break;
-        const moTerms = typeof resolveLoanEffectiveTermsAsOf === 'function'
-          ? resolveLoanEffectiveTermsAsOf(tx, allDebtTxs, iso)
-          : { rate: Number(tx.rate) || 0 };
-        const effRate = Number(moTerms.rate) > 0 ? Number(moTerms.rate) : (Number(tx.rate) || 0);
-        const monthlyAmt = Math.round(remDep * (effRate / 100) / 12);
-        if (monthlyAmt <= 0) { cm += 1; if (cm > 12) { cm = 1; cy += 1; } guard += 1; continue; }
-        const ym = ymKey(cy, cm);
-        monthlyVirtualMap[ym] = (monthlyVirtualMap[ym] || 0) + monthlyAmt;
-        virtualList.push({
-          id: `vinc_${tx.id}_${ym}`,
-          sourceDebtId: tx.id,
-          sourceLeaseId: tx.sourceLeaseId || '',
-          isVirtual: true,
-          noCashflow: true,
-          date: iso,
-          user: tx.debtor || '본인',
-          cat1: '사업소득',
-          cat2: '전월세전환 가상수익',
-          propertyName: tx.propertyName || '임대 물건',
-          bank: '장부상 수익',
-          account: '현금흐름 없음',
-          amount: monthlyAmt,
-          rate: effRate,
-          depositAmount: remDep,
-          includeTax: false,
-          memo: `${tx.propertyName || '임대보증금'} 보증금 ${fmtCompact(remDep)} × 연 ${effRate.toFixed(2)}% ÷ 12`,
-          createdAt: 0
-        });
-      }
-      cm += 1;
-      if (cm > 12) { cm = 1; cy += 1; }
-      guard += 1;
-    }
-  });
-
-  state.virtualIncomeTransactions = virtualList;
+  // v37.82: 가상임대수익 장부 생성을 중단하고 실제 현금흐름 기준으로 통일
+  // (전세 보증금의 경제적 가치는 자산·부채 분석의 무이자 레버리지 절감효과로 단일 반영 · 백업 호환성을 위해 빈 배열 유지)
+  state.virtualIncomeTransactions = [];
 
   // Sync active 보증금 debts (start - repay, regardless of rate or endDate) onto matching realestate items in assetDetails
   const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate');
@@ -2748,7 +2686,7 @@ function recomputeVirtualRentIncome() {
     });
   }
 
-  // Sync virtual book income into Dashboard '사업소득' (inc_3) without double-counting incomeTransactions
+  // v37.82: Dashboard '사업소득' (inc_3)에는 실제 현금수입(incomeTransactions)만 반영 (가상수익 미합산)
   const rentCat = (state.categories.income || []).find(c => c.id === 'inc_3' || c.name === '사업소득' || c.name === '임대소득');
   if (rentCat) {
     const baseMap = (rentCat.baseHistory && typeof rentCat.baseHistory === 'object') ? rentCat.baseHistory : {};
@@ -2761,21 +2699,17 @@ function recomputeVirtualRentIncome() {
     });
     const allKeys = new Set([
       ...Object.keys(baseMap),
-      ...Object.keys(monthlyVirtualMap),
       ...Object.keys(manualBizByYM),
       ...Object.keys(rentCat.history || {}),
       ymKey(state.currentYear, state.currentMonth)
     ]);
     const nextHistory = {};
     allKeys.forEach(k => {
-      nextHistory[k] = (Number(baseMap[k]) || 0) + (Number(monthlyVirtualMap[k]) || 0) + (Number(manualBizByYM[k]) || 0);
+      nextHistory[k] = (Number(baseMap[k]) || 0) + (Number(manualBizByYM[k]) || 0);
     });
     rentCat.history = nextHistory;
-
-    const curKey = ymKey(state.currentYear, state.currentMonth);
-    const curVirt = monthlyVirtualMap[curKey] || 0;
-    if (curVirt > 0) {
-      rentCat.reason = `임대 월세 등 사업소득에 임대보증금 전월세전환 가상수익(+${fmtNum(curVirt)}원, 장부상 수익)이 합산되었습니다.`;
+    if (typeof rentCat.reason === 'string' && rentCat.reason.includes('가상수익')) {
+      rentCat.reason = '';
     }
   }
 

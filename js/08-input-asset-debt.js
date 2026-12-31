@@ -616,11 +616,12 @@ function updateDebtPreview() {
   const contractDay = Number((startIso || '').split('-')[2]) || 1;
 
   if (isRentDeposit) {
-    const monthlyVirt = Math.round(amt * (rate / 100) / 12);
+    const annualSaved = Math.round(amt * (rate / 100));
+    const monthlySaved = Math.round(annualSaved / 12);
     const propName = document.getElementById('debtPropertySelect').value || '임대 물건';
     box.innerHTML = `
       <span>보증금: <strong style="color:var(--col-debt);">+${fmtNum(amt)}원</strong> (${propName} · 전환율 ${rate.toFixed(2)}%)</span>
-      <span>매월 ${contractDay}일 가상 임대수익: <strong style="color:var(--col-purple);">+${fmtNum(monthlyVirt)}원</strong> (장부상 수익)</span>
+      <span>무이자 절감효과: <strong style="color:var(--col-teal);">연 약 +${fmtNum(annualSaved)}원</strong> (월 약 ${fmtNum(monthlySaved)}원 환산 · 레버리지 반영)</span>
     `;
     return;
   }
@@ -913,9 +914,9 @@ function renderDebtRecentLogs() {
     const isRepay = act === 'repay';
     const isAdjust = act === 'adjust';
     const isRent = tx.category === '임대보증금';
-    const virtAmt = (isStart && isRent) ? Math.round((Number(tx.amount) || 0) * ((Number(tx.rate) || 0) / 100) / 12) : 0;
+    const annSavedAmt = (isStart && isRent) ? Math.round((Number(tx.amount) || 0) * ((Number(tx.rate) || 0) / 100)) : 0;
     const propTag = tx.propertyName ? ` · ${tx.propertyName}` : '';
-    const virtNote = virtAmt > 0 ? ` · 월 가상수익 +${fmtNum(virtAmt)}원` : '';
+    const virtNote = annSavedAmt > 0 ? ` · 무이자 절감 연 약 ${fmtCompact(annSavedAmt)}` : '';
     const dateStr = isStart ? `${tx.startDate} ~ ${tx.endDate}` : tx.startDate;
     const effRate = (isStart && tx._effectiveRate !== undefined) ? Number(tx._effectiveRate) : Number(tx.rate || 0);
     const effLim = (isStart && tx._effectiveCreditLimit !== undefined) ? Number(tx._effectiveCreditLimit) : Number(tx.creditLimit || 0);
@@ -1379,7 +1380,7 @@ document.getElementById('debtEntryForm').addEventListener('submit', e => {
                   : (adjustMode === 'close' ? '한도대출 약정 해지가 반영되었습니다.' : '한도대출 잔고 기준점이 갱신되었습니다.')))
           : (isRepay
               ? (payBank ? `부채 상환이 반영되고 ${payBank} ${payAccount} 잔고에서 차감되었습니다.` : '부채 상환 내역이 반영되었습니다.')
-              : (isRentDeposit ? '임대보증금 및 매월 가상 임대수익이 자동 등록되었습니다.' : '부채 내역이 저장되었습니다.')));
+              : (isRentDeposit ? '임대보증금이 등록되었습니다. (무이자 레버리지 분석에 자동 반영)' : '부채 내역이 저장되었습니다.')));
     showToast(toastMsg);
   }
 
