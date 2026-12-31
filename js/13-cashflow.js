@@ -1672,12 +1672,10 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
           } else if (it.kind === 'loan_repay' && it.canUndoSched && it.loanId && it.schedYM) {
             actionHtml += `<button type="button" class="btn-mini" data-cf-loan-undo="${cfEsc(it.loanId)}" data-cf-loan-ym="${cfEsc(it.schedYM)}">예정 복구</button>`;
           }
-          if (it.expTxId) {
-            const done = !!it.isExecuted;
-            actionHtml += `<button type="button" class="btn-mini" data-cf-exec-exp="${cfEsc(it.expTxId)}" style="${done ? 'background:rgba(22,163,74,0.14); color:var(--col-income); border-color:rgba(22,163,74,0.45); font-weight:800;' : 'color:var(--text-muted);'}" title="실제 결제·실행 완료 여부 체크">${done ? '☑ 실행' : '☐ 미실행'}</button>`;
-          }
+          const execRowCls = it.expTxId ? ` is-exec-clickable${it.isExecuted ? ' is-executed' : ''}` : '';
+          const execRowAttr = it.expTxId ? ` data-cf-exec-exp="${cfEsc(it.expTxId)}" title="${it.isExecuted ? '실행 완료 (클릭하여 해제)' : '클릭하여 실행 완료 표시'}"` : '';
           return `
-          <div class="cf-modal-row ${it.isSkipped ? 'is-skipped' : ''}" style="${it.expTxId && it.isExecuted ? 'background:rgba(22,163,74,0.04);' : ''}">
+          <div class="cf-modal-row ${it.isSkipped ? 'is-skipped' : ''}${execRowCls}"${execRowAttr}>
             <div class="cf-modal-row-left">
               <div class="cf-modal-row-title">${cfEsc(it.title)}</div>
               <div class="cf-modal-row-sub">${cfEsc(it.sub || '')}</div>
@@ -1725,9 +1723,10 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
     });
   }
 
-  body.querySelectorAll('[data-cf-exec-exp]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const txId = btn.dataset.cfExecExp;
+  body.querySelectorAll('[data-cf-exec-exp]').forEach(rowEl => {
+    rowEl.addEventListener('click', e => {
+      if (e.target && e.target.closest('button, select, input, a')) return;
+      const txId = rowEl.dataset.cfExecExp;
       const tx = (state.expenseTransactions || []).find(t => t && t.id === txId);
       if (!tx) return;
       tx.isExecuted = !tx.isExecuted;

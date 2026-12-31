@@ -2248,7 +2248,8 @@ function renderExpRecentLogs() {
       ? `<div class="log-amount cancelled-amt">-${fmtNum(tx.netAmount)}원</div>`
       : `<div class="log-amount" style="color:var(--col-expense);">-${fmtNum(effNetAmt)}원</div>`;
     return `
-      <div class="log-row-item ${editingExpTxId === tx.id ? 'editing-row' : ''} ${cInfo.isFullCancel ? 'cancelled-row' : ''}" data-edit-exptx="${tx.id}">
+      <div class="log-row-item ${editingExpTxId === tx.id ? 'editing-row' : ''} ${cInfo.isFullCancel ? 'cancelled-row' : ''} ${tx.isExecuted ? 'is-executed' : ''}" data-edit-exptx="${tx.id}">
+        <button type="button" class="exp-exec-dot-btn ${tx.isExecuted ? 'is-done' : ''}" data-exec-exptx="${tx.id}" title="${tx.isExecuted ? '실행 완료 (클릭하여 해제)' : '클릭하여 실행 완료 체크'}" aria-label="실행 여부 체크">✓</button>
         <div class="log-left">
           <div class="log-top-line">
             <span class="tx-badge" data-quick-exp-cat="${escE(tx.cat1)}" style="background:${getExpenseCatBadgeColor(tx.cat1)}; cursor:pointer;" title="클릭하여 '${escE(tx.cat1)}' 카테고리만 필터">${escE(tx.cat1)}</span>
@@ -2260,7 +2261,6 @@ function renderExpRecentLogs() {
         </div>
         <div class="log-right">
           ${amtHtml}
-          <button type="button" class="btn-mini" data-exec-exptx="${tx.id}" style="padding:3px 7px; font-size:11px; ${tx.isExecuted ? 'background:rgba(22,163,74,0.14); color:var(--col-income); border-color:rgba(22,163,74,0.45); font-weight:800;' : 'color:var(--text-muted);'}" title="실제 결제·실행 완료 여부 체크">${tx.isExecuted ? '☑ 실행' : '☐'}</button>
           <button type="button" class="btn-copy" data-copy-exptx="${tx.id}">복사</button>
           <button type="button" class="btn-danger" data-del-exptx="${tx.id}">삭제</button>
         </div>
