@@ -519,7 +519,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     if (!(amt > 0) || d < 1 || d > maxD) return;
     const slot = byDay(d);
     const memoStr = String(tx.memo || '').trim();
-    if (memoStr) matchedExpEntries.push({ day: d, memo: memoStr.toLowerCase() });
+    if (memoStr) matchedExpEntries.push({ day: d, memo: memoStr.toLowerCase(), isVoucher: !!tx.isVoucherCharge });
     if (tx.sourceSubId && (!tx.subYM || tx.subYM === curYM)) matchedSubIds.add(tx.sourceSubId);
 
     // Actual spend (실사용액 — 상품권 충전 제외 · 사용자 필터 연동)
@@ -613,7 +613,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       const skipKey = `${curYM}|sub_${sub.id}`;
       const isSkipped = !!state.cashflowSkips[skipKey];
       const d = Math.max(1, Math.min(maxD, Number(sub.dayOfMonth) || 1));
-      const alreadyMatched = matchedSubIds.has(sub.id) || (kw && matchedExpEntries.some(e => e.memo.includes(kw) && Math.abs(e.day - d) <= 3));
+      const alreadyMatched = matchedSubIds.has(sub.id) || (kw && matchedExpEntries.some(e => e.memo.includes(kw) && (e.isVoucher ? e.day === d : Math.abs(e.day - d) <= 3)));
       if (alreadyMatched) return;
       const amt = Math.round(Number(sub.amount) || 0);
       if (!(amt > 0)) return;
@@ -670,7 +670,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         });
         if (!isSkipped) slot.projIncomeSum += amt;
       } else {
-        const alreadyMatched = kw && matchedExpEntries.some(e => e.memo.includes(kw) && Math.abs(e.day - d) <= 3);
+        const alreadyMatched = kw && matchedExpEntries.some(e => e.memo.includes(kw) && (e.isVoucher ? e.day === d : Math.abs(e.day - d) <= 3));
         if (alreadyMatched) return;
         // 과거 동일 키워드 지출이 신용카드 결제였다면 당일 CMA 잔고에서 차감하지 않음 (v36.98)
         let isCardRule = rule.isCardPay === true;
@@ -1694,12 +1694,12 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
   };
 
   const sections = [
-    mkSection('income', '실수입 (입금)', 'var(--col-income)', row.incomes, '+'),
     mkSection('proj_income', '(예) 예상 수입', 'var(--col-income)', row.projIncomes, '+'),
-    mkSection('expense', '실지출 (통장·결제 출금)', 'var(--col-expense)', row.expenses, '-'),
     mkSection('proj_expense', '(예) 예상 지출 (카드대금·반복)', 'var(--col-expense)', row.projExpenses, '-'),
+    mkSection('income', '실수입 (입금)', 'var(--col-income)', row.incomes, '+'),
+    mkSection('expense', '실지출 (통장·결제 출금)', 'var(--col-expense)', row.expenses, '-'),
     mkSection('spend', '실사용액 (카드대금 제외 · 사용자 필터)', 'var(--col-purple)', row.actualSpends, '-')
-  ].sort((a, b) => a.priority - b.priority);
+  ];
 
   const body = document.getElementById('cfDayModalBody');
   body.innerHTML = sections.map(s => s.html).join('');
