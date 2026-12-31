@@ -1052,3 +1052,451 @@ function renderExpCardAiPanelInto(slot, ctx, recRes) {
     });
   });
 }
+
+
+/* ================= ANNUAL ASSET·DEBT·LEVERAGE AI DIAGNOSTIC (v37.79) ================= */
+const _annualAssetAiState = {
+  open: false,
+  loading: false,
+  statusText: '',
+  extraNote: '',
+  showPayload: false,
+  lastSig: '',
+  lastResult: null,
+  lastModel: '',
+  lastPayload: null,
+  lastError: '',
+  cache: new Map(),
+  reqSeq: 0
+};
+
+function isAnnualAssetAiPanelOpen() {
+  return !!_annualAssetAiState.open;
+}
+
+function getAnnualAssetAiSignature(annualData, roiModel, extraNote = '') {
+  const ufLbl = typeof getSelectedUsersLabel === 'function' ? getSelectedUsersLabel() : '전체';
+  return [
+    roiModel.targetYear,
+    roiModel.includeVirtual ? '1' : '0',
+    roiModel.includeValuation ? '1' : '0',
+    Math.round(roiModel.avgAsset),
+    Math.round(roiModel.avgDebt),
+    Math.round(roiModel.effectiveAssetReturn),
+    Math.round(roiModel.totDebtInterest),
+    ufLbl,
+    String(extraNote || '').trim()
+  ].join('|');
+}
+
+function buildAnnualAssetDebtAiPayload(annualData, roiModel, extraNote = '') {
+  const m = roiModel;
+  const months = (annualData && annualData.monthsData) || [];
+  const validM = months.filter(d => d.asset !== null && d.debt !== null);
+  const firstM = validM[0] || null;
+  const lastM = validM[validM.length - 1] || null;
+
+  return {
+    year: m.targetYear,
+    activeMonths: m.activeMonthCount,
+    evaluationBasis: m.includeValuation ? '시세·평가변동 포함 총수익 기준' : '확정 현금흐름 수익 기준',
+    includeVirtualRent: !!m.includeVirtual,
+    userQuestion: String(extraNote || '').trim(),
+    balanceSheet: {
+      startMonth: firstM ? firstM.month : 1,
+      endMonth: lastM ? lastM.month : 12,
+      startNetWorth: firstM ? Math.round(firstM.netWorth) : 0,
+      endNetWorth: lastM ? Math.round(lastM.netWorth) : 0,
+      netWorthChange: Math.round(m.nwDiff),
+      avgTotalAsset: Math.round(m.avgAsset),
+      avgTotalDebt: Math.round(m.avgDebt),
+      avgNetWorth: Math.round(m.avgNetWorth),
+      endTotalAsset: lastM ? Math.round(lastM.asset) : 0,
+      endTotalDebt: lastM ? Math.round(lastM.debt) : 0,
+      debtToAssetRatioPct: (lastM && lastM.asset > 0) ? Number(((lastM.debt / lastM.asset) * 100).toFixed(1)) : 0
+    },
+    returnsAndCosts: {
+      dividend: m.totDividend,
+      interest: m.totInterest,
+      realizedGain: m.totRealized,
+      rentCash: m.totRentCash,
+      rentVirtual: m.includeVirtual ? m.totRentVirtual : 0,
+      totalConfirmedAssetReturn: m.totConfirmedReturn,
+      totalAssetReturnUsed: m.effectiveAssetReturn,
+      totalDebtInterestCost: m.totDebtInterest,
+      totalDebtPrincipalRepaid: m.totDebtRepaid,
+      netCarry: m.effectiveNetReturn
+    },
+    leverageMetrics: {
+      roaPct: Number(m.roaPct.toFixed(2)),
+      roePct: m.roePct !== null ? Number(m.roePct.toFixed(2)) : null,
+      leverageEffectPctPoint: m.leverageEffectPct !== null ? Number(m.leverageEffectPct.toFixed(2)) : null,
+      leverageRatio: m.leverageRatio !== null ? Number(m.leverageRatio.toFixed(2)) : null,
+      avgInterestBearingDebt: m.avgInterestDebt,
+      avgZeroInterestDebt: m.avgZeroIntDebt,
+      interestBearingDebtRatePct: Number(m.interestDebtRatePct.toFixed(2)),
+      effectiveAllDebtRatePct: Number(m.effectiveDebtRatePct.toFixed(2)),
+      spreadVsAllDebtPctPoint: m.spreadPct !== null ? Number(m.spreadPct.toFixed(2)) : null,
+      spreadVsInterestDebtPctPoint: m.interestDebtSpreadPct !== null ? Number(m.interestDebtSpreadPct.toFixed(2)) : null,
+      zeroInterestDebtSavedAnnualEst: m.zeroIntInterestSaved
+    },
+    netWorthBridge: m.bridge,
+    assetClassRoi: (m.assetClassRoi || []).map(a => ({
+      assetClass: a.name,
+      avgBalance: a.avgBal,
+      latestBalance: a.latestBal,
+      sharePct: m.avgAsset > 0 ? Number(((a.avgBal / m.avgAsset) * 100).toFixed(1)) : 0,
+      confirmedReturn: a.confirmedReturn,
+      roiPct: Number(a.roiPct.toFixed(2))
+    })),
+    realEstateEquity: m.reEquityInfo ? {
+      count: m.reEquityInfo.count,
+      totalValue: m.reEquityInfo.totalValue,
+      deposit: m.reEquityInfo.deposit,
+      mortgage: m.reEquityInfo.mortgage,
+      equity: m.reEquityInfo.equity,
+      leverageMult: Number(m.reEquityInfo.leverageMult.toFixed(2)),
+      netAnnualRentCarry: m.reEquityInfo.netCarry,
+      equityRoePct: Number(m.reEquityInfo.equityRoePct.toFixed(2)),
+      unrealizedGainFromBuy: m.reEquityInfo.unrealizedGain
+    } : null,
+    interestBearingLoans: (m.loanBreakdown || []).map(l => ({
+      category: l.category,
+      ratePct: Number((l.rate || 0).toFixed(2)),
+      latestBalance: Math.round(l.latestBalance || 0),
+      annualInterestPaid: Math.round(l.annualInterest || 0),
+      aboveRoa: (Number(l.rate) || 0) > m.roaPct
+    }))
+  };
+}
+
+function buildAnnualAssetDebtAiPrompt(payload) {
+  return [
+    '당신은 한국 개인 자산운용·부채·레버리지 전략 전문가입니다.',
+    '아래 JSON은 사용자의 연간 자산·부채·ROI·레버리지 집계 데이터입니다. 개인정보는 제거되어 있으며 모든 금액은 원화(KRW) 기준입니다.',
+    '',
+    '[분석 원칙]',
+    '1. 뻔한 수치 나열 대신, 반드시 구체적 숫자(%, %p, 만원/억원)를 근거로 운용 효율과 개선 포인트를 진단하세요.',
+    '2. 레버리지 분석: ROA vs ROE, 레버리지 효과(%p), 유이자 대출 금리 vs 무이자 부채(전세 임대보증금 등)의 실효 조달금리 차이를 정확히 구분해 평가하세요.',
+    '   - 유이자 대출 중 금리가 ROA보다 높은 역레버리지 부채(aboveRoa=true)가 있으면 조기상환 우선순위를 구체적으로 짚어주세요.',
+    '   - 무이자 보증금 덕분에 전체 실효금리가 낮아져 정(+)의 레버리지가 작동한다면 그 구조적 장점과 만기 리스크(역전세 등)도 함께 언급하세요.',
+    '3. 순자산 증감 분해(netWorthBridge): 저축(근로·기타 잉여) 주도형인지, 자산 운용수익 주도형인지 판정하세요.',
+    '4. 자산군별 ROI: 수익률이 낮은 유휴 현금/예적금 과다 비중이나 절세 계좌(ISA·연금저축/IRP) 활용 개선점을 실용적으로 제안하세요.',
+    '5. userQuestion이 비어 있지 않다면 해당 질문에 대한 구체적 답을 headline 또는 실행 제안에 반드시 반영하세요.',
+    '',
+    '[출력 형식 — 순수 JSON 객체만 출력, 마크다운 코드블록(```) 금지]',
+    '{',
+    '  "gradeBadge": "14자 이내 핵심 등급/진단 배지 (예: 정(+)의 레버리지 양호 / 저축주도·수익률 개선필요)",',
+    '  "headline": "핵심 수치를 포함한 1~2문장 총평 (85자 이내)",',
+    '  "leverageVerdict": "ROA vs ROE, 유이자/무이자 부채 구조, 부동산 실투자금 ROE 포함 레버리지 정량 평가 (2~3문장)",',
+    '  "growthStructure": "순자산 증감 요인(저축 vs 확정수익 vs 이자 vs 시세변동) 기반 성장 구조 진단 (2문장)",',
+    '  "debtActions": ["부채·이자 최적화 실행안 1 (숫자 포함)", "부채·이자 최적화 실행안 2 (해당 시)"],',
+    '  "assetRebalance": ["자산군 ROI 및 절세 리밸런싱 제안 1", "자산군 ROI 및 절세 리밸런싱 제안 2"],',
+    '  "nextYearTarget": "다음 해(year+1) 핵심 목표 지표 1문장"',
+    '}',
+    '',
+    '[연간 자산·부채·레버리지 집계 JSON]',
+    JSON.stringify(payload)
+  ].join('\n');
+}
+
+function parseAnnualAssetDebtAiJson(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return null;
+  const cleaned = txt.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  let parsed = null;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (e) {
+    const m = cleaned.match(/\{[\s\S]*\}/);
+    if (m) {
+      try { parsed = JSON.parse(m[0]); } catch (e2) {}
+    }
+  }
+  if (parsed && typeof parsed === 'object') {
+    return {
+      isStructured: true,
+      gradeBadge: String(parsed.gradeBadge || 'AI 자산·레버리지 진단').trim(),
+      headline: String(parsed.headline || '').trim(),
+      leverageVerdict: String(parsed.leverageVerdict || '').trim(),
+      growthStructure: String(parsed.growthStructure || '').trim(),
+      debtActions: Array.isArray(parsed.debtActions) ? parsed.debtActions.map(x => String(x || '').trim()).filter(Boolean).slice(0, 4) : [],
+      assetRebalance: Array.isArray(parsed.assetRebalance) ? parsed.assetRebalance.map(x => String(x || '').trim()).filter(Boolean).slice(0, 4) : [],
+      nextYearTarget: String(parsed.nextYearTarget || '').trim(),
+      rawText: txt
+    };
+  }
+  return {
+    isStructured: false,
+    gradeBadge: 'AI 자산·부채 진단',
+    headline: '',
+    leverageVerdict: '',
+    growthStructure: '',
+    debtActions: [],
+    assetRebalance: [],
+    nextYearTarget: '',
+    rawText: txt
+  };
+}
+
+async function runAnnualAssetAiAnalysis(annualData, roiModel, forceRefresh = false) {
+  const noteInp = document.getElementById('dashAnnAiNoteInp');
+  if (noteInp) _annualAssetAiState.extraNote = noteInp.value || '';
+
+  const cfg = getExpAiGeminiConfig();
+  _annualAssetAiState.open = true;
+  _annualAssetAiState.lastError = '';
+
+  if (!cfg.apiKey) {
+    _annualAssetAiState.loading = false;
+    _annualAssetAiState.lastError = 'NO_API_KEY';
+    const slot = document.getElementById('dashAnnAssetAiSlot');
+    if (slot) renderAnnualAssetAiPanelInto(slot, annualData, roiModel);
+    return;
+  }
+
+  const sig = getAnnualAssetAiSignature(annualData, roiModel, _annualAssetAiState.extraNote);
+  if (!forceRefresh && _annualAssetAiState.cache.has(sig)) {
+    const cached = _annualAssetAiState.cache.get(sig);
+    _annualAssetAiState.loading = false;
+    _annualAssetAiState.lastSig = sig;
+    _annualAssetAiState.lastResult = cached.result;
+    _annualAssetAiState.lastModel = cached.model;
+    _annualAssetAiState.lastPayload = cached.payload;
+    const slot = document.getElementById('dashAnnAssetAiSlot');
+    if (slot) renderAnnualAssetAiPanelInto(slot, annualData, roiModel);
+    return;
+  }
+
+  const payload = buildAnnualAssetDebtAiPayload(annualData, roiModel, _annualAssetAiState.extraNote);
+  const promptText = buildAnnualAssetDebtAiPrompt(payload);
+  const mySeq = ++_annualAssetAiState.reqSeq;
+
+  _annualAssetAiState.loading = true;
+  _annualAssetAiState.lastPayload = payload;
+  _annualAssetAiState.statusText = `${roiModel.targetYear}년 자산 ROI · 레버리지 · 부채구조를 Gemini AI로 진단 중...`;
+  const slot0 = document.getElementById('dashAnnAssetAiSlot');
+  if (slot0) renderAnnualAssetAiPanelInto(slot0, annualData, roiModel);
+
+  try {
+    const buildReqBody = (useJsonMime) => {
+      const genCfg = { temperature: 0.25, maxOutputTokens: 4096 };
+      if (useJsonMime) genCfg.responseMimeType = 'application/json';
+      return { contents: [{ parts: [{ text: promptText }] }], generationConfig: genCfg };
+    };
+    const invokeGemini = async (bodyObj) => {
+      if (typeof callGeminiGenerateWithFallback === 'function') {
+        return await callGeminiGenerateWithFallback(
+          cfg.apiKey,
+          cfg.model || 'auto',
+          bodyObj,
+          tryingM => {
+            if (mySeq !== _annualAssetAiState.reqSeq) return;
+            _annualAssetAiState.statusText = `Gemini AI 연간 진단 중... (${tryingM})`;
+            const stEl = document.getElementById('dashAnnAiLoadingTxt');
+            if (stEl) stEl.textContent = _annualAssetAiState.statusText;
+          }
+        );
+      }
+      const mName = (cfg.model && cfg.model !== 'auto') ? cfg.model : (cfg.resolvedModel || 'gemini-2.5-flash');
+      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mName)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyObj)
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error((json && json.error && json.error.message) || `HTTP ${resp.status}`);
+      return { data: json, model: mName };
+    };
+
+    let rawRes = null;
+    try {
+      rawRes = await invokeGemini(buildReqBody(true));
+    } catch (jsonMimeErr) {
+      const msg = String((jsonMimeErr && jsonMimeErr.message) || '');
+      if (/responseMimeType|JSON mode|mime|INVALID_ARGUMENT/i.test(msg)) {
+        rawRes = await invokeGemini(buildReqBody(false));
+      } else {
+        throw jsonMimeErr;
+      }
+    }
+
+    const usedModel = (rawRes && rawRes.model) || cfg.resolvedModel || cfg.model || 'gemini-2.5-flash';
+    if (mySeq !== _annualAssetAiState.reqSeq) return;
+
+    const info = extractGeminiResponseInfo(rawRes);
+    if (!info.text) throw new Error('AI 응답이 비어 있습니다. 다시 시도해 주세요.');
+
+    const parsed = parseAnnualAssetDebtAiJson(info.text);
+    _annualAssetAiState.loading = false;
+    _annualAssetAiState.lastSig = sig;
+    _annualAssetAiState.lastResult = parsed;
+    _annualAssetAiState.lastModel = usedModel;
+    _annualAssetAiState.lastPayload = payload;
+    _annualAssetAiState.lastError = '';
+    _annualAssetAiState.cache.set(sig, { result: parsed, model: usedModel, payload });
+    if (_annualAssetAiState.cache.size > 12) {
+      const oldest = _annualAssetAiState.cache.keys().next().value;
+      _annualAssetAiState.cache.delete(oldest);
+    }
+  } catch (err) {
+    if (mySeq !== _annualAssetAiState.reqSeq) return;
+    _annualAssetAiState.loading = false;
+    _annualAssetAiState.lastError = (err && err.message) ? err.message : String(err);
+  }
+
+  const slot1 = document.getElementById('dashAnnAssetAiSlot');
+  if (slot1) renderAnnualAssetAiPanelInto(slot1, annualData, roiModel);
+}
+
+function triggerAnnualAssetAiAnalysis(annualData, roiModel) {
+  const curSig = getAnnualAssetAiSignature(annualData, roiModel, _annualAssetAiState.extraNote);
+  if (_annualAssetAiState.open && !_annualAssetAiState.loading && _annualAssetAiState.lastResult && _annualAssetAiState.lastSig === curSig) {
+    _annualAssetAiState.open = false;
+    const btn = document.getElementById('dashAnnAssetAiBtn');
+    if (btn) btn.classList.remove('is-open');
+    const slot = document.getElementById('dashAnnAssetAiSlot');
+    if (slot) slot.innerHTML = '';
+    return;
+  }
+  _annualAssetAiState.open = true;
+  const btn = document.getElementById('dashAnnAssetAiBtn');
+  if (btn) btn.classList.add('is-open');
+  runAnnualAssetAiAnalysis(annualData, roiModel, false);
+}
+
+function renderAnnualAssetAiPanelInto(slot, annualData, roiModel) {
+  if (!slot) return;
+  if (!_annualAssetAiState.open) {
+    slot.innerHTML = '';
+    return;
+  }
+
+  const esc = s => (typeof escapeHtml === 'function'
+    ? escapeHtml(s)
+    : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+
+  const curSig = getAnnualAssetAiSignature(annualData, roiModel, _annualAssetAiState.extraNote);
+  const isStale = !_annualAssetAiState.loading && _annualAssetAiState.lastResult && _annualAssetAiState.lastSig !== curSig;
+
+  let bodyHtml = '';
+  if (_annualAssetAiState.loading) {
+    bodyHtml = `
+      <div class="exp-ai-loading">
+        <span class="exp-ai-spinner"></span>
+        <span id="dashAnnAiLoadingTxt">${esc(_annualAssetAiState.statusText || 'Gemini AI 연간 진단 중...')}</span>
+      </div>
+    `;
+  } else if (_annualAssetAiState.lastError === 'NO_API_KEY') {
+    bodyHtml = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 9px; border-radius:9px; background:var(--surface-2); border:1px solid var(--border);">
+        <span style="color:var(--text-sub); font-weight:700;">Gemini API 키가 설정되지 않았습니다. 카드 AI 분석·급여 스캔과 동일한 API 키를 사용합니다.</span>
+        <button type="button" class="btn-mini accent" id="dashAnnAiOpenApiBtn">API 키 설정 열기</button>
+      </div>
+    `;
+  } else if (_annualAssetAiState.lastError) {
+    bodyHtml = `
+      <div style="padding:8px 9px; border-radius:9px; background:rgba(240,68,82,0.08); border:1px solid rgba(240,68,82,0.3); color:var(--col-expense); font-weight:700;">
+        AI 진단 실패: ${esc(_annualAssetAiState.lastError)}
+      </div>
+    `;
+  } else if (_annualAssetAiState.lastResult) {
+    const r = _annualAssetAiState.lastResult;
+    if (r.isStructured) {
+      const debtActsHtml = r.debtActions.length
+        ? `<ul>${r.debtActions.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
+        : '<div>별도 긴급 조정 사항 없음</div>';
+      const assetActsHtml = r.assetRebalance.length
+        ? `<ul>${r.assetRebalance.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
+        : '<div>현재 자산 배분 유지</div>';
+      bodyHtml = `
+        <div class="exp-ai-verdict-card">
+          <div class="exp-ai-verdict-head">
+            <span class="exp-ai-verdict-badge">${esc(r.gradeBadge)}</span>
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">${roiModel.targetYear}년 · ${roiModel.includeValuation ? '시세변동 포함' : '확정수익 기준'}</span>
+          </div>
+          ${r.headline ? `<div class="exp-ai-one-line">${esc(r.headline)}</div>` : ''}
+          ${r.leverageVerdict ? `<div class="exp-ai-tradeoff" style="margin-top:4px;">⚖️ <strong>레버리지 진단:</strong> ${esc(r.leverageVerdict)}</div>` : ''}
+          ${r.growthStructure ? `<div class="exp-ai-tradeoff" style="margin-top:5px;">📈 <strong>성장 구조:</strong> ${esc(r.growthStructure)}</div>` : ''}
+          <div class="dash-ann-ai-sections">
+            <div class="dash-ann-ai-subcard">
+              <div class="dash-ann-ai-subcard-title" style="color:var(--col-expense);">💳 부채 · 이자 최적화</div>
+              ${debtActsHtml}
+            </div>
+            <div class="dash-ann-ai-subcard">
+              <div class="dash-ann-ai-subcard-title" style="color:var(--col-teal);">📊 자산 배분 · 절세 리밸런싱</div>
+              ${assetActsHtml}
+            </div>
+          </div>
+          ${r.nextYearTarget ? `<div class="exp-ai-tax-note" style="margin-top:7px; margin-bottom:0;">🎯 <strong>${roiModel.targetYear + 1}년 핵심 목표:</strong> ${esc(r.nextYearTarget)}</div>` : ''}
+        </div>
+      `;
+    } else {
+      bodyHtml = `<div class="exp-ai-verdict-card" style="white-space:pre-wrap; font-weight:600; color:var(--text-sub);">${esc(r.rawText)}</div>`;
+    }
+  }
+
+  const payloadPreHtml = (_annualAssetAiState.showPayload && _annualAssetAiState.lastPayload)
+    ? `<pre class="exp-ai-payload-pre">${esc(JSON.stringify(_annualAssetAiState.lastPayload, null, 2))}</pre>`
+    : '';
+
+  slot.innerHTML = `
+    <div class="exp-ai-panel" style="margin-top:10px;">
+      <div class="exp-ai-top-bar">
+        <span class="exp-ai-title">✦ AI ${roiModel.targetYear}년 자산 · 부채 · 레버리지 진단</span>
+        <div style="display:inline-flex; gap:5px; align-items:center;">
+          <button type="button" class="btn-mini accent" id="dashAnnAiRunBtn" ${_annualAssetAiState.loading ? 'disabled' : ''}>${_annualAssetAiState.lastResult ? '다시 진단' : '진단 실행'}</button>
+          <button type="button" class="btn-mini" id="dashAnnAiCloseBtn">닫기 ✕</button>
+        </div>
+      </div>
+      <div class="exp-ai-note-row">
+        <input type="text" id="dashAnnAiNoteInp" value="${esc(_annualAssetAiState.extraNote)}" placeholder="추가 질문 입력 (예: 여유자금 3,000만원 생기면 대출상환 vs 투자?, 내년 자산배분 전략)" />
+      </div>
+      ${isStale ? `<div class="exp-ai-stale-bar"><span>연도·기준 토글 또는 질문이 변경되었습니다.</span><button type="button" class="btn-mini accent" id="dashAnnAiRefreshBtn">새 조건으로 진단</button></div>` : ''}
+      ${bodyHtml}
+      <div class="exp-ai-foot">
+        <span>${_annualAssetAiState.lastModel ? `모델: ${esc(_annualAssetAiState.lastModel)} · 개인정보(메모·계좌번호) 미전송` : '익명화된 집계 수치만 전송 (메모·계좌번호 미전송)'}</span>
+        ${_annualAssetAiState.lastPayload ? `<button type="button" class="btn-mini" id="dashAnnAiTogglePayloadBtn" style="padding:1px 6px; font-size:10px;">${_annualAssetAiState.showPayload ? '전송 JSON 숨기기 ▴' : '전송 JSON 보기 ▾'}</button>` : ''}
+      </div>
+      ${payloadPreHtml}
+    </div>
+  `;
+
+  const noteEl = slot.querySelector('#dashAnnAiNoteInp');
+  if (noteEl) {
+    noteEl.addEventListener('input', () => { _annualAssetAiState.extraNote = noteEl.value || ''; });
+    noteEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runAnnualAssetAiAnalysis(annualData, roiModel, true);
+      }
+    });
+  }
+  const runBtn = slot.querySelector('#dashAnnAiRunBtn');
+  if (runBtn) runBtn.addEventListener('click', () => runAnnualAssetAiAnalysis(annualData, roiModel, true));
+  const refBtn = slot.querySelector('#dashAnnAiRefreshBtn');
+  if (refBtn) refBtn.addEventListener('click', () => runAnnualAssetAiAnalysis(annualData, roiModel, false));
+  const closeBtn = slot.querySelector('#dashAnnAiCloseBtn');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => {
+      _annualAssetAiState.open = false;
+      const trig = document.getElementById('dashAnnAssetAiBtn');
+      if (trig) trig.classList.remove('is-open');
+      slot.innerHTML = '';
+    });
+  }
+  const apiBtn = slot.querySelector('#dashAnnAiOpenApiBtn');
+  if (apiBtn) {
+    apiBtn.addEventListener('click', () => {
+      if (typeof openApiSettingsModal === 'function') openApiSettingsModal();
+      if (typeof openSettingsModal === 'function') openSettingsModal('apiSettingsModal');
+    });
+  }
+  const togPBtn = slot.querySelector('#dashAnnAiTogglePayloadBtn');
+  if (togPBtn) {
+    togPBtn.addEventListener('click', () => {
+      _annualAssetAiState.showPayload = !_annualAssetAiState.showPayload;
+      renderAnnualAssetAiPanelInto(slot, annualData, roiModel);
+    });
+  }
+}

@@ -1408,3 +1408,232 @@
     gap: 5px;
     margin-bottom: 7px;
   }
+
+/* ================= v37.79 ANNUAL ASSET·DEBT ROI & LEVERAGE ANALYTICS + AI ================= */
+  .dash-nw-controls-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .dash-nw-toggle-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .dash-nw-analytics-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 10px;
+    margin-bottom: 10px;
+  }
+  @media (max-width: 960px) {
+    .dash-nw-analytics-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .dash-nw-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dash-nw-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .dash-nw-card-title {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--text);
+  }
+  .dash-lev-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+  .dash-lev-badge.pos {
+    background: rgba(22, 163, 74, 0.13);
+    color: var(--col-income);
+    border: 1px solid rgba(22, 163, 74, 0.35);
+  }
+  .dash-lev-badge.neg {
+    background: rgba(225, 29, 72, 0.12);
+    color: var(--col-expense);
+    border: 1px solid rgba(225, 29, 72, 0.35);
+  }
+  .dash-lev-badge.neutral {
+    background: var(--surface-2);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+  }
+  .dash-lev-compare-box {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .dash-lev-rate-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 8px 10px;
+  }
+  .dash-lev-rate-lbl {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+  }
+  .dash-lev-rate-val {
+    font-size: 16px;
+    font-weight: 900;
+    color: var(--text);
+  }
+  .dash-lev-rate-sub {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+  .dash-lev-mini-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .dash-lev-mini-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    background: var(--surface-2);
+    font-size: 11px;
+  }
+  .dash-lev-mini-item .lbl {
+    color: var(--text-muted);
+    font-weight: 700;
+  }
+  .dash-lev-mini-item .val {
+    color: var(--text);
+    font-weight: 800;
+  }
+  .dash-debt-split-bar {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+    display: flex;
+    border: 1px solid var(--border);
+  }
+  .dash-re-equity-box {
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--col-teal) 7%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--col-teal) 28%, var(--border));
+    font-size: 11px;
+    color: var(--text-sub);
+    line-height: 1.5;
+  }
+  .dash-bridge-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .dash-bridge-row {
+    display: grid;
+    grid-template-columns: 116px 1fr 84px;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .dash-bridge-lbl {
+    font-weight: 700;
+    color: var(--text-sub);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dash-bridge-track {
+    height: 7px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+  .dash-bridge-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+  .dash-bridge-val {
+    text-align: right;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+  .dash-roi-cat-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
+  }
+  .dash-roi-cat-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .dash-roi-cat-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .dash-ann-ai-sections {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+    margin-top: 7px;
+  }
+  @media (max-width: 820px) {
+    .dash-ann-ai-sections {
+      grid-template-columns: 1fr;
+    }
+  }
+  .dash-ann-ai-subcard {
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--text-sub);
+  }
+  .dash-ann-ai-subcard-title {
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--text);
+    margin-bottom: 3px;
+  }
+  .dash-ann-ai-subcard ul {
+    margin: 2px 0 0;
+    padding-left: 15px;
+  }
+  .dash-ann-ai-subcard li {
+    margin-bottom: 2px;
+  }
