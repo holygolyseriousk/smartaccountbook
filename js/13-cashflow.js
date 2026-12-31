@@ -510,7 +510,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
   // 3) Expense transactions:
   //    - Cashflow layer: non-credit-card cash outflows (계좌이체, 체크카드, 현금)
   //    - Actual spend layer (실사용액): ALL real consumption (excluding isVoucherCharge), filtered by user!
-  const matchedExpMemos = [];
+  const matchedExpEntries = []; // { day, memo }
   const matchedSubIds = new Set();
   (state.expenseTransactions || []).forEach(tx => {
     if (!tx || !(tx.date || '').startsWith(curYM)) return;
@@ -519,7 +519,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     if (!(amt > 0) || d < 1 || d > maxD) return;
     const slot = byDay(d);
     const memoStr = String(tx.memo || '').trim();
-    if (memoStr) matchedExpMemos.push(memoStr.toLowerCase());
+    if (memoStr) matchedExpEntries.push({ day: d, memo: memoStr.toLowerCase() });
     if (tx.sourceSubId && (!tx.subYM || tx.subYM === curYM)) matchedSubIds.add(tx.sourceSubId);
 
     // Actual spend (실사용액 — 상품권 충전 제외 · 사용자 필터 연동)
@@ -538,9 +538,8 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     const chkLinked = (tx.payType === '체크카드' && typeof getCheckCardLinkedAccount === 'function')
       ? getCheckCardLinkedAccount(tx.payInst, tx.payProd)
       : null;
-    const isDirectCash = !tx.isOnnuriPay && (
-      tx.payType === '체크카드'
-      || ((tx.payType === '계좌이체' || tx.payType === '현금') && tx.syncAccountBalance !== false)
+    const isDirectCash = !tx.isOnnuriPay && tx.syncAccountBalance !== false && (
+      tx.payType === '체크카드' || tx.payType === '계좌이체' || tx.payType === '현금'
     );
     if (isDirectCash) {
       const chkSub = tx.payType === '체크카드'
@@ -612,9 +611,9 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
       if (sub.name) activeSubKeywords.add(String(sub.name).trim().toLowerCase());
       const skipKey = `${curYM}|sub_${sub.id}`;
       const isSkipped = !!state.cashflowSkips[skipKey];
-      const alreadyMatched = matchedSubIds.has(sub.id) || (kw && matchedExpMemos.some(mStr => mStr.includes(kw)));
-      if (alreadyMatched) return;
       const d = Math.max(1, Math.min(maxD, Number(sub.dayOfMonth) || 1));
+      const alreadyMatched = matchedSubIds.has(sub.id) || (kw && matchedExpEntries.some(e => (e.memo === kw) || (e.memo.includes(kw) && Math.abs(e.day - d) <= 3)));
+      if (alreadyMatched) return;
       const amt = Math.round(Number(sub.amount) || 0);
       if (!(amt > 0)) return;
       const iso = `${curYM}-${pad2(d)}`;
@@ -670,7 +669,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         });
         if (!isSkipped) slot.projIncomeSum += amt;
       } else {
-        const alreadyMatched = kw && matchedExpMemos.some(mStr => mStr.includes(kw));
+        const alreadyMatched = kw && matchedExpEntries.some(e => (e.memo === kw) || (e.memo.includes(kw) && Math.abs(e.day - d) <= 3));
         if (alreadyMatched) return;
         // 과거 동일 키워드 지출이 신용카드 결제였다면 당일 CMA 잔고에서 차감하지 않음 (v36.98)
         let isCardRule = rule.isCardPay === true;

@@ -612,7 +612,7 @@ function setExpSyncBalUI(isOn, skipPreview = false) {
   expSyncAccountBalance = !!isOn;
   const ptEl = document.getElementById('expPayType');
   const pt = ptEl ? ptEl.value : '';
-  const isNonCard = !!pt && pt !== '신용카드' && pt !== '체크카드';
+  const isNonCard = !!pt && pt !== '신용카드';
   const btn = document.getElementById('expSyncBalBtn');
   if (btn) {
     btn.style.display = isNonCard ? '' : 'none';
@@ -2582,7 +2582,7 @@ document.getElementById('expEntryForm').addEventListener('submit', e => {
         ? { isOnnuriPay: true, onnuriVoucherGroup: oCtx.group, onnuriVoucherItem: oCtx.item, installment: 1, interestFree: false }
         : { isOnnuriPay: false, onnuriVoucherGroup: '', onnuriVoucherItem: '' };
     })(),
-    syncAccountBalance: document.getElementById('expPayType').value === '신용카드' ? false : (document.getElementById('expPayType').value === '체크카드' ? true : expSyncAccountBalance),
+    syncAccountBalance: document.getElementById('expPayType').value === '신용카드' ? false : expSyncAccountBalance,
     isVoucherCharge: expVoucherCharge,
     voucherGroup: expVoucherCharge ? ((document.getElementById('expVoucherGroupSel') && document.getElementById('expVoucherGroupSel').value) || '') : '',
     voucherItem: expVoucherCharge ? ((document.getElementById('expVoucherItemSel') && document.getElementById('expVoucherItemSel').value) || '') : '',

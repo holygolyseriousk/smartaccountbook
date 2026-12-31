@@ -1488,7 +1488,7 @@ function computeSecuritiesCashByAccountAsOf(cutoffIso) {
   });
   (state.expenseTransactions || []).forEach(tx => {
     if (!tx || !tx.date || tx.isOnnuriPay || tx.payType === '신용카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
-    if (tx.payType !== '체크카드' && tx.syncAccountBalance === false) return;
+    if (tx.syncAccountBalance === false) return;
     let inst = (tx.payInst || '').trim();
     let acct = (tx.payProd || '').trim();
     if (tx.payType === '체크카드') {
@@ -1728,7 +1728,7 @@ function recomputeSecuritiesFromLedger() {
   });
   (state.expenseTransactions || []).forEach(tx => {
     if (!tx || !tx.date || tx.isOnnuriPay || tx.payType === '신용카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
-    if (tx.payType !== '체크카드' && tx.syncAccountBalance === false) return;
+    if (tx.syncAccountBalance === false) return;
     let inst = (tx.payInst || '').trim();
     let acct = (tx.payProd || '').trim();
     if (tx.payType === '체크카드') {
@@ -4003,7 +4003,7 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
       if (!tx || !passUser(tx.user)) return;
       if (tx.payType === '신용카드' || tx.payType === '상품권/선불' || tx.payType === '포인트' || tx.payType === '외화계좌') return;
       if (tx.isOnnuriPay) return;
-      if (tx.payType !== '체크카드' && tx.syncAccountBalance === false) return;
+      if (tx.syncAccountBalance === false) return;
       let matchBank = (tx.payInst || '').trim();
       let matchAcct = (tx.payProd || '').trim();
       if (tx.payType === '체크카드') {
