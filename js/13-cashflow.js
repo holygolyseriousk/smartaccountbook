@@ -1483,6 +1483,13 @@ function renderCashflowCalendarTab() {
       const fmt = formatCommaInputStr(bufInp.value, false);
       if (bufInp.value !== fmt) bufInp.value = fmt;
     });
+    bufInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const sb = document.getElementById('cfSaveBufferBtn');
+        if (sb) sb.click();
+      }
+    });
   }
   const saveBufBtn = document.getElementById('cfSaveBufferBtn');
   if (saveBufBtn) {
@@ -1490,7 +1497,7 @@ function renderCashflowCalendarTab() {
       const v = Math.max(0, parseNum(bufInp ? bufInp.value : 0));
       state.cfBufferAmount = v;
       if (typeof saveState === 'function') saveState();
-      renderCashflowSubAnalysis();
+      renderCashflowCalendarTab();
       if (typeof showToast === 'function') showToast(v > 0 ? `비상금 버퍼가 ${fmtNum(v)}원으로 설정되었습니다.` : '비상금 버퍼가 해제되었습니다.');
     });
   }
@@ -1499,7 +1506,7 @@ function renderCashflowCalendarTab() {
     clrBufBtn.addEventListener('click', () => {
       state.cfBufferAmount = 0;
       if (typeof saveState === 'function') saveState();
-      renderCashflowSubAnalysis();
+      renderCashflowCalendarTab();
       if (typeof showToast === 'function') showToast('비상금 버퍼가 해제되었습니다.');
     });
   }
