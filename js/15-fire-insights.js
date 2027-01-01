@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(혼합 절세인출 1,500만 한도 기본·배당/수익률 연동·연금저축2 비과세 분리·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v38.02) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(혼합 절세인출 1,500만 잔액비례 분산·1~10년차 120% 연금수령한도 자동체크·배당/수익률 연동·연금저축2 비과세 분리·법정인출순서) & #3 대시보드 인사이트 (v38.03) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -1363,7 +1363,10 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
       firstRetireYearDraw: 0,
       maxAnnualDraw: 0,
       totalAdded: 0,
-      totalWithdrawn: 0
+      totalWithdrawn: 0,
+      over120Count: 0,
+      firstOver120Age: null,
+      maxOver120Amt: 0
     };
   });
 
@@ -1388,6 +1391,10 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
   let maxPrivateTaxableAge = null;
   let totalShortfallYears = 0;
   let firstShortfallAge = null;
+  let totalOver120Events = 0;
+  let firstOver120Age = null;
+  let firstOver120BucketKey = null;
+  let maxOver120Amt = 0;
 
   // v37.25 부동산 · 보증금 연동 및 비연금 유동성 추적
   const rl = cfg.reLink || {};
@@ -1608,12 +1615,38 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
       }
       let remNeed = neededFromBuckets;
 
+      // v38.03: 계좌별 1~10년차 법정 연금수령한도(120% 룰) 계산 (소득세법 시행령 제40조의2: 연초평가액 / (11 - 연금수령연차) × 120%, 11년차+ 무제한)
+      const pensionYearMap = {};
+      const limit120Map = {};
+      keys.forEach(k => {
+        if (k === 'isa') {
+          pensionYearMap[k] = 0;
+          limit120Map[k] = Infinity;
+          return;
+        }
+        const sAge = Math.max(55, Number(cfg.buckets[k].startAge) || cfg.retireAge);
+        const yrIdx = age >= sAge ? (age - sAge + 1) : 0;
+        pensionYearMap[k] = yrIdx;
+        if (yrIdx <= 0) {
+          limit120Map[k] = 0;
+        } else if (yrIdx >= 11) {
+          limit120Map[k] = Infinity;
+        } else {
+          limit120Map[k] = Math.floor((startMap[k] / (11 - yrIdx)) * 1.2);
+        }
+      });
+
       if (drawMode === 'mixed') {
-        // v38.02: 최저세율 혼합 인출 (매년 과세연금 연 1,500만 저율한도 우선 활용 + 부족분 비과세/퇴직금 혼합 · 배당 우선 & 저수익률 계좌 우선으로 복리 수명 극대화)
+        // v38.03: 55세 전 계좌 동시 개시 + 과세연금 연 1,500만 잔액비례 분산(500+500+500) + 1~10년차 120% 연금수령한도 자동 방어 + 비과세/퇴직금 혼합 인출
         const TAXABLE_CAP = 15000000;
         let remTaxCap = TAXABLE_CAP;
         const remAvail = {};
-        keys.forEach(k => { remAvail[k] = availMap[k]; });
+        const cap120Rem = {};
+        keys.forEach(k => {
+          remAvail[k] = availMap[k];
+          // 연금저축2 비과세 원금은 120% 페널티 대상 아님 (운용수익만 대상)
+          cap120Rem[k] = (k === 'isa') ? Infinity : limit120Map[k];
+        });
         const freeRoom = {
           isa: remAvail.isa || 0,
           penSavNonTax: Math.min(remAvail.penSavNonTax || 0, remNonTaxPrincipal || 0),
@@ -1627,60 +1660,93 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
           if (Math.abs(ra - rb) > 0.01) return ra - rb;
           return (cfg.buckets[a].priority || 99) - (cfg.buckets[b].priority || 99);
         };
-        const byPrio = (a, b) => (cfg.buckets[a].priority || 99) - (cfg.buckets[b].priority || 99);
-        const takeFrom = (k, maxWant, isTaxableDraw) => {
+        const takeFrom = (k, maxWant, isTaxableDraw, respect120) => {
           if (remNeed <= 0 || maxWant <= 0 || !isEligible(k)) return 0;
           let cap = Math.min(remAvail[k], remNeed, maxWant);
           if (isTaxableDraw) cap = Math.min(cap, remTaxCap);
+          if (respect120 && Number.isFinite(cap120Rem[k])) cap = Math.min(cap, cap120Rem[k]);
           const amt = Math.round(Math.max(0, cap));
           if (amt <= 0) return 0;
           drawMap[k] += amt;
           remAvail[k] = Math.max(0, remAvail[k] - amt);
           remNeed = Math.max(0, remNeed - amt);
           if (isTaxableDraw) remTaxCap = Math.max(0, remTaxCap - amt);
+          if (Number.isFinite(cap120Rem[k])) cap120Rem[k] = Math.max(0, cap120Rem[k] - amt);
           return amt;
         };
 
-        const taxableKeys = ['genIrp', 'penSav'].filter(isEligible).sort(byLowRate);
-        const taxFreeKeys = ['penSavNonTax', 'isa', 'sevIrp', 'dcSeed'].filter(isEligible);
+        // 1단계: 과세 연금(일반 IRP · 연금저축1)에서 연 1,500만 저율한도를 잔액 비례 분산 인출 (각 계좌 1~10년차 120% 한도 엄수)
+        const taxableKeys = ['genIrp', 'penSav'].filter(isEligible);
+        if (taxableKeys.length > 0 && remNeed > 0 && remTaxCap > 0) {
+          // 2회 패스 워터필링: 잔액 비례로 나누되, 한 계좌가 120% 한도에 먼저 닿으면 남은 1,500만 한도를 다른 계좌로 자동 재배분
+          for (let pass = 0; pass < 3 && remNeed > 0 && remTaxCap > 0; pass++) {
+            const activeTax = taxableKeys.filter(k => remAvail[k] > 0 && (!Number.isFinite(cap120Rem[k]) || cap120Rem[k] > 0));
+            if (!activeTax.length) break;
+            const targetBatch = Math.min(remNeed, remTaxCap);
+            const balSum = activeTax.reduce((s, k) => s + remAvail[k], 0);
+            if (!(balSum > 0)) break;
+            let moved = 0;
+            activeTax.forEach((k, idx) => {
+              if (remNeed <= 0 || remTaxCap <= 0) return;
+              const share = (idx === activeTax.length - 1)
+                ? Math.min(remNeed, remTaxCap)
+                : Math.round(targetBatch * (remAvail[k] / balSum));
+              moved += takeFrom(k, share, true, true);
+            });
+            if (moved <= 0) break;
+          }
+        }
 
-        // 1단계-A: 과세 연금 계좌의 당해 배당금 먼저 인출 (1,500만 한도 내)
-        taxableKeys.forEach(k => {
-          if (remNeed <= 0 || remTaxCap <= 0) return;
-          takeFrom(k, divMap[k] || 0, true);
-        });
-        // 1단계-B: 남은 1,500만 저율 한도 채우기 (수익률 낮은 과세연금 계좌 우선)
-        taxableKeys.forEach(k => {
-          if (remNeed <= 0 || remTaxCap <= 0) return;
-          takeFrom(k, remTaxCap, true);
-        });
-
-        // 2단계-A: 비과세·퇴직금 원금 바구니의 당해 배당금 먼저 활용 (우선순위 순, 원금 한도 내)
-        taxFreeKeys.slice().sort(byPrio).forEach(k => {
+        // 2단계-A: 비과세 원금(연금저축2 · 0%) & ISA(비과세·9.9%)에서 부족분 우선 충당 (120% 한도 무관 · 저수익률 계좌 우선으로 고수익 복리 유지)
+        ['penSavNonTax', 'isa'].filter(isEligible).sort(byLowRate).forEach(k => {
           if (remNeed <= 0 || !(freeRoom[k] > 0)) return;
-          const used = takeFrom(k, Math.min(divMap[k] || 0, freeRoom[k]), false);
+          const used = takeFrom(k, freeRoom[k], false, false);
           freeRoom[k] = Math.max(0, freeRoom[k] - used);
         });
-        // 2단계-B: 남은 생활비 부족분을 비과세·퇴직금 원금에서 혼합 충당 (수익률 낮은 계좌 우선 → 고수익 ISA 등 복리 유지)
-        taxFreeKeys.slice().sort(byLowRate).forEach(k => {
-          if (remNeed <= 0 || !(freeRoom[k] > 0)) return;
-          const used = takeFrom(k, freeRoom[k], false);
-          freeRoom[k] = Math.max(0, freeRoom[k] - used);
-        });
 
-        // 3단계: 비과세·퇴직금 원금 소진 후 운용수익(과세 전환분)을 1,500만 잔여 한도 내에서 활용
+        // 2단계-B: 퇴직금 계좌(퇴직금 IRP · DC 푸른씨앗) 이연퇴직소득 원금 혼합 충당 (11년차 40% 감면 계좌 우선 → 잔액 비례, 1~10년차는 120% 한도 내)
+        const sevKeys = ['sevIrp', 'dcSeed'].filter(k => isEligible(k) && freeRoom[k] > 0);
+        if (sevKeys.length > 0 && remNeed > 0) {
+          sevKeys.sort((a, b) => {
+            const a11 = (pensionYearMap[a] || 0) >= 11 ? 0 : 1;
+            const b11 = (pensionYearMap[b] || 0) >= 11 ? 0 : 1;
+            if (a11 !== b11) return a11 - b11;
+            return byLowRate(a, b);
+          });
+          for (let pass = 0; pass < 3 && remNeed > 0; pass++) {
+            const activeSev = sevKeys.filter(k => freeRoom[k] > 0 && remAvail[k] > 0 && (!Number.isFinite(cap120Rem[k]) || cap120Rem[k] > 0));
+            if (!activeSev.length) break;
+            const targetBatch = remNeed;
+            const roomSum = activeSev.reduce((s, k) => s + freeRoom[k], 0);
+            if (!(roomSum > 0)) break;
+            let moved = 0;
+            activeSev.forEach((k, idx) => {
+              if (remNeed <= 0 || !(freeRoom[k] > 0)) return;
+              const share = (idx === activeSev.length - 1)
+                ? remNeed
+                : Math.round(targetBatch * (freeRoom[k] / roomSum));
+              const used = takeFrom(k, Math.min(freeRoom[k], share), false, true);
+              freeRoom[k] = Math.max(0, freeRoom[k] - used);
+              moved += used;
+            });
+            if (moved <= 0) break;
+          }
+        }
+
+        // 3단계: 비과세·퇴직금 원금 소진 후 운용수익(과세 전환분)을 남은 1,500만 한도 & 120% 한도 내에서 활용
         if (remNeed > 0 && remTaxCap > 0) {
           ['penSavNonTax', 'sevIrp', 'dcSeed'].filter(isEligible).sort(byLowRate).forEach(k => {
             if (remNeed <= 0 || remTaxCap <= 0) return;
-            takeFrom(k, remTaxCap, true);
+            takeFrom(k, remTaxCap, true, true);
           });
         }
 
-        // 4단계: 모든 비과세 원금과 1,500만 한도를 다 쓰고도 부족한 해에만 최종 완충 인출 (저수익률 계좌 우선)
+        // 4단계: 모든 안전 한도(1,500만 & 120% 한도)를 다 쓰고도 생활비가 부족한 해에만 최종 완충 인출 (비과세/퇴직금 우선, 저수익률 순)
         if (remNeed > 0) {
-          keys.filter(isEligible).sort(byLowRate).forEach(k => {
+          const fallbackOrder = ['isa', 'penSavNonTax', 'sevIrp', 'dcSeed', 'genIrp', 'penSav'].filter(isEligible);
+          fallbackOrder.forEach(k => {
             if (remNeed <= 0) return;
-            takeFrom(k, remAvail[k], false);
+            takeFrom(k, remAvail[k], false, false);
           });
         }
       } else if (drawMode === 'priority') {
@@ -1777,9 +1843,27 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
           }
         }
 
+        // v38.03: 1~10년차 120% 연금수령한도 초과 여부 체크 (연금저축2는 운용수익 과세분만, 일반/퇴직 연금은 총 인출액 기준)
+        const lim120 = limit120Map[k];
+        const subject120Amt = k === 'penSavNonTax' ? kTaxInc : (k === 'isa' ? 0 : dAmt);
+        const over120Amt = (Number.isFinite(lim120) && subject120Amt > lim120 + 1) ? Math.round(subject120Amt - lim120) : 0;
+        if (over120Amt > 0) {
+          stats[k].over120Count += 1;
+          if (stats[k].firstOver120Age === null) stats[k].firstOver120Age = age;
+          if (over120Amt > stats[k].maxOver120Amt) stats[k].maxOver120Amt = over120Amt;
+          totalOver120Events += 1;
+          if (firstOver120Age === null) {
+            firstOver120Age = age;
+            firstOver120BucketKey = k;
+          }
+          if (over120Amt > maxOver120Amt) maxOver120Amt = over120Amt;
+          kTaxTag = `${kTaxTag}·120%↑`;
+        }
+
         series[k].push({
           age, calYear, startBal: sBal, add: 0, growth: gAmt, draw: dAmt,
           taxIncDraw: kTaxInc, taxExcDraw: kTaxExc, taxTag: kTaxTag,
+          limit120: lim120, over120Amt,
           dividend: divMap[k], endBal: eBal, phase
         });
 
@@ -1832,7 +1916,11 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
     maxPrivateTaxableAge,
     totalPostRetireGainTaxable: (stats.penSavNonTax.totalGainTaxableWithdrawn || 0) + (stats.dcSeed.totalGainTaxableWithdrawn || 0) + (stats.sevIrp.totalGainTaxableWithdrawn || 0),
     totalShortfallYears,
-    firstShortfallAge
+    firstShortfallAge,
+    totalOver120Events,
+    firstOver120Age,
+    firstOver120BucketKey,
+    maxOver120Amt
   };
 
   return {
@@ -2481,7 +2569,7 @@ function renderFireBucketTrendModalContent(selectedKey = 'all') {
   const { cfg, traj, bucketProj } = _lastFireModalCtx;
   const isAll = selectedKey === 'all';
   const meta = isAll
-    ? { key: 'all', name: '연금 · ISA 전체 합계 (6개 계좌)', shortName: '전체 합계', taxLabel: '통합 잔고 추이', taxSub: `${cfg.drawMode === 'mixed' ? '혼합 절세인출 (연 1,500만 한도 + 비과세 혼합)' : (cfg.drawMode === 'priority' ? '출금 우선순위 순차인출' : '계좌별 출금률 정액인출')}`, col: '#2563eb' }
+    ? { key: 'all', name: '연금 · ISA 전체 합계 (6개 계좌)', shortName: '전체 합계', taxLabel: '통합 잔고 추이', taxSub: `${cfg.drawMode === 'mixed' ? '혼합 절세인출 (연 1,500만 잔액비례 분산 · 120% 한도 준수)' : (cfg.drawMode === 'priority' ? '출금 우선순위 순차인출' : '계좌별 출금률 정액인출')}`, col: '#2563eb' }
     : (FIRE_BUCKET_META.find(m => m.key === selectedKey) || FIRE_BUCKET_META[0]);
 
   const series = isAll ? traj.allSeries : (traj.series[meta.key] || []);
@@ -2984,7 +3072,7 @@ function buildFireAiContextAndInsights(ctx) {
   const taxCardLines = [
     `<strong>지역 건보료 부담:</strong> ${cfg.retireAge}~${cfg.npsStartAge - 1}세 연 <strong>${fmtCompact(nhiBridge.annualTotal)}</strong>(월 ${fmtCompact(nhiBridge.monthlyTotal)}) → ${cfg.npsStartAge}세+ 국민연금 개시 후 연 <strong>${fmtCompact(nhiPost65.annualTotal)}</strong>(월 ${fmtCompact(nhiPost65.monthlyTotal)}, 생활비의 ${nhiRatioPct.toFixed(1)}%).`,
     cfg.drawMode === 'mixed'
-      ? `<strong>혼합 절세인출 적용 중:</strong> 55세부터 매년 <strong>과세연금 저율한도(연 1,500만 · 5.5→3.3%)</strong>를 우선 채우고, 부족분만 <strong>연금저축2 비과세원금(0%) · ISA · 퇴직금 원금</strong>에서 배당·저수익률 계좌 순으로 섞어 인출해 과세 집중과 조기 고갈을 동시에 방어합니다.`
+      ? `<strong>혼합 절세인출 적용 중:</strong> 55세 전 계좌 동시 개시(65세 11년차 한도 해제·퇴직소득세 40% 감면 확보) + 매년 <strong>과세연금 1,500만 잔액비례 분산(1~10년차 120% 한도 방어)</strong> + 부족분은 <strong>연금저축2(0%)·ISA·퇴직금</strong>에서 혼합 충당합니다.`
       : `<strong>절세 인출 순서:</strong> <strong>1순위 연금저축2 비과세 원금(0%)</strong>(홈택스 <em>소득·세액공제 확인서</em> 제출 필수) → <strong>2순위 ISA(비과세·9.9%)</strong> → <strong>3~4순위 퇴직금 IRP·푸른씨앗 DC 원금</strong> 순으로 크레바스를 넘기면 건보료·종소세를 최소화할 수 있습니다.`,
     `<strong>은퇴 직전 준비:</strong> 푸른씨앗(DC)은 퇴직 시 개인 IRP로 이전해 일시금 대신 연금 개시(퇴직소득세 30~40% 감면)하고, 일반계좌 금융소득은 연 1,000만 원 이하(건보료 기준)로 관리하세요.`
   ];
@@ -4501,6 +4589,11 @@ function renderGoalRetirementTabInner(container) {
         <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'}; border-color:${isPrivateOver15M ? 'var(--col-expense)' : 'var(--col-income)'};">
           ${isPrivateOver15M ? '⚠ 종합과세 포함 연금(퇴직후 운용수익 포함) 연 1,500만 초과' : '✓ 종합과세 포함 연금 저율분리(3.3~5.5%) 구간'} (최대 연 ${fmtCompact(effPrivateTaxAnnual)}${traj.allStats.maxPrivateTaxableAge ? ` · ${traj.allStats.maxPrivateTaxableAge}세` : ''})
         </span>
+        <span class="cat-mgr-count" title="1~10년차 계좌별 연금수령한도 = 연초 잔액 ÷ (11 − 연차) × 120% (11년차부터 무제한 · 초과 시 16.5% 기타소득세)" style="padding:4px 10px; font-size:11.5px; cursor:help; color:${traj.allStats.totalOver120Events > 0 ? 'var(--col-expense)' : 'var(--col-teal)'}; border-color:${traj.allStats.totalOver120Events > 0 ? 'var(--col-expense)' : 'var(--col-teal)'};">
+          ${traj.allStats.totalOver120Events > 0
+            ? `⚠ 1~10년차 120% 한도 초과 ${traj.allStats.totalOver120Events}회 (${traj.allStats.firstOver120Age}세 ${(FIRE_BUCKET_META.find(m => m.key === traj.allStats.firstOver120BucketKey) || {}).shortName || ''} · 최대 +${fmtCompact(traj.allStats.maxOver120Amt)})`
+            : '✓ 1~10년차 120% 연금수령한도 전 계좌 준수 (16.5% 페널티 없음)'}
+        </span>
         <span class="cat-mgr-count" style="padding:4px 10px; font-size:11.5px; color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'}; border-color:${simReq.isDivOver20M ? 'var(--col-expense)' : 'var(--col-purple)'};">
           ${cfg.useAutoDiv
             ? `✓ 연금·ISA 예상 배당 연 ${fmtCompact(bucketProj.totalRetireAnnualDiv)} (가중 연 ${bucketProj.weightedRetireDivYield.toFixed(1)}% · 종소세 제외)`
@@ -4641,7 +4734,7 @@ function renderGoalRetirementTabInner(container) {
             </div>
           </div>
           <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-            <button type="button" class="btn-mini ${cfg.drawMode === 'mixed' ? 'accent' : ''}" data-fire-drawmode="mixed" title="매년 과세연금 연 1,500만 저율한도를 우선 채우고 부족분만 비과세·퇴직금 바구니에서 배당·저수익률 순으로 혼합 인출">혼합 절세인출 (1,500만)</button>
+            <button type="button" class="btn-mini ${cfg.drawMode === 'mixed' ? 'accent' : ''}" data-fire-drawmode="mixed" title="55세 전 계좌 동시 개시 · 과세연금 연 1,500만 잔액비례 분산(1~10년차 120% 한도 방어) + 부족분 비과세·퇴직금 혼합 인출">혼합 절세인출 (1,500만·120%)</button>
             <button type="button" class="btn-mini ${cfg.drawMode === 'priority' ? 'accent' : ''}" data-fire-drawmode="priority" title="은퇴 생활비 부족분을 우선순위 1→6순위 계좌 순서대로 소진">우선순위 순차인출</button>
             <button type="button" class="btn-mini ${cfg.drawMode === 'rate' ? 'accent' : ''}" data-fire-drawmode="rate" title="각 계좌 은퇴잔액 × 연 출금률만큼 정액 인출">계좌별 정액출금</button>
             <button type="button" class="btn-mini" id="fireOpenAllTrendBtn">📈 전체 잔고추이</button>
