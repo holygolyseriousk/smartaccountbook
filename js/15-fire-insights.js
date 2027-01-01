@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(3단 통합차트: 잔고·현금흐름·연간 소득세/건보료 · 혼합 절세인출 1,500만 잔액비례 분산 · 120% 한도 체크) & #3 대시보드 인사이트 (v38.04) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(2단 통합차트: 잔고·양방향 현금흐름(+)/세금·건보료(-) · 혼합 절세인출 1,500만 잔액비례 분산 · 120% 한도 체크) & #3 대시보드 인사이트 (v38.05) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -3635,15 +3635,14 @@ function renderGoalRetirementTabInner(container) {
     const padL = 64, padR = 24;
     const minColW = isSimpleView ? 24 : (horizonMode === 'all' ? 27 : 34);
     const svgW = Math.max(isSimpleView ? 640 : 1120, padL + padR + nCols * minColW);
-    const tTop = 34, tH = isSimpleView ? 128 : 152;
+    const tTop = 34, tH = isSimpleView ? 132 : 154;
     const tBase = tTop + tH;
     const divY = tBase + 18;
-    const bTop = divY + 18, bH = isSimpleView ? 128 : 152;
-    const bBase = bTop + bH;
-    const div2Y = bBase + 14;
-    const cTop = div2Y + 14, cH = isSimpleView ? 88 : 104;
-    const cBase = cTop + cH;
-    const svgH = cBase + 34;
+    const bTop = divY + 18, bH = isSimpleView ? 132 : 156;
+    const bBase = bTop + bH; // 0원 기준선 (위 +소득 / 아래 -세금·건보료)
+    const bNegH = isSimpleView ? 54 : 66;
+    const bBot = bBase + bNegH;
+    const svgH = bBot + 34;
     const plotW = svgW - padL - padR;
     const colW = plotW / nCols;
     const barW = Math.max(11, Math.min(30, colW * 0.68));
@@ -3687,8 +3686,8 @@ function renderGoalRetirementTabInner(container) {
 
     const svgParts = [];
 
-    // Phase background shading spanning all 3 tiers
-    [[tTop, tH], [bTop, bH], [cTop, cH]].forEach(([y0, hh]) => {
+    // Phase background shading spanning Tier 1 & bidirectional Tier 2
+    [[tTop, tH], [bTop, bH + bNegH]].forEach(([y0, hh]) => {
       if (curIdx >= 0) {
         svgParts.push(`<rect x="${padL}" y="${y0}" width="${(xCurDivider - padL).toFixed(1)}" height="${hh}" fill="var(--surface-2)" fill-opacity="0.82"/>`);
       }
@@ -3696,6 +3695,8 @@ function renderGoalRetirementTabInner(container) {
         svgParts.push(`<rect x="${xRetDivider.toFixed(1)}" y="${y0}" width="${(svgW - padR - xRetDivider).toFixed(1)}" height="${hh}" fill="rgba(124,58,237,0.045)"/>`);
       }
     });
+    // Subtle tint for negative tax/NHI zone below 0원 baseline
+    svgParts.push(`<rect x="${padL}" y="${bBase}" width="${plotW.toFixed(1)}" height="${bNegH}" fill="rgba(225,29,72,0.032)"/>`);
 
     // Zone titles at very top
     if (curIdx >= 0) {
@@ -3784,17 +3785,35 @@ function renderGoalRetirementTabInner(container) {
     const otherExtBarCol = '#ec4899';
     const firstRetRow = visRows.find(r => r.isRet);
     const firstRetExtraOut = firstRetRow ? ((firstRetRow.loanPmt || 0) + (firstRetRow.postSellRent || 0)) : 0;
-    svgParts.push(`<text x="${padL + 8}" y="${bTop + 14}" font-size="11" font-weight="900" fill="var(--text)">② 연간 현금흐름: 은퇴 전 근로소득(실수령) → 은퇴 후 ${hasAnyNonPenDraw ? '일반자산·' : ''}계좌출금·월세·국민연금</text>`);
+    const taxIncomeCol = '#e11d48';
+    const taxNhiCol = '#f97316';
+    svgParts.push(`<text x="${padL + 8}" y="${bTop + 14}" font-size="11" font-weight="900" fill="var(--text)">② 연간 현금흐름(+) · 세금/건보료(-): ${hasAnyNonPenDraw ? '일반자산·' : ''}계좌출금·월세·국민연금 vs 소득세·건보료</text>`);
+    const rightBadges = [];
     if (targetAnnualSpend > 0) {
-      const spendBadgeTxt = firstRetExtraOut > 0
-        ? `┄ 기본 생활비 연 ${fmtCompact(targetAnnualSpend)} (+대출·임차 연 ${fmtCompact(firstRetExtraOut)})`
-        : `┄ 목표 생활비 연 ${fmtCompact(targetAnnualSpend)}`;
-      svgParts.push(`<text x="${svgW - padR - 4}" y="${bTop + 14}" text-anchor="end" font-size="10" font-weight="800" fill="#e11d48">${spendBadgeTxt}</text>`);
+      rightBadges.push(firstRetExtraOut > 0
+        ? `┄ 생활비 연 ${fmtCompact(targetAnnualSpend)} (+${fmtCompact(firstRetExtraOut)})`
+        : `┄ 목표생활비 연 ${fmtCompact(targetAnnualSpend)}`);
     }
-    [0, 1 / 3, 2 / 3, 1].forEach(frac => {
+    if (retAllRows.length > 0) {
+      rightBadges.push(`세부담 평균 -연 ${fmtCompact(avgRetAnnualTax)}`);
+    }
+    if (rightBadges.length) {
+      svgParts.push(`<text x="${svgW - padR - 4}" y="${bTop + 14}" text-anchor="end" font-size="9.8" font-weight="800" fill="#e11d48">${rightBadges.join('  ·  ')}</text>`);
+    }
+    // Positive Y gridlines above 0원 baseline
+    [1 / 3, 2 / 3, 1].forEach(frac => {
       const gy = bBase - bH * frac;
-      svgParts.push(`<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${svgW - padR}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${frac === 0 ? '' : '3 3'}" stroke-width="${frac === 0 ? '1' : '0.85'}"/>`);
-      svgParts.push(`<text x="${padL - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="var(--text-muted)">${frac === 0 ? '0' : fmtCompact(Math.round(hiCF * frac))}</text>`);
+      svgParts.push(`<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${svgW - padR}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="0.85"/>`);
+      svgParts.push(`<text x="${padL - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="var(--text-muted)">+${fmtCompact(Math.round(hiCF * frac))}</text>`);
+    });
+    // Zero baseline separating (+) income and (-) tax/NHI
+    svgParts.push(`<line x1="${padL}" y1="${bBase}" x2="${svgW - padR}" y2="${bBase}" stroke="var(--text-muted)" stroke-width="1.25"/>`);
+    svgParts.push(`<text x="${padL - 8}" y="${(bBase + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="800" fill="var(--text)">0</text>`);
+    // Negative Y gridlines below 0원 baseline (scaled to hiTax for clear visibility)
+    [0.5, 1].forEach(frac => {
+      const gy = bBase + bNegH * frac;
+      svgParts.push(`<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${svgW - padR}" y2="${gy.toFixed(1)}" stroke="rgba(225,29,72,0.22)" stroke-dasharray="${frac === 1 ? '' : '3 3'}" stroke-width="${frac === 1 ? '0.9' : '0.75'}"/>`);
+      svgParts.push(`<text x="${padL - 8}" y="${(gy + 3.2).toFixed(1)}" text-anchor="end" font-size="8.8" font-weight="700" fill="#ea580c">-${fmtCompact(Math.round(hiTax * frac))}</text>`);
     });
 
     visRows.forEach((r, i) => {
@@ -3876,44 +3895,29 @@ function renderGoalRetirementTabInner(container) {
       svgParts.push(`<line x1="${padL}" y1="${spendY.toFixed(1)}" x2="${svgW - padR}" y2="${spendY.toFixed(1)}" stroke="#e11d48" stroke-width="1.8" stroke-dasharray="5 4" style="pointer-events:none;"/>`);
     }
 
-    // Divider line between Tier 2 & Tier 3
-    svgParts.push(`<line x1="${padL}" y1="${div2Y}" x2="${svgW - padR}" y2="${div2Y}" stroke="var(--border-strong)" stroke-width="1"/>`);
-
-    // --- TIER 3: Annual Tax (Income Tax) + Health Insurance (NHI) Bars (v38.04) ---
-    const taxIncomeCol = '#e11d48';
-    const taxNhiCol = '#f97316';
-    svgParts.push(`<text x="${padL + 8}" y="${cTop + 13}" font-size="11" font-weight="900" fill="var(--text)">③ 연간 세금 · 건보료 (은퇴 후 소득세 + 지역건보료)</text>`);
-    if (retAllRows.length > 0) {
-      svgParts.push(`<text x="${svgW - padR - 4}" y="${cTop + 13}" text-anchor="end" font-size="9.8" font-weight="800" fill="#ea580c">은퇴후 평균 연 ${fmtCompact(avgRetAnnualTax)} (누적 소득세 ${fmtCompact(totalLifeIncomeTax)} + 건보 ${fmtCompact(totalLifeNhiTax)})</text>`);
-    }
-    [0, 0.5, 1].forEach(frac => {
-      const gy = cBase - cH * frac;
-      svgParts.push(`<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${svgW - padR}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${frac === 0 ? '' : '3 3'}" stroke-width="${frac === 0 ? '1' : '0.8'}"/>`);
-      svgParts.push(`<text x="${padL - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" font-size="9" font-weight="700" fill="var(--text-muted)">${frac === 0 ? '0' : fmtCompact(Math.round(hiTax * frac))}</text>`);
-    });
-
+    // --- DOWNWARD NEGATIVE BARS BELOW 0원 BASELINE: Annual Tax (-) & Health Insurance (-) (v38.05) ---
     visRows.forEach((r, i) => {
       const cx = colCenter(i);
       const bx = cx - barW / 2;
 
       if (!r.isRet) {
         if (r.preRetTaxIns > 0) {
-          const rawH = (r.preRetTaxIns / Math.max(1, hiTax)) * cH;
-          const cappedH = Math.min(cH * 0.78, Math.max(2, rawH));
-          const preTip = `${r.year}년(${r.age}세 · 근로 구간) · 추정 근로소득세+4대보험 연 ${fmtCompact(r.preRetTaxIns)} (세전 ${fmtCompact(r.earnedGrossRef)} − 실수령 ${fmtCompact(r.earnedIn)})`;
-          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(cBase - cappedH).toFixed(1)}" width="${barW.toFixed(1)}" height="${cappedH.toFixed(1)}" rx="2" fill="#94a3b8" fill-opacity="0.28"><title>${preTip}</title></rect>`);
+          const rawH = (r.preRetTaxIns / Math.max(1, hiTax)) * bNegH;
+          const cappedH = Math.min(bNegH * 0.68, Math.max(2, rawH));
+          const preTip = `${r.year}년(${r.age}세 · 근로 구간) · 추정 근로소득세+4대보험 -연 ${fmtCompact(r.preRetTaxIns)} (세전 ${fmtCompact(r.earnedGrossRef)} − 실수령 ${fmtCompact(r.earnedIn)})`;
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(bBase + 0.6).toFixed(1)}" width="${barW.toFixed(1)}" height="${cappedH.toFixed(1)}" rx="2" fill="#94a3b8" fill-opacity="0.30"><title>${preTip}</title></rect>`);
         }
       } else {
-        let curC = cBase;
+        let curDownY = bBase + 0.6;
         if (r.nhiTaxYr > 0) {
-          const sh = Math.max(1.8, (r.nhiTaxYr / Math.max(1, hiTax)) * cH);
-          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(curC - sh).toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="${taxNhiCol}" fill-opacity="0.86" stroke="var(--surface)" stroke-width="0.6"/>`);
-          curC -= sh;
+          const sh = Math.max(1.8, (r.nhiTaxYr / Math.max(1, hiTax)) * bNegH);
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${curDownY.toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="${taxNhiCol}" fill-opacity="0.86" stroke="var(--surface)" stroke-width="0.6"/>`);
+          curDownY += sh;
         }
         if (r.incomeTaxYr > 0) {
-          const sh = Math.max(1.8, (r.incomeTaxYr / Math.max(1, hiTax)) * cH);
-          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(curC - sh).toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="${taxIncomeCol}" fill-opacity="0.90" stroke="var(--surface)" stroke-width="0.6"/>`);
-          curC -= sh;
+          const sh = Math.max(1.8, (r.incomeTaxYr / Math.max(1, hiTax)) * bNegH);
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${curDownY.toFixed(1)}" width="${barW.toFixed(1)}" height="${sh.toFixed(1)}" rx="1.5" fill="${taxIncomeCol}" fill-opacity="0.90" stroke="var(--surface)" stroke-width="0.6"/>`);
+          curDownY += sh;
         }
         const incParts = [];
         if (r.pensionTax > 0) incParts.push(`연금소득세 ${fmtCompact(r.pensionTax)}`);
@@ -3922,41 +3926,41 @@ function renderGoalRetirementTabInner(container) {
         if (r.npsTaxYr > 0) incParts.push(`국민연금세 ${fmtCompact(r.npsTaxYr)}`);
         const effTaxPct = r.totalBarIn > 0 ? ((r.totalTaxBurden / r.totalBarIn) * 100).toFixed(1) : '0.0';
         const spikeNote = (r.isOver15MYr || r.over120SumYr > 0) ? ' ⚠ 한도초과 16.5% 적용' : '';
-        const taxTip = `${r.year}년(${r.age}세) · 총 세부담 연 ${fmtCompact(r.totalTaxBurden)} (월 ${fmtCompact(Math.round(r.totalTaxBurden / 12))} · 수입 대비 ${effTaxPct}%)${spikeNote} = 건보료 ${fmtCompact(r.nhiTaxYr)} + 소득세 ${fmtCompact(r.incomeTaxYr)}${incParts.length ? ` (${incParts.join(' + ')})` : ''}`;
+        const taxTip = `${r.year}년(${r.age}세) · 총 세부담 -연 ${fmtCompact(r.totalTaxBurden)} (월 ${fmtCompact(Math.round(r.totalTaxBurden / 12))} · 수입 대비 ${effTaxPct}%)${spikeNote} = 건보료 ${fmtCompact(r.nhiTaxYr)} + 소득세 ${fmtCompact(r.incomeTaxYr)}${incParts.length ? ` (${incParts.join(' + ')})` : ''}`;
         if (r.totalTaxBurden > 0) {
-          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${curC.toFixed(1)}" width="${barW.toFixed(1)}" height="${(cBase - curC).toFixed(1)}" fill="transparent"><title>${taxTip}</title></rect>`);
+          svgParts.push(`<rect x="${bx.toFixed(1)}" y="${(bBase + 0.6).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, curDownY - (bBase + 0.6)).toFixed(1)}" fill="transparent"><title>${taxTip}</title></rect>`);
         }
         const isTaxMilestone = r.year === retireCalYear + 1 || r.year === npsCalYear || r.age === 70 || r.age === 80 || (r.year === visEndYear && Math.abs(visEndYear - npsCalYear) >= 2) || r.isOver15MYr || r.over120SumYr > 0;
         if (isTaxMilestone && r.totalTaxBurden > 0) {
           const lblCol = (r.isOver15MYr || r.over120SumYr > 0) ? taxIncomeCol : '#c2410c';
-          svgParts.push(`<text x="${cx.toFixed(1)}" y="${Math.max(cTop + 23, curC - 3.5).toFixed(1)}" text-anchor="middle" font-size="8.4" font-weight="800" fill="${lblCol}" stroke="var(--surface)" stroke-width="2.2" paint-order="stroke">${fmtCompact(r.totalTaxBurden)}</text>`);
+          svgParts.push(`<text x="${cx.toFixed(1)}" y="${Math.min(bBot - 2, curDownY + 9.5).toFixed(1)}" text-anchor="middle" font-size="8.2" font-weight="800" fill="${lblCol}" stroke="var(--surface)" stroke-width="2.2" paint-order="stroke">-${fmtCompact(r.totalTaxBurden)}</text>`);
         }
       }
 
-      // Shared X-Axis year & milestone age labels below Tier 3
+      // Shared X-Axis year & milestone age labels below negative tax zone
       const isKeyYr = r.year === curCalYear || r.year === retireCalYear || r.year === npsCalYear;
       const stepYr = nCols > 36 ? 3 : 2;
       if (isKeyYr || i === 0 || i === nCols - 1 || r.year % stepYr === 0) {
-        svgParts.push(`<text x="${cx.toFixed(1)}" y="${cBase + 15}" text-anchor="middle" font-size="9.8" font-weight="${isKeyYr ? '900' : '700'}" fill="${isKeyYr ? 'var(--text)' : 'var(--text-muted)'}">${String(r.year).slice(2)}년</text>`);
+        svgParts.push(`<text x="${cx.toFixed(1)}" y="${bBot + 15}" text-anchor="middle" font-size="9.8" font-weight="${isKeyYr ? '900' : '700'}" fill="${isKeyYr ? 'var(--text)' : 'var(--text-muted)'}">${String(r.year).slice(2)}년</text>`);
         if (isKeyYr || i === nCols - 1) {
-          svgParts.push(`<text x="${cx.toFixed(1)}" y="${cBase + 26}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--text-muted)">${r.age}세</text>`);
+          svgParts.push(`<text x="${cx.toFixed(1)}" y="${bBot + 26}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--text-muted)">${r.age}세</text>`);
         }
       }
     });
 
-    // Continuous vertical milestone lines spanning ALL 3 tiers
+    // Continuous vertical milestone lines spanning Tier 1 & bidirectional Tier 2
     if (curIdx >= 0) {
-      svgParts.push(`<line x1="${xCurDivider.toFixed(1)}" y1="${tTop}" x2="${xCurDivider.toFixed(1)}" y2="${cBase}" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>`);
+      svgParts.push(`<line x1="${xCurDivider.toFixed(1)}" y1="${tTop}" x2="${xCurDivider.toFixed(1)}" y2="${bBot}" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>`);
       svgParts.push(`<rect x="${(xCurDivider - 26).toFixed(1)}" y="${divY - 9}" width="52" height="18" rx="9" fill="#2563eb"/>`);
       svgParts.push(`<text x="${xCurDivider.toFixed(1)}" y="${divY + 3.5}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">현재 ${String(curCalYear).slice(2)}</text>`);
     }
     if (retIdx >= 0) {
-      svgParts.push(`<line x1="${xRetDivider.toFixed(1)}" y1="${tTop}" x2="${xRetDivider.toFixed(1)}" y2="${cBase}" stroke="#e11d48" stroke-width="1.8" stroke-dasharray="4 3"/>`);
+      svgParts.push(`<line x1="${xRetDivider.toFixed(1)}" y1="${tTop}" x2="${xRetDivider.toFixed(1)}" y2="${bBot}" stroke="#e11d48" stroke-width="1.8" stroke-dasharray="4 3"/>`);
       svgParts.push(`<rect x="${(xRetDivider - 26).toFixed(1)}" y="${divY - 9}" width="52" height="18" rx="9" fill="#e11d48"/>`);
       svgParts.push(`<text x="${xRetDivider.toFixed(1)}" y="${divY + 3.5}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">은퇴 ${String(retireCalYear).slice(2)}</text>`);
     }
     if (xNpsLine !== null && Math.abs(xNpsLine - xRetDivider) > 28) {
-      svgParts.push(`<line x1="${xNpsLine.toFixed(1)}" y1="${tTop}" x2="${xNpsLine.toFixed(1)}" y2="${cBase}" stroke="${npsBarCol}" stroke-width="1.3" stroke-dasharray="3 3" stroke-opacity="0.75"/>`);
+      svgParts.push(`<line x1="${xNpsLine.toFixed(1)}" y1="${tTop}" x2="${xNpsLine.toFixed(1)}" y2="${bBot}" stroke="${npsBarCol}" stroke-width="1.3" stroke-dasharray="3 3" stroke-opacity="0.75"/>`);
       svgParts.push(`<rect x="${(xNpsLine - 27).toFixed(1)}" y="${divY - 8.5}" width="54" height="17" rx="8.5" fill="${npsBarCol}"/>`);
       svgParts.push(`<text x="${xNpsLine.toFixed(1)}" y="${divY + 3}" text-anchor="middle" font-size="9" font-weight="800" fill="#fff">국민 ${cfg.npsStartAge}세</text>`);
     }
@@ -3970,8 +3974,8 @@ function renderGoalRetirementTabInner(container) {
       ${hasAnyOtherExt ? `<span style="color:${otherExtBarCol};">▮ 기타·배당</span>` : ''}
       ${isReLinked && reEvt && reEvt.mode === 'rental' && reEvt.netMonthlyRentPost > 0 ? `<span style="color:#0d9488;">▮ 순월세</span>` : ''}
       ${showNpsBar ? `<span style="color:${npsBarCol};">▮ 국민연금(${cfg.npsStartAge}세~)</span>` : ''}
-      <span style="color:${taxNhiCol};">▮ 건보료</span>
-      <span style="color:${taxIncomeCol};">▮ 소득세</span>
+      <span style="color:${taxNhiCol};">▮ 건보료(-)</span>
+      <span style="color:${taxIncomeCol};">▮ 소득세(-)</span>
       <span style="color:#e11d48;">┄ 목표생활비</span>
     `;
 
@@ -4847,12 +4851,12 @@ function renderGoalRetirementTabInner(container) {
         <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
           <span style="font-size:${isSimpleView ? '12px' : '13px'}; font-weight:800; color:var(--text);">
             ${isBucketsChart
-              ? (isSimpleView ? `■ 잔고 · 현금 · 세금 (${histData.startYear}→${cfg.lifeExpectancy}세)` : `■ 생애 계좌별 잔고 · 현금흐름 · 연간 세금/건보료 통합 차트 (${histData.startYear}년 실적 → ${retireCalYear}년 은퇴 → ${cfg.lifeExpectancy}세)`)
+              ? (isSimpleView ? `■ 잔고 · 현금(+)·세금(-) (${histData.startYear}→${cfg.lifeExpectancy}세)` : `■ 생애 계좌별 잔고 & 현금흐름(+)·세금/건보료(-) 통합 차트 (${histData.startYear}년 실적 → ${retireCalYear}년 은퇴 → ${cfg.lifeExpectancy}세)`)
               : (isSimpleView ? `■ 생애 순자산 (${cfg.curAge}→${cfg.lifeExpectancy}세)` : `■ 생애 순자산 곡선 (${cfg.curAge}세 → ${cfg.retireAge}세 은퇴 → ${cfg.lifeExpectancy}세)`)}
           </span>
           <div style="display:inline-flex; gap:3px; background:var(--surface-2); padding:2px; border-radius:8px; border:1px solid var(--border);">
             <button type="button" class="btn-mini ${!isBucketsChart ? 'accent' : ''}" data-fire-chartmode="networth" style="padding:2px 7px; font-size:10.5px; border:none;">순자산</button>
-            <button type="button" class="btn-mini ${isBucketsChart ? 'accent' : ''}" data-fire-chartmode="buckets" style="padding:2px 7px; font-size:10.5px; border:none;">${isSimpleView ? '계좌별 3단' : '잔고·현금·세금(3단)'}</button>
+            <button type="button" class="btn-mini ${isBucketsChart ? 'accent' : ''}" data-fire-chartmode="buckets" style="padding:2px 7px; font-size:10.5px; border:none;">${isSimpleView ? '계좌별 2단' : '잔고·현금/세금(2단)'}</button>
           </div>
           ${lifeChartRangeBtnsHtml}
         </div>
