@@ -3980,17 +3980,17 @@
   }
 }
 
-/* ================= v37.06: 투자분석 하위 3탭 1줄 고정 정렬 ================= */
+/* ================= v37.97: 투자분석 하위 4탭 1줄 고정 정렬 ================= */
 #investSubTabs.analysis-sub-bar {
   display: grid !important;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
   gap: 6px;
 }
 #investSubTabs .analysis-sub-btn {
   min-width: 0;
   white-space: nowrap;
-  padding-left: 6px;
-  padding-right: 6px;
+  padding-left: 4px;
+  padding-right: 4px;
 }
 
 /* ================= v37.43: 월 구독 관리 · 3개월 연속 자동감지 · 체크리스트 일괄추가 ================= */

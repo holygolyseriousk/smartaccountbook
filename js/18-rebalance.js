@@ -1,4 +1,6 @@
-/* js/18-rebalance.js — 투자분석 › 리밸런싱 (자산군별 · 종목 태그별 목표비중 · 여윳돈 추가투입 & 전체 매수/매도 계산기) (v37.94) */
+/* js/18-rebalance.js — 투자분석 › 리밸런싱 (자산군별 · 종목 태그별 핵심선택+기타통합 · 목표비중 시나리오 프리셋 · 여윳돈 추가투입 & 전체 매수/매도) (v37.97) */
+
+const REB_OTHER_TAG_KEY = '__OTHER_TAGS__';
 
 function ensureRebalanceConfig(st) {
   const target = st || state;
@@ -12,7 +14,22 @@ function ensureRebalanceConfig(st) {
   if (c.tagScope !== 'all' && c.tagScope !== 'sec' && c.tagScope !== 'pen') c.tagScope = 'all';
   if (typeof c.extraCash !== 'number' || !Number.isFinite(c.extraCash) || c.extraCash < 0) c.extraCash = 2000000;
   if (!c.assetTargets || typeof c.assetTargets !== 'object') c.assetTargets = {};
-  if (!c.tagTargets || typeof c.tagTargets !== 'object') c.tagTargets = {};
+  if (!c.tagTargetsByScope || typeof c.tagTargetsByScope !== 'object') {
+    c.tagTargetsByScope = { all: {}, sec: {}, pen: {} };
+    if (c.tagTargets && typeof c.tagTargets === 'object' && Object.keys(c.tagTargets).length) {
+      c.tagTargetsByScope[c.tagScope] = JSON.parse(JSON.stringify(c.tagTargets));
+    }
+  }
+  ['all', 'sec', 'pen'].forEach(sc => {
+    if (!c.tagTargetsByScope[sc] || typeof c.tagTargetsByScope[sc] !== 'object') c.tagTargetsByScope[sc] = {};
+  });
+  if (!c.selectedTagsByScope || typeof c.selectedTagsByScope !== 'object') {
+    c.selectedTagsByScope = { all: null, sec: null, pen: null };
+  }
+  if (typeof c.activeAssetScenario !== 'string') c.activeAssetScenario = '';
+  if (!c.activeTagScenarioByScope || typeof c.activeTagScenarioByScope !== 'object') {
+    c.activeTagScenarioByScope = { all: '', sec: '', pen: '' };
+  }
   return c;
 }
 
@@ -20,7 +37,182 @@ function rebEsc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-const REB_PALETTE = ['#2563eb', '#7c3aed', '#0ea5e9', '#0d9488', '#f59e0b', '#e11d48', '#16a34a', '#64748b', '#db2777', '#ea580c'];
+const REB_PALETTE = ['#2563eb', '#7c3aed', '#0ea5e9', '#0d9488', '#f59e0b', '#e11d48', '#16a34a', '#db2777', '#ea580c', '#4f46e5'];
+
+const REB_ASSET_SCENARIOS = [
+  {
+    id: 'age30_agg',
+    label: '30대·공격형',
+    desc: '주식·연금 성장자산 80% 집중 (증권 55 · 연금 25 · 예적금 5 · 현금 10 · 대체 5)',
+    weights: { ast_sec: 55, ast_pen: 25, ast_dep: 5, ast_cash: 10, ast_etc: 5 }
+  },
+  {
+    id: 'age40_bal',
+    label: '40대·균형형',
+    desc: '성장과 안정의 균형 배분 (증권 40 · 연금 30 · 예적금 15 · 현금 10 · 대체 5)',
+    weights: { ast_sec: 40, ast_pen: 30, ast_dep: 15, ast_cash: 10, ast_etc: 5 }
+  },
+  {
+    id: 'age50_inc',
+    label: '50대·안정형',
+    desc: '은퇴 준비 · 연금·안전자산 강화 (증권 25 · 연금 35 · 예적금 25 · 현금 10 · 대체 5)',
+    weights: { ast_sec: 25, ast_pen: 35, ast_dep: 25, ast_cash: 10, ast_etc: 5 }
+  },
+  {
+    id: 'defensive',
+    label: '방어형',
+    desc: '하락장 대비 현금·예적금 55% 확보 (증권 20 · 연금 20 · 예적금 30 · 현금 25 · 대체 5)',
+    weights: { ast_sec: 20, ast_pen: 20, ast_dep: 30, ast_cash: 25, ast_etc: 5 }
+  },
+  {
+    id: 'allweather',
+    label: '올웨더 분산',
+    desc: '전 자산군 고른 분산 + 대체자산 10% (증권 35 · 연금 25 · 예적금 20 · 현금 10 · 대체 10)',
+    weights: { ast_sec: 35, ast_pen: 25, ast_dep: 20, ast_cash: 10, ast_etc: 10 }
+  }
+];
+
+const REB_TAG_SCENARIOS = [
+  {
+    id: 'tag_agg',
+    label: '공격형 (성장중심)',
+    desc: '성장/지수 70% · 배당 20% · 채권/현금 10% (보유 태그 자동 매핑)',
+    buckets: { growth: 70, dividend: 20, safe: 10, etc: 0 }
+  },
+  {
+    id: 'tag_bal',
+    label: '균형형 (40대 추천)',
+    desc: '성장/지수 45% · 배당 30% · 채권/현금 25% (보유 태그 자동 매핑)',
+    buckets: { growth: 45, dividend: 30, safe: 25, etc: 0 }
+  },
+  {
+    id: 'tag_div',
+    label: '배당·인컴형',
+    desc: '배당/월배당 55% · 채권/현금 25% · 성장 20% (보유 태그 자동 매핑)',
+    buckets: { dividend: 55, safe: 25, growth: 20, etc: 0 }
+  },
+  {
+    id: 'tag_def',
+    label: '방어형 (채권·현금)',
+    desc: '채권/현금 50% · 배당 30% · 성장 20% (보유 태그 자동 매핑)',
+    buckets: { safe: 50, dividend: 30, growth: 20, etc: 0 }
+  },
+  {
+    id: 'tag_equal',
+    label: '균등 배분 (1/N)',
+    desc: '표시된 모든 항목에 동일한 비중 배분',
+    buckets: null
+  }
+];
+
+function classifyTagBucket(tagKey) {
+  if (tagKey === REB_OTHER_TAG_KEY || tagKey === '#미분류') return 'etc';
+  if (/채권|국채|회사채|현금|예수금|파킹|CMA|MMF|예금|단기|달러|금현물|안전자산/i.test(tagKey)) return 'safe';
+  if (/배당|인컴|리츠|REIT|커버드콜|고배당|월배당|분배/i.test(tagKey)) return 'dividend';
+  return 'growth';
+}
+
+function applyAssetScenario(scenarioId, items, targetsMap) {
+  const sc = REB_ASSET_SCENARIOS.find(s => s.id === scenarioId);
+  if (!sc || !items.length) return;
+
+  const totalCur = items.reduce((s, it) => s + it.currentValue, 0);
+  const reItem = items.find(it => it.key === 'ast_re');
+  let reFixedPct = 0;
+  if (reItem && totalCur > 0) {
+    reFixedPct = Number(((reItem.currentValue / totalCur) * 100).toFixed(1));
+  }
+  const remPct = Math.max(0, 100 - reFixedPct);
+  const finItems = items.filter(it => it.key !== 'ast_re');
+  const rawSum = finItems.reduce((s, it) => s + (Number(sc.weights[it.key]) || 0), 0);
+
+  let acc = 0;
+  if (reItem) {
+    targetsMap[reItem.key] = reFixedPct;
+    acc += reFixedPct;
+  }
+  finItems.forEach((it, idx) => {
+    if (idx === finItems.length - 1) {
+      targetsMap[it.key] = Math.max(0, Number((100 - acc).toFixed(1)));
+    } else {
+      const w = rawSum > 0 ? ((Number(sc.weights[it.key]) || 0) / rawSum) * remPct : (remPct / finItems.length);
+      const p = Number(w.toFixed(1));
+      targetsMap[it.key] = p;
+      acc += p;
+    }
+  });
+}
+
+function applyTagScenario(scenarioId, items, targetsMap) {
+  const sc = REB_TAG_SCENARIOS.find(s => s.id === scenarioId);
+  if (!sc || !items.length) return;
+
+  if (!sc.buckets) {
+    let acc = 0;
+    items.forEach((it, idx) => {
+      if (idx === items.length - 1) {
+        targetsMap[it.key] = Math.max(0, Number((100 - acc).toFixed(1)));
+      } else {
+        const p = Number((100 / items.length).toFixed(1));
+        targetsMap[it.key] = p;
+        acc += p;
+      }
+    });
+    return;
+  }
+
+  // Group visible items by semantic bucket
+  const grouped = { growth: [], dividend: [], safe: [], etc: [] };
+  items.forEach(it => {
+    grouped[classifyTagBucket(it.key)].push(it);
+  });
+
+  // Preserve small 'etc' weight (5% or current share up to 10%) if etc row exists alongside core buckets
+  const coreBuckets = ['growth', 'dividend', 'safe'].filter(b => grouped[b].length > 0);
+  const totalCur = items.reduce((s, it) => s + it.currentValue, 0);
+  let etcTarget = 0;
+  if (grouped.etc.length > 0) {
+    if (coreBuckets.length === 0) {
+      etcTarget = 100;
+    } else {
+      const etcCur = grouped.etc.reduce((s, it) => s + it.currentValue, 0);
+      const etcCurPct = totalCur > 0 ? (etcCur / totalCur) * 100 : 5;
+      etcTarget = Number(Math.min(15, Math.max(0, Math.round(etcCurPct / 5) * 5)).toFixed(1));
+    }
+  }
+
+  const coreAvail = Math.max(0, 100 - etcTarget);
+  const rawCoreSum = coreBuckets.reduce((s, b) => s + (sc.buckets[b] || 0), 0);
+
+  const rawByKey = {};
+  coreBuckets.forEach(b => {
+    const bPct = rawCoreSum > 0 ? ((sc.buckets[b] || 0) / rawCoreSum) * coreAvail : (coreAvail / coreBuckets.length);
+    const list = grouped[b];
+    const bCurSum = list.reduce((s, it) => s + it.currentValue, 0);
+    list.forEach(it => {
+      const share = bCurSum > 0 ? (it.currentValue / bCurSum) : (1 / list.length);
+      rawByKey[it.key] = bPct * share;
+    });
+  });
+  if (grouped.etc.length > 0) {
+    const etcCurSum = grouped.etc.reduce((s, it) => s + it.currentValue, 0);
+    grouped.etc.forEach(it => {
+      const share = etcCurSum > 0 ? (it.currentValue / etcCurSum) : (1 / grouped.etc.length);
+      rawByKey[it.key] = etcTarget * share;
+    });
+  }
+
+  let acc = 0;
+  items.forEach((it, idx) => {
+    if (idx === items.length - 1) {
+      targetsMap[it.key] = Math.max(0, Number((100 - acc).toFixed(1)));
+    } else {
+      const p = Number((rawByKey[it.key] || 0).toFixed(1));
+      targetsMap[it.key] = p;
+      acc += p;
+    }
+  });
+}
 
 function collectRebalanceAssetItems(includeRealEstate) {
   const y = Number(state.currentYear) || new Date().getFullYear();
@@ -64,7 +256,7 @@ function collectRebalanceTagItems(tagScope) {
     (g.items || []).forEach(it => {
       if (!it || it.isDisposed) return;
       const qty = Number(it.qty) || 0;
-      const price = Number(it.currentPrice) || Number(it.avgPrice) || 0;
+      const price = Number(it.currentPrice) || Number(it.curPrice) || Number(it.avgPrice) || 0;
       const val = Math.max(0, Math.round(
         Number(it.evalAmt) || Number(it.currentValue) || (qty * price) || 0
       ));
@@ -89,14 +281,34 @@ function collectRebalanceTagItems(tagScope) {
     }));
 }
 
+function buildSelectedTagItems(allTagItems, selectedTagKeys) {
+  const selSet = new Set(selectedTagKeys || []);
+  const selected = [];
+  const unselected = [];
+  allTagItems.forEach(it => {
+    if (selSet.has(it.key)) selected.push(it);
+    else unselected.push(it);
+  });
+  if (unselected.length > 0) {
+    const otherSum = unselected.reduce((s, it) => s + it.currentValue, 0);
+    const previewNames = unselected.slice(0, 3).map(it => it.name).join(', ') + (unselected.length > 3 ? ` 외 ${unselected.length - 3}개` : '');
+    selected.push({
+      key: REB_OTHER_TAG_KEY,
+      name: `기타 (${unselected.length}개 태그)`,
+      subDesc: previewNames,
+      color: '#64748b',
+      currentValue: otherSum
+    });
+  }
+  return selected;
+}
+
 function computeRebalancePlan(items, targetsMap, calcMode, extraCash) {
   const totalCur = items.reduce((s, it) => s + it.currentValue, 0);
   const addCash = Math.max(0, Math.round(Number(extraCash) || 0));
-  const totalAfter = calcMode === 'deposit' ? (totalCur + addCash) : (totalCur + addCash);
-
+  const totalAfter = totalCur + addCash;
   const targetSum = items.reduce((s, it) => s + Math.max(0, Number(targetsMap[it.key]) || 0), 0);
 
-  // Raw target amounts
   const rows = items.map(it => {
     const curPct = totalCur > 0 ? (it.currentValue / totalCur) * 100 : 0;
     const tgtPct = Math.max(0, Number(targetsMap[it.key]) || 0);
@@ -122,7 +334,6 @@ function computeRebalancePlan(items, targetsMap, calcMode, extraCash) {
       r.afterPct = totalAfter > 0 ? (r.afterAmt / totalAfter) * 100 : 0;
     });
   } else {
-    // Deposit-only mode (no selling): allocate addCash proportionally to positive deficits
     const posDeficits = rows.map(r => Math.max(0, r.rawDiff));
     const sumDef = posDeficits.reduce((s, v) => s + v, 0);
     let allocated = 0;
@@ -135,7 +346,6 @@ function computeRebalancePlan(items, targetsMap, calcMode, extraCash) {
         r.actionAmt = 0;
       }
     });
-    // Adjust rounding remainder on the largest deficit row
     if (addCash > 0 && sumDef > 0 && allocated !== addCash) {
       let maxIdx = -1, maxDef = -1;
       posDeficits.forEach((d, idx) => { if (d > maxDef) { maxDef = d; maxIdx = idx; } });
@@ -170,11 +380,31 @@ function renderRebalanceTab() {
   if (!container) return;
   const cfg = ensureRebalanceConfig(state);
 
-  const items = cfg.mode === 'tag'
-    ? collectRebalanceTagItems(cfg.tagScope)
-    : collectRebalanceAssetItems(cfg.includeRealEstate);
+  let items = [];
+  let allTagItems = [];
+  let selectedTagKeys = [];
+  let targetsMap = cfg.assetTargets;
 
-  const targetsMap = cfg.mode === 'tag' ? cfg.tagTargets : cfg.assetTargets;
+  if (cfg.mode === 'tag') {
+    allTagItems = collectRebalanceTagItems(cfg.tagScope);
+    targetsMap = cfg.tagTargetsByScope[cfg.tagScope];
+    const validKeySet = new Set(allTagItems.map(x => x.key));
+
+    if (!Array.isArray(cfg.selectedTagsByScope[cfg.tagScope])) {
+      // Default: select top 4 tags (excluding #미분류 first if >= 4 real tags exist)
+      const realTags = allTagItems.filter(x => x.key !== '#미분류');
+      const pickSrc = realTags.length >= 4 ? realTags : allTagItems;
+      cfg.selectedTagsByScope[cfg.tagScope] = pickSrc.slice(0, 4).map(x => x.key);
+    } else {
+      cfg.selectedTagsByScope[cfg.tagScope] = cfg.selectedTagsByScope[cfg.tagScope].filter(k => validKeySet.has(k));
+    }
+    selectedTagKeys = cfg.selectedTagsByScope[cfg.tagScope];
+    items = buildSelectedTagItems(allTagItems, selectedTagKeys);
+  } else {
+    items = collectRebalanceAssetItems(cfg.includeRealEstate);
+    targetsMap = cfg.assetTargets;
+  }
+
   const hasAnyTarget = items.some(it => Number(targetsMap[it.key]) > 0);
   if (!hasAnyTarget && items.length) {
     initTargetsFromCurrent(items, targetsMap);
@@ -190,6 +420,39 @@ function renderRebalanceTab() {
   const totalBuy = plan.rows.reduce((s, r) => s + (r.actionAmt > 0 ? r.actionAmt : 0), 0);
   const totalSell = plan.rows.reduce((s, r) => s + (r.actionAmt < 0 ? Math.abs(r.actionAmt) : 0), 0);
 
+  const activeScenarioId = cfg.mode === 'tag'
+    ? (cfg.activeTagScenarioByScope[cfg.tagScope] || '')
+    : (cfg.activeAssetScenario || '');
+  const scenarioList = cfg.mode === 'tag' ? REB_TAG_SCENARIOS : REB_ASSET_SCENARIOS;
+  const activeScenarioObj = scenarioList.find(s => s.id === activeScenarioId) || null;
+
+  const scenarioBtnsHtml = scenarioList.map(sc => `
+    <button type="button" class="btn-mini ${activeScenarioId === sc.id ? 'accent' : ''}" data-reb-scenario="${sc.id}" title="${rebEsc(sc.desc)}">${rebEsc(sc.label)}</button>
+  `).join('');
+
+  // Tag selector panel (only in tag mode)
+  const totalAllTagVal = allTagItems.reduce((s, x) => s + x.currentValue, 0);
+  const selTagSet = new Set(selectedTagKeys);
+  const tagPickerHtml = cfg.mode === 'tag' && allTagItems.length ? `
+    <div style="display:flex; flex-direction:column; gap:6px; padding-top:8px; border-top:1px dashed var(--border);">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+        <span style="font-size:11.5px; font-weight:800; color:var(--text-sub);">🏷️ 핵심 태그 선택 <span style="font-weight:600; color:var(--text-muted);">(선택 ${selectedTagKeys.length}개 · 나머지 ${Math.max(0, allTagItems.length - selectedTagKeys.length)}개는 '기타'로 통합)</span></span>
+        <div style="display:inline-flex; gap:4px;">
+          <button type="button" class="btn-mini" data-reb-tag-quick="top4">상위 4개</button>
+          <button type="button" class="btn-mini" data-reb-tag-quick="top6">상위 6개</button>
+          <button type="button" class="btn-mini" data-reb-tag-quick="all">전체</button>
+        </div>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:5px;">
+        ${allTagItems.map(it => {
+          const isOn = selTagSet.has(it.key);
+          const pct = totalAllTagVal > 0 ? ((it.currentValue / totalAllTagVal) * 100).toFixed(1) : '0.0';
+          return `<button type="button" class="btn-mini ${isOn ? 'accent' : ''}" data-reb-tag-toggle="${rebEsc(it.key)}" style="padding:3px 8px; font-size:11px; ${isOn ? '' : 'opacity:0.68;'}" title="${rebEsc(it.name)} (${fmtNum(it.currentValue)}원 · ${pct}%)">${isOn ? '✓ ' : ''}${rebEsc(it.name)} <span style="opacity:0.8; font-size:10px;">${pct}%</span></button>`;
+        }).join('')}
+      </div>
+    </div>
+  ` : '';
+
   const rowsHtml = plan.rows.length
     ? plan.rows.map(r => {
         const gapPct = r.curPct - r.tgtPct;
@@ -204,10 +467,13 @@ function renderRebalanceTab() {
         return `
           <tr>
             <td class="td-main" style="text-align:left;">
-              <span style="display:inline-flex; align-items:center; gap:6px;">
+              <div style="display:flex; align-items:center; gap:6px;">
                 <span style="width:9px; height:9px; border-radius:999px; background:${r.color}; flex-shrink:0;"></span>
-                <span>${rebEsc(r.name)}</span>
-              </span>
+                <div>
+                  <div>${rebEsc(r.name)}</div>
+                  ${r.subDesc ? `<div style="font-size:10px; font-weight:600; color:var(--text-muted); margin-top:1px;">${rebEsc(r.subDesc)}</div>` : ''}
+                </div>
+              </div>
             </td>
             <td style="text-align:right; font-variant-numeric:tabular-nums;">${fmtNum(r.currentValue)}원</td>
             <td style="text-align:right; font-weight:700;">${r.curPct.toFixed(1)}%</td>
@@ -225,7 +491,6 @@ function renderRebalanceTab() {
       }).join('')
     : `<tr><td colspan="7" style="text-align:center; padding:18px; color:var(--text-muted);">표시할 보유 자산 데이터가 없습니다.</td></tr>`;
 
-  // Stacked visual comparison bar (Current vs Target)
   const buildBarHtml = (valKey) => plan.rows.map(r => {
     const w = valKey === 'cur' ? r.curPct : (plan.targetSum > 0 ? (r.tgtPct / plan.targetSum) * 100 : 0);
     if (w < 0.5) return '';
@@ -282,6 +547,19 @@ function renderRebalanceTab() {
                  </div>`
             }
           </div>
+
+          <!-- 목표비중 시나리오 프리셋 (v37.97) -->
+          <div style="display:flex; flex-direction:column; gap:5px; padding-top:8px; border-top:1px dashed var(--border);">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+              <div style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                <span style="font-size:11.5px; font-weight:800; color:var(--text-sub);">🎯 추천 시나리오</span>
+                ${scenarioBtnsHtml}
+              </div>
+              ${activeScenarioObj ? `<span style="font-size:10.5px; color:var(--col-teal); font-weight:700;">${rebEsc(activeScenarioObj.desc)}</span>` : ''}
+            </div>
+          </div>
+
+          ${tagPickerHtml}
 
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-top:8px; border-top:1px dashed var(--border);">
             <div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; font-weight:700;">
@@ -358,10 +636,80 @@ function renderRebalanceTab() {
       renderRebalanceTab();
     });
   });
+  container.querySelectorAll('[data-reb-scenario]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const scId = btn.dataset.rebScenario;
+      if (cfg.mode === 'tag') {
+        applyTagScenario(scId, items, targetsMap);
+        cfg.activeTagScenarioByScope[cfg.tagScope] = scId;
+      } else {
+        applyAssetScenario(scId, items, targetsMap);
+        cfg.activeAssetScenario = scId;
+      }
+      saveState();
+      renderRebalanceTab();
+      const scObj = scenarioList.find(s => s.id === scId);
+      if (scObj) showToast(`'${scObj.label}' 목표 비중이 적용되었습니다.`);
+    });
+  });
+  container.querySelectorAll('[data-reb-tag-toggle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tk = btn.dataset.rebTagToggle;
+      const curList = (cfg.selectedTagsByScope[cfg.tagScope] || []).slice();
+      const idx = curList.indexOf(tk);
+      if (idx >= 0) {
+        if (curList.length <= 1) {
+          showToast('최소 1개 이상의 핵심 태그를 선택해 두세요.');
+          return;
+        }
+        curList.splice(idx, 1);
+        const movedPct = Number(targetsMap[tk]) || 0;
+        if (movedPct > 0) {
+          targetsMap[REB_OTHER_TAG_KEY] = Number(((Number(targetsMap[REB_OTHER_TAG_KEY]) || 0) + movedPct).toFixed(1));
+        }
+      } else {
+        curList.push(tk);
+        const tagItem = allTagItems.find(x => x.key === tk);
+        const estPct = (tagItem && totalAllTagVal > 0) ? Number(((tagItem.currentValue / totalAllTagVal) * 100).toFixed(1)) : 0;
+        const curOther = Number(targetsMap[REB_OTHER_TAG_KEY]) || 0;
+        const take = Math.min(curOther, estPct);
+        targetsMap[tk] = take > 0 ? take : (Number(targetsMap[tk]) || estPct);
+        targetsMap[REB_OTHER_TAG_KEY] = Math.max(0, Number((curOther - take).toFixed(1)));
+      }
+      cfg.selectedTagsByScope[cfg.tagScope] = curList;
+      cfg.activeTagScenarioByScope[cfg.tagScope] = '';
+      saveState();
+      renderRebalanceTab();
+    });
+  });
+  container.querySelectorAll('[data-reb-tag-quick]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const q = btn.dataset.rebTagQuick;
+      let nextKeys = [];
+      if (q === 'all') {
+        nextKeys = allTagItems.map(x => x.key);
+      } else {
+        const n = q === 'top6' ? 6 : 4;
+        const realTags = allTagItems.filter(x => x.key !== '#미분류');
+        const pickSrc = realTags.length >= n ? realTags : allTagItems;
+        nextKeys = pickSrc.slice(0, n).map(x => x.key);
+      }
+      cfg.selectedTagsByScope[cfg.tagScope] = nextKeys;
+      const nextItems = buildSelectedTagItems(allTagItems, nextKeys);
+      initTargetsFromCurrent(nextItems, targetsMap);
+      cfg.activeTagScenarioByScope[cfg.tagScope] = '';
+      saveState();
+      renderRebalanceTab();
+    });
+  });
   const incReChk = document.getElementById('rebIncludeReChk');
   if (incReChk) {
     incReChk.addEventListener('change', () => {
       cfg.includeRealEstate = !!incReChk.checked;
+      if (cfg.activeAssetScenario) {
+        const nextItems = collectRebalanceAssetItems(cfg.includeRealEstate);
+        applyAssetScenario(cfg.activeAssetScenario, nextItems, cfg.assetTargets);
+      }
       saveState();
       renderRebalanceTab();
     });
@@ -398,6 +746,8 @@ function renderRebalanceTab() {
       const k = inp.dataset.rebTarget;
       const v = Math.max(0, Math.min(100, Number(inp.value) || 0));
       targetsMap[k] = Number(v.toFixed(1));
+      if (cfg.mode === 'tag') cfg.activeTagScenarioByScope[cfg.tagScope] = '';
+      else cfg.activeAssetScenario = '';
       saveState();
       renderRebalanceTab();
     });
@@ -406,6 +756,8 @@ function renderRebalanceTab() {
   if (resetCurBtn) {
     resetCurBtn.addEventListener('click', () => {
       initTargetsFromCurrent(items, targetsMap);
+      if (cfg.mode === 'tag') cfg.activeTagScenarioByScope[cfg.tagScope] = '';
+      else cfg.activeAssetScenario = '';
       saveState();
       renderRebalanceTab();
       showToast('현재 자산 비중으로 목표 비중이 초기화되었습니다.');
