@@ -574,10 +574,56 @@ function getPayrollStatsByYear(primaryUser) {
   return byY;
 }
 
-// v37.32: 현상황 기준 연말정산 결정세액 및 예상 추가납부(+)/환급(-) 모의계산 엔진 (2024~2026 소득세법 기준)
+// v37.92: 인적공제 (기본공제 · 추가공제 · 자녀세액공제) 연도별 계산기
+function computePersonalDeductionForYear(year) {
+  const yKey = String(year || state.currentYear || new Date().getFullYear());
+  const allMap = (state.taxExtraInputs && typeof state.taxExtraInputs === 'object') ? state.taxExtraInputs : {};
+  let src = allMap[yKey];
+  if (!src || !src.personalConfigured) {
+    // 직전 설정된 연도의 인적공제를 자동 승계 (매년 반복 입력 방지)
+    const prevKeys = Object.keys(allMap)
+      .filter(k => k < yKey && allMap[k] && allMap[k].personalConfigured)
+      .sort()
+      .reverse();
+    if (prevKeys.length) src = allMap[prevKeys[0]];
+  }
+  const d = src || {};
+  const spouse = !!d.personalSpouse;
+  const parents = Math.max(0, Math.min(10, Math.floor(Number(d.personalParents) || 0)));
+  const children = Math.max(0, Math.min(10, Math.floor(Number(d.personalChildren) || 0)));
+  const others = Math.max(0, Math.min(10, Math.floor(Number(d.personalOthers) || 0)));
+  const senior = Math.max(0, Math.min(10, Math.floor(Number(d.personalSenior) || 0)));
+  const disabled = Math.max(0, Math.min(10, Math.floor(Number(d.personalDisabled) || 0)));
+  const singleParent = !!d.personalSingleParent;
+  const woman = !singleParent && !!d.personalWoman;
+  const childCreditCount = Math.max(0, Math.min(10, Math.floor(Number(d.childCreditCount) || 0)));
+
+  const totalPersons = 1 + (spouse ? 1 : 0) + parents + children + others;
+  const basicDed = totalPersons * 1500000;
+  const seniorDed = senior * 1000000;
+  const disabledDed = disabled * 2000000;
+  const statusDed = singleParent ? 1000000 : (woman ? 500000 : 0);
+  const addDed = seniorDed + disabledDed + statusDed;
+  const totalIncomeDed = basicDed + addDed;
+
+  // 자녀 세액공제 (2025년 개정 세법 기준: 1명 25만, 2명 55만, 3명 이상 55만 + 초과 1인당 40만)
+  let childCredit = 0;
+  if (childCreditCount === 1) childCredit = 250000;
+  else if (childCreditCount === 2) childCredit = 550000;
+  else if (childCreditCount >= 3) childCredit = 550000 + (childCreditCount - 2) * 400000;
+
+  return {
+    spouse, parents, children, others, senior, disabled, singleParent, woman, childCreditCount,
+    totalPersons, basicDed, seniorDed, disabledDed, statusDed, addDed, totalIncomeDed, childCredit
+  };
+}
+
+// v37.32: 현상황 기준 연말정산 결정세액 및 예상 추가납부(+)/환급(-) 모의계산 엔진 (2024~2027 소득세법 기준)
 function estimateYearEndSettlement({
   salary = 0,
   monthCnt = 0,
+  personalDed = 1500000,
+  childCredit = 0,
   natPen = 0,
   natPenVol = 0,
   healthEmp = 0,
@@ -604,8 +650,9 @@ function estimateYearEndSettlement({
   const earnedIncomeDed = Math.min(20000000, Math.floor(rawEarnedDed));
   const earnedIncomeAmt = Math.max(0, S - earnedIncomeDed);
 
-  // 2) 소득공제 (인적공제 본인 1인 150만 + 4대보험(미달월 연환산) + 주택 + 카드 + 기타)
-  const personalDed = 1500000;
+  // 2) 소득공제 (인적공제(기본+추가) + 4대보험(미달월 연환산) + 주택 + 카드 + 기타)
+  const personalDedAmt = Math.max(1500000, Math.round(Number(personalDed) || 1500000));
+  const childCreditAmt = Math.max(0, Math.round(Number(childCredit) || 0));
   const simNatPen = Math.round((Number(natPen) || 0) * scale) + Math.max(0, Math.round(Number(natPenVol) || 0));
   const simHealthEmp = Math.round((Number(healthEmp) || 0) * scale);
   const simPrepaidTax = Math.round((Number(prepaidTax) || 0) * scale);
@@ -643,19 +690,19 @@ function estimateYearEndSettlement({
   const specCreditAmt = Math.max(0, Math.round(Number(specialCredit) || 0));
 
   // Option A: 특별소득공제(건보·고용·주택자금) + 특별세액공제/월세 적용
-  const incDedA = personalDed + simNatPen + simHealthEmp + houseTotalDed + cardTotalDed + otherTotalDed;
+  const incDedA = personalDedAmt + simNatPen + simHealthEmp + houseTotalDed + cardTotalDed + otherTotalDed;
   const taxBaseA = Math.max(0, earnedIncomeAmt - incDedA);
   const progA = calcProgressiveTax(taxBaseA);
   const etcA = calcEarnedTaxCredit(progA.tax);
-  const totalCreditA = etcA + specCreditAmt + penNatCredit;
+  const totalCreditA = etcA + childCreditAmt + specCreditAmt + penNatCredit;
   const decidedNatA = Math.max(0, Math.floor((progA.tax - totalCreditA) / 10) * 10);
 
-  // Option B: 표준세액공제 13만원 적용 (특별소득공제·특별세액공제·월세 미적용)
-  const incDedB = personalDed + simNatPen + cardTotalDed + otherTotalDed;
+  // Option B: 표준세액공제 13만원 적용 (특별소득공제·특별세액공제·월세 미적용 · 자녀세액공제는 적용)
+  const incDedB = personalDedAmt + simNatPen + cardTotalDed + otherTotalDed;
   const taxBaseB = Math.max(0, earnedIncomeAmt - incDedB);
   const progB = calcProgressiveTax(taxBaseB);
   const etcB = calcEarnedTaxCredit(progB.tax);
-  const totalCreditB = etcB + 130000 + penNatCredit;
+  const totalCreditB = etcB + childCreditAmt + 130000 + penNatCredit;
   const decidedNatB = Math.max(0, Math.floor((progB.tax - totalCreditB) / 10) * 10);
 
   const usedStandardCredit = decidedNatB < decidedNatA;
@@ -676,7 +723,8 @@ function estimateYearEndSettlement({
     isAnnualized,
     earnedIncomeDed,
     earnedIncomeAmt,
-    personalDed,
+    personalDed: personalDedAmt,
+    childCreditAmt,
     simNatPen,
     simHealthEmp: usedStandardCredit ? 0 : simHealthEmp,
     houseTotalDed: usedStandardCredit ? 0 : houseTotalDed,
@@ -950,10 +998,15 @@ function renderTaxProgressSubAnalysis() {
     return `<div class="tax-month-cell ${isFilled ? 'filled' : ''}">${mo}월${isFilled ? ' ✓' : ''}</div>`;
   }).join('');
 
+  // 3-C2) 인적공제 (기본·추가·자녀세액공제) 집계 (v37.92)
+  const pDed = computePersonalDeductionForYear(y);
+
   // 3-D) 현상황 기준 예상 추가납부(+) / 환급(-) 세액 실시간 계산 (v37.32)
   const settle = estimateYearEndSettlement({
     salary: refAnnualSalary,
     monthCnt,
+    personalDed: pDed.totalIncomeDed,
+    childCredit: pDed.childCredit,
     natPen: ytdPayrollNps,
     natPenVol: ytdVolNps,
     healthEmp: ytdDed.healthInsurance + ytdDed.longTermCare + ytdDed.employmentInsurance,
@@ -1333,12 +1386,12 @@ function renderTaxProgressSubAnalysis() {
         <div class="tax-settle-step">
           <div class="ts-lbl">② 과세표준 (${settle.marginalRatePct}% 구간)</div>
           <div class="ts-val">${fmtNum(settle.taxBase)}원</div>
-          <div class="ts-sub">소득공제 ${fmtCompact(settle.incomeDedTotal)} (인적150만·4대보험 ${fmtCompact(settle.simNatPen + settle.simHealthEmp)}·카드 ${fmtCompact(settle.cardTotalDed)}${settle.houseTotalDed > 0 ? `·주택 ${fmtCompact(settle.houseTotalDed)}` : ''}${settle.otherTotalDed > 0 ? `·기타 ${fmtCompact(settle.otherTotalDed)}` : ''})</div>
+          <div class="ts-sub">소득공제 ${fmtCompact(settle.incomeDedTotal)} (인적 ${fmtCompact(settle.personalDed)}·4대보험 ${fmtCompact(settle.simNatPen + settle.simHealthEmp)}·카드 ${fmtCompact(settle.cardTotalDed)}${settle.houseTotalDed > 0 ? `·주택 ${fmtCompact(settle.houseTotalDed)}` : ''}${settle.otherTotalDed > 0 ? `·기타 ${fmtCompact(settle.otherTotalDed)}` : ''})</div>
         </div>
         <div class="tax-settle-step">
           <div class="ts-lbl">③ 산출세액 → 세액공제</div>
           <div class="ts-val">${fmtNum(settle.calcTax)}원</div>
-          <div class="ts-sub">공제 −${fmtCompact(settle.totalTaxCredit)} (근로 ${fmtCompact(settle.earnedTaxCredit)}·${settle.usedStandardCredit ? '표준13만' : `특별 ${fmtCompact(settle.specialCreditApplied)}`}·연금${settle.penNatRatePct}% ${fmtCompact(settle.penNatCredit)})</div>
+          <div class="ts-sub">공제 −${fmtCompact(settle.totalTaxCredit)} (근로 ${fmtCompact(settle.earnedTaxCredit)}${settle.childCreditAmt > 0 ? `·자녀 ${fmtCompact(settle.childCreditAmt)}` : ''}·${settle.usedStandardCredit ? '표준13만' : `특별 ${fmtCompact(settle.specialCreditApplied)}`}·연금${settle.penNatRatePct}% ${fmtCompact(settle.penNatCredit)})</div>
         </div>
         <div class="tax-settle-step">
           <div class="ts-lbl">④ 결정세액 (지방세 포함)</div>
@@ -1347,17 +1400,77 @@ function renderTaxProgressSubAnalysis() {
         </div>
       </div>
       <div style="font-size:10.5px; color:var(--text-muted); font-weight:600; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-        <span>※ 본인 기본공제 1인(150만원) 기준 모의계산 · 부양가족·중소기업 취업감면 등은 미반영${settle.isAnnualized ? ` · 4대보험·기납부세액은 ${monthCnt}개월 실적을 연환산` : ''}</span>
+        <span>※ 인적공제 ${pDed.totalPersons}인(${fmtCompact(settle.personalDed)})${pDed.childCredit > 0 ? ` · 자녀세액공제 ${fmtCompact(pDed.childCredit)}` : ''} 반영 · 중소기업 취업감면 등은 미반영${settle.isAnnualized ? ` · 4대보험·기납부세액은 ${monthCnt}개월 실적을 연환산` : ''}</span>
         <span style="color:${settleAccent}; font-weight:800;">${hasPayrollForSettle ? `차감징수세액: ${settleMainText} (${settleBadgeTxt})` : '급여 등록 필요'}</span>
       </div>
     </div>
 
     <!-- 카드별 접기/펼치기 툴바 -->
     <div class="exp-toolbar" style="margin-bottom:8px;">
-      <div class="exp-toolbar-note">■ 연말정산 항목별 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(8개 카드 · 각 카드 제목 클릭 시 접기/펼치기)</span></div>
+      <div class="exp-toolbar-note">■ 연말정산 항목별 진행률 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(9개 카드 · 각 카드 제목 클릭 시 접기/펼치기)</span></div>
       <div class="exp-toolbar-btns">
         <button type="button" class="btn-mini" id="expandAllTaxCardsBtn">전체 펼치기</button>
         <button type="button" class="btn-mini" id="collapseAllTaxCardsBtn">전체 접기</button>
+      </div>
+    </div>
+
+    <!-- 0. 인적공제 (기본·추가·자녀세액공제) (v37.92) -->
+    <div class="tax-card ${isCardCollapsed('tax_card_personal')}" data-tax-card-id="tax_card_personal">
+      <div class="tax-card-head" data-tax-card-toggle="tax_card_personal">
+        <span class="tax-card-head-left"><span class="tax-card-caret">▼</span><span>■ 인적공제 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(기본공제 1인 150만 · 경로우대·장애인·한부모 추가 · 자녀세액공제)</span></span></span>
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+          <span class="cat-level-pill" style="color:var(--col-asset);">소득공제 ${fmtCompact(pDed.totalIncomeDed)}원${pDed.childCredit > 0 ? ` · 자녀세액 ${fmtCompact(pDed.childCredit)}원` : ''}</span>
+        </div>
+      </div>
+      <div class="tax-card-body">
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:10px;">
+          <div style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px;">
+            <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">본인 (고정)</div>
+            <div style="font-weight:800; color:var(--col-asset);">1명 · 150만원</div>
+          </div>
+          <label style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:6px; cursor:pointer;">
+            <span style="font-weight:700;">배우자 (150만)</span>
+            <input type="checkbox" id="taxPersSpouseChk" ${pDed.spouse ? 'checked' : ''} style="width:16px; height:16px;" />
+          </label>
+          <div style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:6px;">
+            <span style="font-weight:700;">부모·직계존속</span>
+            <span style="display:inline-flex; align-items:center; gap:4px;"><input type="number" id="taxPersParentsInp" min="0" max="10" value="${pDed.parents}" style="width:48px; padding:3px 5px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />명</span>
+          </div>
+          <div style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:6px;">
+            <span style="font-weight:700;">자녀·직계비속</span>
+            <span style="display:inline-flex; align-items:center; gap:4px;"><input type="number" id="taxPersChildrenInp" min="0" max="10" value="${pDed.children}" style="width:48px; padding:3px 5px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />명</span>
+          </div>
+          <div style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:6px;">
+            <span style="font-weight:700;">형제자매·기타</span>
+            <span style="display:inline-flex; align-items:center; gap:4px;"><input type="number" id="taxPersOthersInp" min="0" max="10" value="${pDed.others}" style="width:48px; padding:3px 5px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />명</span>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:10px;">
+          <div style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:6px;">
+            <span style="font-weight:700;">경로우대 (70세↑·100만)</span>
+            <span style="display:inline-flex; align-items:center; gap:4px;"><input type="number" id="taxPersSeniorInp" min="0" max="10" value="${pDed.senior}" style="width:48px; padding:3px 5px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />명</span>
+          </div>
+          <div style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:6px;">
+            <span style="font-weight:700;">장애인 (200만)</span>
+            <span style="display:inline-flex; align-items:center; gap:4px;"><input type="number" id="taxPersDisabledInp" min="0" max="10" value="${pDed.disabled}" style="width:48px; padding:3px 5px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />명</span>
+          </div>
+          <label style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:6px; cursor:pointer;">
+            <span style="font-weight:700;">부녀자 (50만)</span>
+            <input type="checkbox" id="taxPersWomanChk" ${pDed.woman ? 'checked' : ''} style="width:16px; height:16px;" />
+          </label>
+          <label style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:6px; cursor:pointer;">
+            <span style="font-weight:700;">한부모 (100만)</span>
+            <input type="checkbox" id="taxPersSingleParentChk" ${pDed.singleParent ? 'checked' : ''} style="width:16px; height:16px;" />
+          </label>
+          <div style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:6px;">
+            <span style="font-weight:700; color:var(--col-purple);">자녀세액공제 (8세↑)</span>
+            <span style="display:inline-flex; align-items:center; gap:4px;"><input type="number" id="taxPersChildCreditInp" min="0" max="10" value="${pDed.childCreditCount}" style="width:48px; padding:3px 5px; text-align:right; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text);" />명</span>
+          </div>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:11.5px; color:var(--text-muted);">
+          <span>기본공제 ${pDed.totalPersons}인(${fmtNum(pDed.basicDed)}원)${pDed.addDed > 0 ? ` + 추가공제 ${fmtNum(pDed.addDed)}원` : ''}${pDed.childCredit > 0 ? ` · 자녀세액공제 ${fmtNum(pDed.childCredit)}원 (1명 25만·2명 55만·3명↑ +40만)` : ''}</span>
+          <button type="button" class="btn-mini accent" id="saveTaxPersonalDedBtn" style="padding:4px 12px;">인적공제 적용 · 저장</button>
+        </div>
       </div>
     </div>
 
@@ -2433,6 +2546,27 @@ function renderTaxProgressSubAnalysis() {
       saveState();
       renderTaxProgressSubAnalysis();
       showToast(`${y}년 주택자금 항목을 자산·부채 원장 자동집계로 복원했습니다.`);
+    });
+  }
+  const savePersonalDedBtn = document.getElementById('saveTaxPersonalDedBtn');
+  if (savePersonalDedBtn) {
+    savePersonalDedBtn.addEventListener('click', () => {
+      ensureTaxCategoryRules(state);
+      const cur = Object.assign({}, state.taxExtraInputs[yKey] || {});
+      cur.personalConfigured = true;
+      cur.personalSpouse = !!(document.getElementById('taxPersSpouseChk') && document.getElementById('taxPersSpouseChk').checked);
+      cur.personalParents = Math.max(0, Math.min(10, Math.floor(Number(document.getElementById('taxPersParentsInp') && document.getElementById('taxPersParentsInp').value) || 0)));
+      cur.personalChildren = Math.max(0, Math.min(10, Math.floor(Number(document.getElementById('taxPersChildrenInp') && document.getElementById('taxPersChildrenInp').value) || 0)));
+      cur.personalOthers = Math.max(0, Math.min(10, Math.floor(Number(document.getElementById('taxPersOthersInp') && document.getElementById('taxPersOthersInp').value) || 0)));
+      cur.personalSenior = Math.max(0, Math.min(10, Math.floor(Number(document.getElementById('taxPersSeniorInp') && document.getElementById('taxPersSeniorInp').value) || 0)));
+      cur.personalDisabled = Math.max(0, Math.min(10, Math.floor(Number(document.getElementById('taxPersDisabledInp') && document.getElementById('taxPersDisabledInp').value) || 0)));
+      cur.personalSingleParent = !!(document.getElementById('taxPersSingleParentChk') && document.getElementById('taxPersSingleParentChk').checked);
+      cur.personalWoman = !cur.personalSingleParent && !!(document.getElementById('taxPersWomanChk') && document.getElementById('taxPersWomanChk').checked);
+      cur.childCreditCount = Math.max(0, Math.min(10, Math.floor(Number(document.getElementById('taxPersChildCreditInp') && document.getElementById('taxPersChildCreditInp').value) || 0)));
+      state.taxExtraInputs[yKey] = cur;
+      saveState();
+      renderTaxProgressSubAnalysis();
+      showToast(`${y}년 인적공제가 반영되었습니다.`);
     });
   }
   const saveOtherDedBtn = document.getElementById('saveTaxOtherDedBtn');
