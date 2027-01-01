@@ -1,4 +1,4 @@
-/* js/18-rebalance.js — 투자분석 › 리밸런싱 (자산군별 · 종목 태그별 핵심선택+기타통합 · 목표비중 시나리오 프리셋 · 여윳돈 추가투입 & 전체 매수/매도) (v37.97) */
+/* js/18-rebalance.js — 투자분석 › 리밸런싱 (자산군별 · 종목 다중태그 전체노출+1/N균등분할+기타통합 · 목표비중 시나리오 프리셋 · 여윳돈 추가투입 & 전체 매수/매도) (v37.98) */
 
 const REB_OTHER_TAG_KEY = '__OTHER_TAGS__';
 
@@ -235,7 +235,7 @@ function collectRebalanceAssetItems(includeRealEstate) {
   }).filter(x => x.currentValue > 0 || x.key === 'ast_sec' || x.key === 'ast_pen' || x.key === 'ast_cash');
 }
 
-function collectRebalanceTagItems(tagScope) {
+function collectRebalanceTagData(tagScope) {
   const groups = (state.assetDetails || []).filter(g => {
     if (!g) return false;
     if (tagScope === 'sec') return g.catId === 'ast_sec';
@@ -243,8 +243,10 @@ function collectRebalanceTagItems(tagScope) {
     return g.catId === 'ast_sec' || g.catId === 'ast_pen';
   });
 
-  const bucketMap = new Map();
+  const holdings = [];
+  const tagExposureMap = new Map();
   let cashSum = 0;
+  let totalPortfolioVal = 0;
 
   groups.forEach(g => {
     const meta = g.accountMeta || {};
@@ -261,17 +263,24 @@ function collectRebalanceTagItems(tagScope) {
         Number(it.evalAmt) || Number(it.currentValue) || (qty * price) || 0
       ));
       if (!(val > 0)) return;
-      const tags = Array.isArray(it.tags) ? it.tags.map(t => String(t || '').trim()).filter(Boolean) : [];
-      const tagKey = tags.length ? tags[0] : '#미분류';
-      bucketMap.set(tagKey, (bucketMap.get(tagKey) || 0) + val);
+      const rawTags = Array.isArray(it.tags) ? it.tags.map(t => String(t || '').trim()).filter(Boolean) : [];
+      const uniqTags = rawTags.length ? [...new Set(rawTags)] : ['#미분류'];
+      holdings.push({ value: val, tags: uniqTags });
+      totalPortfolioVal += val;
+      uniqTags.forEach(tk => {
+        tagExposureMap.set(tk, (tagExposureMap.get(tk) || 0) + val);
+      });
     });
   });
 
   if (cashSum > 0) {
-    bucketMap.set('#현금(예수금)', (bucketMap.get('#현금(예수금)') || 0) + Math.round(cashSum));
+    const cVal = Math.round(cashSum);
+    holdings.push({ value: cVal, tags: ['#현금(예수금)'] });
+    totalPortfolioVal += cVal;
+    tagExposureMap.set('#현금(예수금)', (tagExposureMap.get('#현금(예수금)') || 0) + cVal);
   }
 
-  return [...bucketMap.entries()]
+  const allTagItems = [...tagExposureMap.entries()]
     .sort((a, b) => b[1] - a[1])
     .map(([k, val], idx) => ({
       key: k,
@@ -279,28 +288,60 @@ function collectRebalanceTagItems(tagScope) {
       color: REB_PALETTE[idx % REB_PALETTE.length],
       currentValue: val
     }));
+
+  return { holdings, allTagItems, totalPortfolioVal };
 }
 
-function buildSelectedTagItems(allTagItems, selectedTagKeys) {
+function buildSelectedTagItems(holdings, allTagItems, selectedTagKeys) {
   const selSet = new Set(selectedTagKeys || []);
-  const selected = [];
-  const unselected = [];
-  allTagItems.forEach(it => {
-    if (selSet.has(it.key)) selected.push(it);
-    else unselected.push(it);
+  const colorByKey = new Map(allTagItems.map(it => [it.key, it.color]));
+  const allocMap = new Map();
+  (selectedTagKeys || []).forEach(k => allocMap.set(k, 0));
+
+  let otherSum = 0;
+  let splitCount = 0;
+  const otherTagSet = new Set();
+
+  (holdings || []).forEach(h => {
+    const matched = h.tags.filter(t => selSet.has(t));
+    if (matched.length === 1) {
+      allocMap.set(matched[0], (allocMap.get(matched[0]) || 0) + h.value);
+    } else if (matched.length > 1) {
+      splitCount += 1;
+      const base = Math.floor(h.value / matched.length);
+      const rem = h.value - base * matched.length;
+      matched.forEach((tk, idx) => {
+        allocMap.set(tk, (allocMap.get(tk) || 0) + base + (idx < rem ? 1 : 0));
+      });
+    } else {
+      otherSum += h.value;
+      h.tags.forEach(tk => otherTagSet.add(tk));
+    }
   });
-  if (unselected.length > 0) {
-    const otherSum = unselected.reduce((s, it) => s + it.currentValue, 0);
-    const previewNames = unselected.slice(0, 3).map(it => it.name).join(', ') + (unselected.length > 3 ? ` 외 ${unselected.length - 3}개` : '');
+
+  const selected = allTagItems
+    .filter(it => selSet.has(it.key))
+    .map(it => ({
+      key: it.key,
+      name: it.name,
+      color: colorByKey.get(it.key) || '#2563eb',
+      currentValue: allocMap.get(it.key) || 0
+    }))
+    .sort((a, b) => b.currentValue - a.currentValue);
+
+  if (otherSum > 0) {
+    const otherTagList = [...otherTagSet];
+    const previewNames = otherTagList.slice(0, 3).join(', ') + (otherTagList.length > 3 ? ` 외 ${otherTagList.length - 3}개` : '');
     selected.push({
       key: REB_OTHER_TAG_KEY,
-      name: `기타 (${unselected.length}개 태그)`,
+      name: `기타 (${otherTagList.length}개 태그)`,
       subDesc: previewNames,
       color: '#64748b',
       currentValue: otherSum
     });
   }
-  return selected;
+
+  return { items: selected, splitCount };
 }
 
 function computeRebalancePlan(items, targetsMap, calcMode, extraCash) {
@@ -382,16 +423,21 @@ function renderRebalanceTab() {
 
   let items = [];
   let allTagItems = [];
+  let tagHoldings = [];
+  let totalPortfolioValForTags = 0;
+  let splitHoldingCount = 0;
   let selectedTagKeys = [];
   let targetsMap = cfg.assetTargets;
 
   if (cfg.mode === 'tag') {
-    allTagItems = collectRebalanceTagItems(cfg.tagScope);
+    const tagData = collectRebalanceTagData(cfg.tagScope);
+    tagHoldings = tagData.holdings;
+    allTagItems = tagData.allTagItems;
+    totalPortfolioValForTags = tagData.totalPortfolioVal;
     targetsMap = cfg.tagTargetsByScope[cfg.tagScope];
     const validKeySet = new Set(allTagItems.map(x => x.key));
 
     if (!Array.isArray(cfg.selectedTagsByScope[cfg.tagScope])) {
-      // Default: select top 4 tags (excluding #미분류 first if >= 4 real tags exist)
       const realTags = allTagItems.filter(x => x.key !== '#미분류');
       const pickSrc = realTags.length >= 4 ? realTags : allTagItems;
       cfg.selectedTagsByScope[cfg.tagScope] = pickSrc.slice(0, 4).map(x => x.key);
@@ -399,7 +445,9 @@ function renderRebalanceTab() {
       cfg.selectedTagsByScope[cfg.tagScope] = cfg.selectedTagsByScope[cfg.tagScope].filter(k => validKeySet.has(k));
     }
     selectedTagKeys = cfg.selectedTagsByScope[cfg.tagScope];
-    items = buildSelectedTagItems(allTagItems, selectedTagKeys);
+    const built = buildSelectedTagItems(tagHoldings, allTagItems, selectedTagKeys);
+    items = built.items;
+    splitHoldingCount = built.splitCount;
   } else {
     items = collectRebalanceAssetItems(cfg.includeRealEstate);
     targetsMap = cfg.assetTargets;
@@ -430,13 +478,14 @@ function renderRebalanceTab() {
     <button type="button" class="btn-mini ${activeScenarioId === sc.id ? 'accent' : ''}" data-reb-scenario="${sc.id}" title="${rebEsc(sc.desc)}">${rebEsc(sc.label)}</button>
   `).join('');
 
-  // Tag selector panel (only in tag mode)
-  const totalAllTagVal = allTagItems.reduce((s, x) => s + x.currentValue, 0);
+  // Tag selector panel (only in tag mode — shows ALL tags including 2nd/3rd tags!)
+  const totalAllTagVal = totalPortfolioValForTags;
   const selTagSet = new Set(selectedTagKeys);
+  const splitHintHtml = splitHoldingCount > 0 ? ` · <span style="color:var(--col-teal);">겹친 태그 ${splitHoldingCount}종목 1/N 균등분할</span>` : '';
   const tagPickerHtml = cfg.mode === 'tag' && allTagItems.length ? `
     <div style="display:flex; flex-direction:column; gap:6px; padding-top:8px; border-top:1px dashed var(--border);">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-        <span style="font-size:11.5px; font-weight:800; color:var(--text-sub);">🏷️ 핵심 태그 선택 <span style="font-weight:600; color:var(--text-muted);">(선택 ${selectedTagKeys.length}개 · 나머지 ${Math.max(0, allTagItems.length - selectedTagKeys.length)}개는 '기타'로 통합)</span></span>
+        <span style="font-size:11.5px; font-weight:800; color:var(--text-sub);">🏷️ 핵심 태그 선택 <span style="font-weight:600; color:var(--text-muted);">(전체 ${allTagItems.length}개 중 ${selectedTagKeys.length}개 선택 · 미선택은 '기타' 통합${splitHintHtml})</span></span>
         <div style="display:inline-flex; gap:4px;">
           <button type="button" class="btn-mini" data-reb-tag-quick="top4">상위 4개</button>
           <button type="button" class="btn-mini" data-reb-tag-quick="top6">상위 6개</button>
@@ -695,7 +744,7 @@ function renderRebalanceTab() {
         nextKeys = pickSrc.slice(0, n).map(x => x.key);
       }
       cfg.selectedTagsByScope[cfg.tagScope] = nextKeys;
-      const nextItems = buildSelectedTagItems(allTagItems, nextKeys);
+      const nextItems = buildSelectedTagItems(tagHoldings, allTagItems, nextKeys).items;
       initTargetsFromCurrent(nextItems, targetsMap);
       cfg.activeTagScenarioByScope[cfg.tagScope] = '';
       saveState();
