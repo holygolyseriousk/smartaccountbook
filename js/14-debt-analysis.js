@@ -793,20 +793,24 @@ function renderDebtAnalysisTab() {
 }
 
 function setInvestSubTab(subKey) {
-  activeInvestSubTab = (subKey === 'debt' || subKey === 'goal') ? subKey : 'asset';
+  activeInvestSubTab = (subKey === 'debt' || subKey === 'goal' || subKey === 'rebalance') ? subKey : 'asset';
   document.querySelectorAll('#investSubTabs .analysis-sub-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.isub === activeInvestSubTab);
   });
   const astEl = document.getElementById('investAnalysisContainer');
   const dbtEl = document.getElementById('debtAnalysisContainer');
   const goalEl = document.getElementById('goalAnalysisContainer');
+  const rebEl = document.getElementById('rebalanceAnalysisContainer');
   if (astEl) astEl.style.display = activeInvestSubTab === 'asset' ? '' : 'none';
   if (dbtEl) dbtEl.style.display = activeInvestSubTab === 'debt' ? '' : 'none';
   if (goalEl) goalEl.style.display = activeInvestSubTab === 'goal' ? '' : 'none';
+  if (rebEl) rebEl.style.display = activeInvestSubTab === 'rebalance' ? '' : 'none';
   if (activeInvestSubTab === 'debt') {
     renderDebtAnalysisTab();
   } else if (activeInvestSubTab === 'goal' && typeof renderGoalRetirementTab === 'function') {
     renderGoalRetirementTab();
+  } else if (activeInvestSubTab === 'rebalance' && typeof renderRebalanceTab === 'function') {
+    renderRebalanceTab();
   } else if (typeof renderInvestAnalysis === 'function') {
     renderInvestAnalysis();
   }
@@ -822,6 +826,8 @@ function setInvestSubTab(subKey) {
       const res = _origRenderInvest.apply(this, arguments);
       if (activeInvestSubTab === 'debt') {
         renderDebtAnalysisTab();
+      } else if (activeInvestSubTab === 'rebalance' && typeof renderRebalanceTab === 'function') {
+        renderRebalanceTab();
       }
       return res;
     };

@@ -1839,7 +1839,7 @@ function buildFullBackupPayload() {
 
   return {
     type: 'smartview_full_v1',
-    appVersion: 'v37.93',
+    appVersion: 'v37.94',
     exportedAt: new Date().toISOString(),
     summary: {
       txCount,
@@ -2021,6 +2021,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
   if (Number(state.dsrCredRate) > 0) settingsObj.dsrCredRate = Number(state.dsrCredRate);
   if (Number(state.debtSimExtraAmt) > 0) settingsObj.debtSimExtraAmt = Number(state.debtSimExtraAmt);
   if (Number(state.cfBufferAmount) > 0) settingsObj.cfBufferAmount = Number(state.cfBufferAmount);
+  if (state.rebalanceConfig && typeof state.rebalanceConfig === 'object') settingsObj.rebalanceConfig = JSON.parse(JSON.stringify(state.rebalanceConfig));
   if (Array.isArray(state.subscriptions) && state.subscriptions.length) settingsObj.subscriptions = JSON.parse(JSON.stringify(state.subscriptions));
   if (Array.isArray(state.subscriptionDismissed) && state.subscriptionDismissed.length) settingsObj.subscriptionDismissed = state.subscriptionDismissed.slice();
   if (state.cashflowConfig && typeof state.cashflowConfig === 'object' && (state.cashflowConfig.cmaAccountKey || state.cashflowConfig.creditLineId)) {
@@ -2029,7 +2030,7 @@ function buildSettingsBackupPayload(selectedSet = null) {
 
   return {
     type: 'smartview_settings_v1',
-    appVersion: 'v37.93',
+    appVersion: 'v37.94',
     exportedAt: new Date().toISOString(),
     includedSections,
     settings: settingsObj
@@ -2088,6 +2089,7 @@ function applySettingsBackupPayload(parsed) {
   if (typeof cfg.dsrCredRate === 'number' && cfg.dsrCredRate > 0) state.dsrCredRate = cfg.dsrCredRate;
   if (typeof cfg.debtSimExtraAmt === 'number' && cfg.debtSimExtraAmt >= 0) state.debtSimExtraAmt = cfg.debtSimExtraAmt;
   if (typeof cfg.cfBufferAmount === 'number' && cfg.cfBufferAmount >= 0) state.cfBufferAmount = cfg.cfBufferAmount;
+  if (cfg.rebalanceConfig && typeof cfg.rebalanceConfig === 'object') state.rebalanceConfig = JSON.parse(JSON.stringify(cfg.rebalanceConfig));
   if (Array.isArray(cfg.subscriptions)) state.subscriptions = JSON.parse(JSON.stringify(cfg.subscriptions));
   if (Array.isArray(cfg.subscriptionDismissed)) state.subscriptionDismissed = cfg.subscriptionDismissed.slice();
   if (cfg.cashflowConfig && typeof cfg.cashflowConfig === 'object') {
@@ -2508,6 +2510,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
   if (Number(state.dsrCredRate) > 0) extraMeta.dsrCredRate = Number(state.dsrCredRate);
   if (Number(state.debtSimExtraAmt) > 0) extraMeta.debtSimExtraAmt = Number(state.debtSimExtraAmt);
   if (Number(state.cfBufferAmount) > 0) extraMeta.cfBufferAmount = Number(state.cfBufferAmount);
+  if (state.rebalanceConfig && typeof state.rebalanceConfig === 'object') extraMeta.rebalanceConfig = JSON.parse(JSON.stringify(state.rebalanceConfig));
   if (Array.isArray(state.subscriptions) && state.subscriptions.length) extraMeta.subscriptions = JSON.parse(JSON.stringify(state.subscriptions));
   if (Array.isArray(state.subscriptionDismissed) && state.subscriptionDismissed.length) extraMeta.subscriptionDismissed = state.subscriptionDismissed.slice();
   if (state.cashflowConfig && typeof state.cashflowConfig === 'object' && (state.cashflowConfig.cmaAccountKey || state.cashflowConfig.creditLineId)) {
@@ -2516,7 +2519,7 @@ document.getElementById('exportTxTxtBtn').addEventListener('click', async () => 
 
   const payload = {
     type: 'smartview_transactions_v1',
-    appVersion: 'v37.93',
+    appVersion: 'v37.94',
     exportedAt: new Date().toISOString(),
     categories: catsArr,
     period: { mode: range.mode, label: range.label, start: range.start, end: range.end },
@@ -2912,6 +2915,7 @@ document.getElementById('confirmImportTxBtn').addEventListener('click', async ()
     if (typeof meta.dsrCredRate === 'number' && meta.dsrCredRate > 0) state.dsrCredRate = meta.dsrCredRate;
     if (typeof meta.debtSimExtraAmt === 'number' && meta.debtSimExtraAmt >= 0) state.debtSimExtraAmt = meta.debtSimExtraAmt;
     if (typeof meta.cfBufferAmount === 'number' && meta.cfBufferAmount >= 0) state.cfBufferAmount = meta.cfBufferAmount;
+  if (meta.rebalanceConfig && typeof meta.rebalanceConfig === 'object') state.rebalanceConfig = JSON.parse(JSON.stringify(meta.rebalanceConfig));
     if (Array.isArray(meta.subscriptions)) {
       if (mode === 'replace') {
         state.subscriptions = JSON.parse(JSON.stringify(meta.subscriptions));
