@@ -4194,6 +4194,47 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
     });
   });
 
+  // v38.00: 증권 CMA 계좌 예수금을 유동성(입출금/CMA)으로 자동 연동 합산 (증권 총액에서는 제외)
+  if (passUser(primaryUser) && typeof computeSecuritiesCashByAccountAsOf === 'function') {
+    const secCashRes = computeSecuritiesCashByAccountAsOf(cutoffIso);
+    const secMap = (secCashRes && secCashRes.secCashMap) || {};
+    Object.entries(secMap).forEach(([acctKey, entry]) => {
+      if (!entry) return;
+      const isCma = typeof isCmaSecuritiesAccount === 'function'
+        ? isCmaSecuritiesAccount(entry.account, entry.groupCatId)
+        : /CMA/i.test(String(entry.account || ''));
+      if (!isCma) return;
+      const roundedBal = Math.round(Number(entry.cash) || 0);
+      hasAny = true;
+      rowsMap.set(acctKey, {
+        sourceAssetTxId: '',
+        institution: entry.institution || '',
+        bank: entry.institution || '',
+        account: entry.account || '',
+        product: `${entry.account || 'CMA'} (예수금)`,
+        startDate: '',
+        anchorDate: '',
+        hasSnapshot: false,
+        snapshotDate: '',
+        snapshotBalance: 0,
+        endDate: '',
+        depositType: 'deposit',
+        taxType: 'normal',
+        period: '증권 CMA 예수금 연동',
+        rate: 0,
+        balance: roundedBal,
+        origPrincipal: Math.max(0, roundedBal),
+        linkedIn: 0,
+        linkedOut: 0,
+        linkedCount: 0,
+        recentFlows: [],
+        isCmaLinked: true,
+        isDisposed: false,
+        disposeLabel: ''
+      });
+    });
+  }
+
   let total = 0;
   rowsMap.forEach(r => {
     if (!r.isDisposed && r.balance > 0) total += r.balance;
@@ -6062,7 +6103,11 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
       addSecCashAsOf(p.bank, p.account, p.delta);
     });
   }
-  const secCashSum = Object.values(secCash).reduce((s, v) => s + (Number(v) || 0), 0);
+  const secCashSum = Object.entries(secCash).reduce((s, [k, v]) => {
+    const acctName = k.includes('|') ? k.split('|').slice(1).join('|') : k;
+    if (typeof isCmaSecuritiesAccount === 'function' ? isCmaSecuritiesAccount(acctName, 'ast_sec') : /CMA/i.test(acctName)) return s;
+    return s + (Number(v) || 0);
+  }, 0);
   const penCashSum = Object.values(penCash).reduce((s, v) => s + (Number(v) || 0), 0);
 
   return {

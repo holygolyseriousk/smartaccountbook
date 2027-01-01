@@ -123,12 +123,22 @@ function isInvestmentEtcSubName(name) {
   return /금현물|디지털자산|가상자산|코인|원자재|미술품|수집품/i.test(String(name || '').trim());
 }
 
+// v38.00: 증권 CMA 계좌 예수금은 유동성(입출금/CMA)으로 분리 집계 (연금 계좌 제외)
+function isCmaSecuritiesAccount(accountName, groupCatId) {
+  if (groupCatId === 'ast_pen') return false;
+  return /CMA/i.test(String(accountName || ''));
+}
+
 function calcAssetGroupTotal(group) {
   if (!group || !group.items) return 0;
   if (group.type === 'realestate') return group.items.reduce((s, it) => s + (Number(it.currentValue) || 0), 0);
   if (group.type === 'deposit' || group.type === 'cash') return group.items.reduce((s, it) => s + (Number(it.balance) || 0), 0);
   const stockSum = Math.round(group.items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
-  const cashSum = Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0);
+  const cashSum = Object.entries(group.accountMeta || {}).reduce((s, [k, m]) => {
+    const acctName = k.includes('|') ? k.split('|').slice(1).join('|') : k;
+    if (group.catId === 'ast_sec' && isCmaSecuritiesAccount(acctName, group.catId)) return s;
+    return s + (Number(m && m.cash) || 0);
+  }, 0);
   const npsSum = group.type === 'pension' ? (Number(group.nationalPensionTotal) || 0) : 0;
   const prepaidSum = group.type === 'etc'
     ? (group.prepaidItems || []).reduce((s, it) => s + Math.max(0, Number(it.balance) || 0), 0)
@@ -1205,7 +1215,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.99'
+        appVersion: 'v38.00'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

@@ -157,7 +157,11 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
   }
   const costSum = Math.round(items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0));
   const evalSum = Math.round(items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
-  const cashSum = Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0);
+  const cashSum = Object.entries(group.accountMeta || {}).reduce((s, [k, m]) => {
+    const acctName = k.includes('|') ? k.split('|').slice(1).join('|') : k;
+    if (group.catId === 'ast_sec' && (typeof isCmaSecuritiesAccount === 'function' ? isCmaSecuritiesAccount(acctName, group.catId) : /CMA/i.test(acctName))) return s;
+    return s + (Number(m && m.cash) || 0);
+  }, 0);
   const gain = evalSum - costSum, rate = costSum > 0 ? (gain / costSum) * 100 : 0;
   const tags = [...new Set(items.flatMap(it => it.tags || []))].slice(0, 2);
   let taxChip = '';
@@ -403,6 +407,82 @@ function groupByInstAndAcct(items, accountMeta) {
   return instMap;
 }
 
+function bindCmaSyncTriggersInBody(body) {
+  if (!body) return;
+  body.querySelectorAll('.cma-sync-trigger').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const [cInst, cAcct, curCashStr] = (btn.dataset.cmaSync || '').split('|');
+      const curCash = Number(curCashStr) || 0;
+      const slot = body.querySelector('#inlineCmaSyncSlot');
+      if (!slot) return;
+      const escC = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      slot.innerHTML = `
+        <div class="etc-inline-drawer" style="border-left:3.5px solid var(--col-asset); margin-bottom:10px;">
+          <div class="card-bill-pay-drawer-head">
+            <span>🏦 CMA 잔고 맞춤 · 월간 이자 자동정산 (${escC(cInst)} · ${escC(cAcct)})</span>
+            <button type="button" class="btn-mini" id="closeCmaSyncBtn">닫기 ✕</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>현재 앱상 예수금</label>
+              <input type="text" value="${fmtNum(curCash)}원" readonly style="opacity:0.75;" />
+            </div>
+            <div class="tax-extra-field">
+              <label>증권사 실제 CMA 잔고 (원)</label>
+              <input type="text" inputmode="numeric" id="cmaTargetBalInp" value="${fmtNum(curCash)}" />
+            </div>
+            <div class="tax-extra-field">
+              <label>이자 정산일</label>
+              <input type="date" id="cmaSyncDateInp" value="${getTodayISO()}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field">
+              <label>메모 (선택)</label>
+              <input type="text" id="cmaSyncMemoInp" placeholder="예: 12월 CMA 일복리 이자" style="text-align:left;" />
+            </div>
+          </div>
+          <div id="cmaSyncDiffPreview" style="margin-top:6px; font-size:11.5px; font-weight:700; color:var(--text-muted);">실제 잔고를 입력하면 차액이 당월 RP/CMA 이자로 자동 계산됩니다.</div>
+          <div class="tax-extra-actions" style="margin-top:7px;">
+            <span style="font-size:10.5px; color:var(--text-muted);">금융소득 › CMA/RP 이자 + 종합과세 집계 + 유동성 CMA 잔고가 동시에 맞춰집니다.</span>
+            <button type="button" class="btn-mini accent" id="cmaSyncSaveBtn" style="padding:5px 13px;">이자 정산 반영</button>
+          </div>
+        </div>
+      `;
+      slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const tgtInp = slot.querySelector('#cmaTargetBalInp');
+      const diffEl = slot.querySelector('#cmaSyncDiffPreview');
+      const updDiff = () => {
+        const v = parseNum(tgtInp.value) || 0;
+        const d = v - curCash;
+        if (d > 0) {
+          diffEl.innerHTML = `자동 반영될 세후 RP/CMA 이자: <strong style="color:var(--col-income);">+${fmtNum(d)}원</strong> (예수금 ${fmtNum(curCash)} → ${fmtNum(v)}원)`;
+        } else if (d < 0) {
+          diffEl.innerHTML = `<span style="color:var(--col-expense);">실제 잔고가 앱 잔고보다 ${fmtNum(Math.abs(d))}원 적습니다. 출금/이체 누락을 먼저 확인하세요.</span>`;
+        } else {
+          diffEl.textContent = '현재 앱 잔고와 동일합니다. (차액 0원)';
+        }
+      };
+      tgtInp.addEventListener('input', () => {
+        const fmt = formatCommaInputStr(tgtInp.value, false);
+        if (tgtInp.value !== fmt) tgtInp.value = fmt;
+        updDiff();
+      });
+      updDiff();
+      slot.querySelector('#closeCmaSyncBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+      slot.querySelector('#cmaSyncSaveBtn').addEventListener('click', () => {
+        const res = reconcileCmaBalanceWithInterest(cInst, cAcct, parseNum(tgtInp.value), slot.querySelector('#cmaSyncDateInp').value, slot.querySelector('#cmaSyncMemoInp').value);
+        if (res && res.ok) {
+          renderAssetDetailModal();
+          renderAll();
+          showToast(`${cInst} ${cAcct} 이자 +${fmtNum(res.interestAmt)}원이 정산되어 잔고가 맞춰졌습니다.`);
+        } else {
+          showToast((res && res.error) || '잔고 맞춤 실패', { type: 'warn' });
+        }
+      });
+    });
+  });
+}
+
 function renderAssetDetailModal() {
   const cat = (state.categories.asset || []).find(c => c.id === activeAssetModalId);
   const group = (state.assetDetails || []).find(d => d.catId === activeAssetModalId);
@@ -605,11 +685,15 @@ function renderAssetDetailModal() {
                 const roundInfo = isInst ? ` (${(it.paidRounds || []).length}/${it.totalRounds || 12}회)` : '';
                 const typeTag = group.type === 'deposit'
                   ? `<span class="cat-mgr-count">${it.depositType === 'installment' ? '적금' : '예금'} · ${taxLabels[it.taxType || 'normal'] || '과세'}${roundInfo}</span>`
-                  : (it.hasSnapshot ? `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">기준점</span>` : '');
+                  : (it.isCmaLinked
+                      ? `<span class="cat-mgr-count" style="color:var(--col-asset); border-color:var(--col-asset);">증권 CMA</span>`
+                      : (it.hasSnapshot ? `<span class="cat-mgr-count" style="color:var(--col-teal); border-color:var(--col-teal);">기준점</span>` : ''));
                 const instHint = isInst ? `<span style="font-size:10px; color:var(--col-teal); font-weight:700; white-space:nowrap;">회차체크▸</span>` : '';
                 const netInt = Number(it.netInterest) || Math.round((isDisp ? (it.origPrincipal || 0) : Math.max(0, it.balance)) * ((Number(it.rate) || 0) / 100) * 0.846);
                 const lastColHtml = isCashGroup
-                  ? `<td><button type="button" class="btn-mini accent" data-open-cash-snap="${escapeHtml(instName)}|${escapeHtml(acctName)}|${Math.max(0, Number(it.balance) || 0)}|${Number(it.rate) || 0}" style="padding:2px 8px; font-size:11px;">잔고 갱신</button></td>`
+                  ? (it.isCmaLinked
+                      ? `<td><button type="button" class="btn-mini accent cma-sync-trigger" data-cma-sync="${escapeHtml(instName)}|${escapeHtml(acctName)}|${Math.round(Number(it.balance) || 0)}" style="padding:2px 8px; font-size:11px;" title="실제 CMA 잔고 입력 시 차액을 RP/CMA 이자로 자동 정산">잔고맞춤·이자</button></td>`
+                      : `<td><button type="button" class="btn-mini accent" data-open-cash-snap="${escapeHtml(instName)}|${escapeHtml(acctName)}|${Math.max(0, Number(it.balance) || 0)}|${Number(it.rate) || 0}" style="padding:2px 8px; font-size:11px;">잔고 갱신</button></td>`)
                   : `<td style="color:var(--col-asset); font-weight:700;">${fmtNum(netInt)}원</td>`;
                 const periodSub = (isCashGroup && (it.linkedIn > 0 || it.linkedOut > 0))
                   ? `<div style="font-size:10px; color:var(--text-muted); margin-top:2px;">입금 +${fmtCompact(it.linkedIn)} · 출금 -${fmtCompact(it.linkedOut)}</div>`
@@ -645,11 +729,7 @@ function renderAssetDetailModal() {
       const unreg = regAccts.filter(a => !existingKeys.has(`${a.bank}|${a.account}`));
       const secCmaRefHtml = secCmaAccts.length
         ? `<div class="cash-unreg-strip" style="border-style:solid;">
-            <span>📌 증권 CMA (<strong>증권 예수금</strong>에 연동 · 중복 합산 제외):</span>
-            ${secCmaAccts.map(a => {
-              const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
-              return `<span class="cat-mgr-count" style="color:var(--col-asset); border-color:var(--col-asset);">${escapeHtml(a.bank)} ${escapeHtml(a.account)} ${live ? fmtNum(live.balance) + '원' : '0원'}</span>`;
-            }).join('')}
+            <span>📌 증권 CMA 예수금은 <strong>유동성 (입출금/CMA)</strong>에 자동 합산되며, 증권 총액에서는 제외되어 중복 합산되지 않습니다.</span>
           </div>`
         : '';
       cashSyncHeaderHtml = `
@@ -658,6 +738,7 @@ function renderAssetDetailModal() {
           <button type="button" class="btn-mini accent" id="openNewCashSnapBtn">+ 잔고 기준점 등록/갱신</button>
         </div>
         <div id="inlineCashSnapSlot"></div>
+        <div id="inlineCmaSyncSlot"></div>
         ${unreg.length ? `
           <div class="cash-unreg-strip">
             <span>잔고 미설정 통장 (클릭해 시작 잔액 입력):</span>
@@ -700,6 +781,7 @@ function renderAssetDetailModal() {
       ${visibleItems.length ? `${singleHeaderHtml}${groupedHtml}` : `<div style="padding:18px 8px; text-align:center; color:var(--text-muted); font-size:12.5px;">${(!isCashGroup && hideMatured && maturedCount > 0) ? `현재 유지 중인 예적금이 없습니다. (만기 상품 ${maturedCount}건 숨김 중 — 위 토글을 해제하면 확인할 수 있습니다)` : `등록된 ${isCashGroup ? '통장 잔고' : '예적금'} 내역이 없습니다.`}</div>`}
     `;
 
+    if (isCashGroup) bindCmaSyncTriggersInBody(body);
     // Bind collapsible institution headers + expand/collapse all + hide matured toggle
     body.querySelectorAll('.group-inst-card.is-collapsible > .group-inst-head').forEach(hdr => {
       hdr.addEventListener('click', e => {
@@ -1866,7 +1948,14 @@ function renderAssetDetailModal() {
   const filtered = activeHashtagFilter === 'ALL' ? items : items.filter(it => (it.tags || []).includes(activeHashtagFilter));
   const sumCost = Math.round(filtered.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0));
   const sumEval = Math.round(filtered.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
-  const totalCash = activeHashtagFilter === 'ALL' ? Object.values(group.accountMeta || {}).reduce((s, m) => s + (Number(m.cash) || 0), 0) : 0;
+  const isSecCmaKey = (acctNm) => group.catId === 'ast_sec' && (typeof isCmaSecuritiesAccount === 'function' ? isCmaSecuritiesAccount(acctNm, group.catId) : /CMA/i.test(String(acctNm || '')));
+  const totalCash = activeHashtagFilter === 'ALL'
+    ? Object.entries(group.accountMeta || {}).reduce((s, [k, m]) => {
+        const acctNm = k.includes('|') ? k.split('|').slice(1).join('|') : k;
+        if (isSecCmaKey(acctNm)) return s;
+        return s + (Number(m && m.cash) || 0);
+      }, 0)
+    : 0;
   const npsTotal = (group.type === 'pension' && activeHashtagFilter === 'ALL') ? (Number(group.nationalPensionTotal) || 0) : 0;
   const sumGain = sumEval - sumCost, sumRate = sumCost > 0 ? (sumGain / sumCost) * 100 : 0;
 
@@ -1895,6 +1984,7 @@ function renderAssetDetailModal() {
     let instCash = 0;
     if (activeHashtagFilter === 'ALL' && group.accountMeta) {
       acctMap.forEach((_, acctName) => {
+        if (isSecCmaKey(acctName)) return;
         const mInfo = group.accountMeta[`${instName}|${acctName}`];
         if (mInfo) instCash += Number(mInfo.cash) || 0;
       });
@@ -1908,7 +1998,9 @@ function renderAssetDetailModal() {
     acctMap.forEach((acctItems, acctName) => {
       const metaKey = `${instName}|${acctName}`;
       const mInfo = (group.accountMeta && group.accountMeta[metaKey]) || null;
-      const acctCash = (activeHashtagFilter === 'ALL' && mInfo) ? (Number(mInfo.cash) || 0) : 0;
+      const rawAcctCash = (activeHashtagFilter === 'ALL' && mInfo) ? (Number(mInfo.cash) || 0) : 0;
+      const isMovedCmaCash = isSecCmaKey(acctName);
+      const acctCash = isMovedCmaCash ? 0 : rawAcctCash;
       const acctStockEval = Math.round(acctItems.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.curPrice) || 0), 0));
       const acctCost = Math.round(acctItems.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.avgPrice) || 0), 0));
       const acctGain = acctStockEval - acctCost;
@@ -1938,9 +2030,13 @@ function renderAssetDetailModal() {
       }
       const isCmaAcct = /CMA|RP/i.test(`${acctName} ${(mInfo && mInfo.productName) || ''}`);
       const cmaSyncBtn = (activeHashtagFilter === 'ALL' && mInfo && isCmaAcct)
-        ? `<button type="button" class="btn-mini accent cma-sync-trigger" data-cma-sync="${instName.replace(/"/g, '&quot;')}|${acctName.replace(/"/g, '&quot;')}|${Math.round(acctCash)}" style="padding:1.5px 7px; font-size:10px;" title="실제 CMA 잔고 입력 시 차액을 RP/CMA 이자로 자동 정산">잔고맞춤·이자</button>`
+        ? `<button type="button" class="btn-mini accent cma-sync-trigger" data-cma-sync="${instName.replace(/"/g, '&quot;')}|${acctName.replace(/"/g, '&quot;')}|${Math.round(rawAcctCash)}" style="padding:1.5px 7px; font-size:10px;" title="실제 CMA 잔고 입력 시 차액을 RP/CMA 이자로 자동 정산">잔고맞춤·이자</button>`
         : '';
-      const cashPill = (activeHashtagFilter === 'ALL' && mInfo) ? `<span class="acct-cash-pill">예수금 ${fmtNum(acctCash)}원</span>${cmaSyncBtn}` : '';
+      const cashPill = (activeHashtagFilter === 'ALL' && mInfo)
+        ? (isMovedCmaCash
+            ? `<span class="acct-cash-pill" style="opacity:0.82;" title="CMA 예수금은 대시보드·투자분석의 유동성(입출금/CMA)에 합산됩니다">유동성 합산 ${fmtNum(rawAcctCash)}원</span>${cmaSyncBtn}`
+            : `<span class="acct-cash-pill">예수금 ${fmtNum(acctCash)}원</span>${cmaSyncBtn}`)
+        : '';
       const cntBadge = `<span class="cat-mgr-count">${acctItems.length}종목</span>`;
       const escInstAttr = String(instName ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       const escAcctAttr = String(acctName ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
