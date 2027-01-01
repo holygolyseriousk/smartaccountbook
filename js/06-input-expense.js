@@ -1150,8 +1150,15 @@ function updateExpBenefitAndPreview() {
     }
   }
 
+  const appliedBillDisc = (bType !== 'point' && !mutedBen && benAmt > 0) ? Math.min(netAmt, benAmt) : 0;
+  const effPayAmt = Math.max(0, netAmt - appliedBillDisc);
+  const discDetails = [];
+  if (discAmt > 0) discDetails.push(`추가할인 -${fmtNum(discAmt)}원`);
+  if (appliedBillDisc > 0) discDetails.push(`승인 ${fmtNum(netAmt)}원 · 청구할인 -${fmtNum(appliedBillDisc)}원`);
+  const discDetailStr = discDetails.length ? ` <span style="font-size:11px; color:var(--text-muted);">(${discDetails.join(' · ')})</span>` : '';
+
   document.getElementById('expPreviewBox').innerHTML = `
-    <span>실결제금액: <strong style="color:var(--col-expense);">${fmtNum(netAmt)}원</strong>${fxNote}${discAmt > 0 ? ` (할인 -${fmtNum(discAmt)}원)` : ''}${monthlyPart}${voucherChargePreviewHtml}</span>
+    <span>실결제금액: <strong style="color:${effPayAmt === 0 && appliedBillDisc > 0 ? 'var(--col-income)' : 'var(--col-expense)'};">${fmtNum(effPayAmt)}원</strong>${fxNote}${discDetailStr}${monthlyPart}${voucherChargePreviewHtml}</span>
     <span>${bTypeLabel} 혜택: <strong style="color:${mutedBen ? 'var(--text-muted)' : (bType === 'point' ? 'var(--col-purple)' : 'var(--col-asset)')};">+${fmtNum(benAmt)}원</strong> ${previewNotes.join(' ')} · ${perfTxt}${taxBadgeHtml}</span>
   `;
   if (typeof renderExpCardRecommendations === 'function') {

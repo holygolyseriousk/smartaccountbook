@@ -4133,6 +4133,62 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
         bullets.push(`당월 주요 거래: ${curAstTxs.slice(0, 3).map(t => `${t.itemName || t.account || t.category}(${fmtAstTag(t)})`).join(', ')}`);
       }
       if (cat.id === 'ast_etc' || cat.name === '대체/기타자산') {
+        const ufFn = isUserFilterActive() ? isUserSelected : null;
+        const curCutoff = (y === state.currentYear && m === state.currentMonth && typeof getActiveCutoffDateISO === 'function')
+          ? getActiveCutoffDateISO()
+          : `${y}-${pad2(m)}-${pad2(typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate())}`;
+        const prevCutoff = `${prev.y}-${pad2(prev.m)}-${pad2(typeof daysInMonth === 'function' ? daysInMonth(prev.y, prev.m) : new Date(prev.y, prev.m, 0).getDate())}`;
+
+        const curPp = typeof computePrepaidAssetAccountsAsOf === 'function' ? Math.round(Number(computePrepaidAssetAccountsAsOf(curCutoff, ufFn).total) || 0) : 0;
+        const prevPp = typeof computePrepaidAssetAccountsAsOf === 'function' ? Math.round(Number(computePrepaidAssetAccountsAsOf(prevCutoff, ufFn).total) || 0) : 0;
+        const curFx = typeof computeFxWalletsAsOf === 'function' ? Math.round(Number(computeFxWalletsAsOf(curCutoff, ufFn).totalEvalKrw) || 0) : 0;
+        const prevFx = typeof computeFxWalletsAsOf === 'function' ? Math.round(Number(computeFxWalletsAsOf(prevCutoff, ufFn).totalEvalKrw) || 0) : 0;
+        const curMil = typeof computeMileageWalletsAsOf === 'function' ? Math.round(Number(computeMileageWalletsAsOf(curCutoff, ufFn).includedEvalKrw) || 0) : 0;
+        const prevMil = typeof computeMileageWalletsAsOf === 'function' ? Math.round(Number(computeMileageWalletsAsOf(prevCutoff, ufFn).includedEvalKrw) || 0) : 0;
+        const curOther = Math.max(0, Math.round(curVal - curPp - curFx - curMil));
+        const prevOther = Math.max(0, Math.round(prevVal - prevPp - prevFx - prevMil));
+
+        const etcMovers = [
+          { name: '상품권·포인트', cur: curPp, diff: curPp - prevPp },
+          { name: '외화 지갑', cur: curFx, diff: curFx - prevFx },
+          { name: '항공사 마일리지', cur: curMil, diff: curMil - prevMil },
+          { name: '기타 실물/자산', cur: curOther, diff: curOther - prevOther }
+        ].filter(x => x.diff !== 0).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+
+        const topEtc = pickMainMover(etcMovers, delta.diff);
+        if (delta.diff !== 0 && topEtc) {
+          summary = `${cat.name} 항목이 전월 대비 ${fmtNum(Math.abs(delta.diff))}원(${Math.abs(delta.pct).toFixed(1)}%) ${delta.diff > 0 ? '증가' : '감소'}했으며, '${topEtc.name}'(${topEtc.diff > 0 ? '+' : '-'}${fmtNum(Math.abs(topEtc.diff))}원)의 변동이 가장 큰 영향을 미쳤습니다.`;
+        }
+        if (etcMovers.length) {
+          bullets.push(`구성별 변동: ${etcMovers.slice(0, 3).map(x => `${x.name} (${x.diff > 0 ? '+' : '-'}${fmtNum(Math.abs(x.diff))}원 · 당월 ${fmtNum(x.cur)}원)`).join(', ')}`);
+        }
+
+        // 당월 상품권·포인트 충전 및 사용 내역 집계 (v37.96)
+        const chargeByItem = new Map();
+        const useByItem = new Map();
+        (state.expenseTransactions || []).forEach(tx => {
+          if (!tx || !(tx.date || '').startsWith(curKey) || !isUserSelected(tx.user || primaryUser)) return;
+          if (tx.isVoucherCharge) {
+            const lbl = String(tx.voucherItem || tx.voucherGroup || tx.memo || '상품권').trim();
+            const face = Math.round(Number(tx.voucherFaceValue) || Number(tx.netAmount) || 0);
+            if (face > 0) chargeByItem.set(lbl, (chargeByItem.get(lbl) || 0) + face);
+          } else if (tx.isOnnuriPay || tx.payType === '상품권/선불' || tx.payType === '포인트') {
+            const lbl = tx.isOnnuriPay
+              ? String(tx.onnuriVoucherItem || tx.onnuriVoucherGroup || '온누리상품권').trim()
+              : String(tx.payProd || tx.payInst || tx.payType || '상품권').trim();
+            const amt = Math.round(Number(tx.netAmount) || 0);
+            if (amt > 0) useByItem.set(lbl, (useByItem.get(lbl) || 0) + amt);
+          }
+        });
+        if (chargeByItem.size) {
+          const topChg = [...chargeByItem.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+          bullets.push(`당월 충전: ${topChg.map(([k, v]) => `${k}(+${fmtNum(v)}원)`).join(', ')}`);
+        }
+        if (useByItem.size) {
+          const topUse = [...useByItem.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+          bullets.push(`당월 사용: ${topUse.map(([k, v]) => `${k}(-${fmtNum(v)}원)`).join(', ')}`);
+        }
+
         const curFxTxs = (state.fxTransactions || []).filter(tx =>
           tx && (tx.date || '').startsWith(curKey) && isUserSelected(tx.user || primaryUser)
         ).sort((a, b) => (Number(b.krwAmt) || 0) - (Number(a.krwAmt) || 0));
