@@ -282,7 +282,7 @@ function renderInvestAnalysis() {
         <div class="kpi-card" style="--kpi-accent: var(--col-debt);"><div class="kpi-label">부채비율 (총부채 ${fmtCompact(totalDebt)})</div><div class="kpi-val-row"><div class="kpi-val" style="color:var(--col-debt);">${debtRatio.toFixed(1)}%</div><div class="kpi-sub" style="font-size:11px;">${fmtNum(totalDebt)}원</div></div></div>
       </div>
       <div class="invest-panel pie-panel">
-        <div class="invest-panel-head"><span>자산 포트폴리오</span><span class="invest-panel-sub">${y}.${pad2(m)}</span></div>
+        <div class="invest-panel-head"><span>자산 포트폴리오</span><span class="invest-panel-sub">${typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO().replace(/-/g, '.') : `${y}.${pad2(m)}`}</span></div>
         <div class="pie-wrap"><div class="pie-svg-box">${buildDonutPieSVG(slices, totalAsset)}</div><div class="pie-legend">${legendHtml}</div></div>
       </div>
       <div class="invest-panel trend-landscape-only">

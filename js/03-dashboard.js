@@ -202,7 +202,7 @@ function getFilteredCatValue(secKey, cat, y, m) {
         if (tx.category !== cat.name) return sum;
         if (typeof isPrepaidAssetTx === 'function' && isPrepaidAssetTx(tx)) return sum;
         if (typeof isMileageAssetTx === 'function' && isMileageAssetTx(tx)) return sum;
-        if (((tx.date || '').slice(0, 7)) > key) return sum;
+        if ((tx.date || '') > cutoff) return sum;
         if (!isUserSelected(tx.owner || primaryUser)) return sum;
         const dir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
         return sum + dir * (Number(tx.amount) || 0);
@@ -279,9 +279,10 @@ function renderDashboard() {
   const { currentYear: y, currentMonth: m } = state;
   const prev = getPrevYM(y, m, 1);
   const hdrIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : `${y}-${pad2(m)}-01`;
-  document.getElementById('headerDateLabel').textContent = (typeof isTabletDateMode === 'function' && isTabletDateMode()) ? hdrIso.replace(/-/g, '.') : `${y}.${pad2(m)}`;
+  const hdrDot = hdrIso.replace(/-/g, '.');
+  document.getElementById('headerDateLabel').textContent = hdrDot;
   const ml = document.getElementById('inputMonthLabel');
-  if (ml) ml.textContent = `${y}.${pad2(m)}`;
+  if (ml) ml.textContent = hdrDot;
 
   const container = document.getElementById('dashboardContainer');
   container.innerHTML = '';
@@ -3231,7 +3232,7 @@ function openDetailModal(secKey, catId) {
   modalWin.style.setProperty('--modal-accent', meta.colorVar);
   document.getElementById('detailSectionTag').textContent = isUserFilterActive() ? `${meta.label} · 필터` : meta.label;
   document.getElementById('detailTitle').textContent = title;
-  document.getElementById('detailMonthTitle').textContent = `${y}.${pad2(m)} 금액`;
+  document.getElementById('detailMonthTitle').textContent = `${(typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO().replace(/-/g, '.') : `${y}.${pad2(m)}`)} 기준`;
   document.getElementById('detailCurrentVal').textContent = `${fmtNum(curVal)}원`;
 
   const deltaEl = document.getElementById('detailDeltaVal');
@@ -4311,20 +4312,16 @@ function buildWheel(listEl, values, formatter, selectedVal, onChange) {
 }
 
 document.getElementById('dateTriggerBtn').addEventListener('click', () => {
-  if (typeof isTabletDateMode === 'function' && isTabletDateMode()) {
-    openFullDatePicker(getActiveCutoffDateISO(), iso => {
-      const [ny, nm, nd] = iso.split('-').map(Number);
-      state.currentYear = ny;
-      state.currentMonth = nm;
-      state.currentDay = nd;
-      recomputeAllDerivedLedgers();
-      saveState();
-      renderAll();
-      showToast(`${ny}.${pad2(nm)}.${pad2(nd)} 기준으로 변경되었습니다.`);
-    });
-    return;
-  }
-  openYearMonthPicker(ymKey(state.currentYear, state.currentMonth), null);
+  openFullDatePicker(getActiveCutoffDateISO(), iso => {
+    const [ny, nm, nd] = iso.split('-').map(Number);
+    state.currentYear = ny;
+    state.currentMonth = nm;
+    state.currentDay = nd;
+    recomputeAllDerivedLedgers();
+    saveState();
+    renderAll();
+    showToast(`${ny}.${pad2(nm)}.${pad2(nd)} 기준으로 변경되었습니다.`);
+  });
 });
 
 function closeDial() {

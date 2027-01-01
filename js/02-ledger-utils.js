@@ -45,14 +45,13 @@ if (typeof window !== 'undefined') {
 }
 
 function getActiveCutoffDateISO() {
-  const y = Number(state.currentYear) || new Date().getFullYear();
-  const m = Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const now = new Date();
+  const y = Number(state.currentYear) || now.getFullYear();
+  const m = Number(state.currentMonth) || (now.getMonth() + 1);
   const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
-  if (isTabletDateMode()) {
-    const d = Math.max(1, Math.min(maxD, Number(state.currentDay) || maxD));
-    return `${y}-${pad2(m)}-${pad2(d)}`;
-  }
-  return `${y}-${pad2(m)}-${pad2(maxD)}`;
+  const defaultDay = (y === now.getFullYear() && m === (now.getMonth() + 1)) ? now.getDate() : maxD;
+  const d = Math.max(1, Math.min(maxD, Number(state.currentDay) || defaultDay));
+  return `${y}-${pad2(m)}-${pad2(d)}`;
 }
 
 
@@ -6666,8 +6665,30 @@ document.getElementById('todayMonthBtn').addEventListener('click', () => {
   recomputeAllDerivedLedgers();
   saveState();
   renderAll();
-  showToast(isTabletDateMode() ? `오늘 기준 당일(${state.currentYear}.${pad2(state.currentMonth)}.${pad2(state.currentDay)})로 이동했습니다.` : `오늘 기준 당일(${state.currentYear}.${pad2(state.currentMonth)})로 이동했습니다.`);
+  showToast(`오늘 기준 당일(${state.currentYear}.${pad2(state.currentMonth)}.${pad2(state.currentDay)})로 이동했습니다.`);
 });
+
+function shiftHeaderMonthBy(deltaMonths) {
+  const baseY = Number(state.currentYear) || new Date().getFullYear();
+  const baseM = Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const total = (baseY * 12 + (baseM - 1)) + (Number(deltaMonths) || 0);
+  const ny = Math.floor(total / 12);
+  const nm = ((total % 12) + 12) % 12 + 1;
+  const maxD = typeof daysInMonth === 'function' ? daysInMonth(ny, nm) : new Date(ny, nm, 0).getDate();
+  const now = new Date();
+  const isNowMonth = (ny === now.getFullYear() && nm === (now.getMonth() + 1));
+  state.currentYear = ny;
+  state.currentMonth = nm;
+  state.currentDay = isNowMonth ? Math.min(maxD, now.getDate()) : maxD;
+  recomputeAllDerivedLedgers();
+  saveState();
+  renderAll();
+  showToast(`${ny}.${pad2(nm)}.${pad2(state.currentDay)} 기준으로 이동했습니다.`);
+}
+const prevMoHdrBtn = document.getElementById('prevMonthHeaderBtn');
+if (prevMoHdrBtn) prevMoHdrBtn.addEventListener('click', () => shiftHeaderMonthBy(-1));
+const nextMoHdrBtn = document.getElementById('nextMonthHeaderBtn');
+if (nextMoHdrBtn) nextMoHdrBtn.addEventListener('click', () => shiftHeaderMonthBy(1));
 
 function enableDragScroll(el) {
   let isDown = false, startX = 0, scrollStart = 0, moved = false;

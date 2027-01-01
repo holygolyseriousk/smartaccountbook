@@ -426,10 +426,7 @@ function syncAppDateToTodayIfNeeded(force = false, opts = {}) {
     renderAll();
   }
   if (opts.toast && typeof showToast === 'function') {
-    const isTab = typeof isTabletDateMode === 'function' ? isTabletDateMode() : false;
-    showToast(isTab
-      ? `날짜가 바뀌어 기준일을 오늘(${ny}.${mm}.${dd})로 자동 동기화했습니다.`
-      : `날짜가 바뀌어 기준월을 이번 달(${ny}.${mm})로 자동 동기화했습니다.`);
+    showToast(`날짜가 바뀌어 기준일을 오늘(${ny}.${mm}.${dd})로 자동 동기화했습니다.`);
   }
   return true;
 }
@@ -1208,7 +1205,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v37.98'
+        appVersion: 'v37.99'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
