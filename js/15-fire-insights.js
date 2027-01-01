@@ -1,4 +1,4 @@
-/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(연금저축2 비과세 분리·원금 수동보정·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v37.29 · 모바일(768px↓) 간편보기 자동 전환(간편/상세 토글 · 핵심 KPI 2칸 · 진단카드 기본 접힘) & 숨김 설정값 보존) */
+/* js/15-fire-insights.js — #2 목표·은퇴·연금/ISA 역산 시뮬레이터(혼합 절세인출 1,500만 한도 기본·배당/수익률 연동·연금저축2 비과세 분리·법정인출순서·6개 계좌 고갈 모달) & #3 대시보드 인사이트 (v38.02) */
 
 /* ================= #2. 순자산 목표 & 은퇴·연금 역산 시뮬레이터 (투자분석 › 목표·은퇴) ================= */
 
@@ -993,7 +993,7 @@ function getFireConfig() {
     penSavNonTaxPrincipalManual: (cfg.penSavNonTaxPrincipalManual !== undefined && cfg.penSavNonTaxPrincipalManual !== null && cfg.penSavNonTaxPrincipalManual !== '' && !Number.isNaN(Number(cfg.penSavNonTaxPrincipalManual)))
       ? Math.max(0, Math.round(Number(cfg.penSavNonTaxPrincipalManual)))
       : null,
-    drawMode: cfg.drawMode === 'rate' ? 'rate' : 'priority',
+    drawMode: (cfg.drawMode === 'rate' || cfg.drawMode === 'priority' || cfg.drawMode === 'mixed') ? cfg.drawMode : 'mixed',
     lifeChartMode: cfg.lifeChartMode === 'networth' ? 'networth' : 'buckets',
     showNpsInChart: cfg.showNpsInChart !== false,
     bucketsCollapsed: !!cfg.bucketsCollapsed,
@@ -1310,7 +1310,7 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
   const keys = FIRE_BUCKET_KEYS;
   const baseYear = Number(state.currentYear) || new Date().getFullYear();
   const totalYears = Math.max(1, cfg.lifeExpectancy - cfg.curAge);
-  const drawMode = cfg.drawMode === 'rate' ? 'rate' : 'priority';
+  const drawMode = (cfg.drawMode === 'rate' || cfg.drawMode === 'priority' || cfg.drawMode === 'mixed') ? cfg.drawMode : 'mixed';
   const priorityOrder = keys.slice().sort((a, b) => (cfg.buckets[a].priority || 99) - (cfg.buckets[b].priority || 99));
 
   const effNonTaxInitPrin = cfg.penSavNonTaxPrincipalManual !== null
@@ -1608,7 +1608,82 @@ function simulateBucketTrajectories(cfg, autoBuckets, dcNps, bucketProj, effRent
       }
       let remNeed = neededFromBuckets;
 
-      if (drawMode === 'priority') {
+      if (drawMode === 'mixed') {
+        // v38.02: 최저세율 혼합 인출 (매년 과세연금 연 1,500만 저율한도 우선 활용 + 부족분 비과세/퇴직금 혼합 · 배당 우선 & 저수익률 계좌 우선으로 복리 수명 극대화)
+        const TAXABLE_CAP = 15000000;
+        let remTaxCap = TAXABLE_CAP;
+        const remAvail = {};
+        keys.forEach(k => { remAvail[k] = availMap[k]; });
+        const freeRoom = {
+          isa: remAvail.isa || 0,
+          penSavNonTax: Math.min(remAvail.penSavNonTax || 0, remNonTaxPrincipal || 0),
+          sevIrp: Math.min(remAvail.sevIrp || 0, remSeverance.sevIrp || 0),
+          dcSeed: Math.min(remAvail.dcSeed || 0, remSeverance.dcSeed || 0)
+        };
+        const isEligible = (k) => age >= (Number(cfg.buckets[k].startAge) || cfg.retireAge) && (remAvail[k] || 0) > 0;
+        const byLowRate = (a, b) => {
+          const ra = Number(cfg.buckets[a].rate) || 0;
+          const rb = Number(cfg.buckets[b].rate) || 0;
+          if (Math.abs(ra - rb) > 0.01) return ra - rb;
+          return (cfg.buckets[a].priority || 99) - (cfg.buckets[b].priority || 99);
+        };
+        const byPrio = (a, b) => (cfg.buckets[a].priority || 99) - (cfg.buckets[b].priority || 99);
+        const takeFrom = (k, maxWant, isTaxableDraw) => {
+          if (remNeed <= 0 || maxWant <= 0 || !isEligible(k)) return 0;
+          let cap = Math.min(remAvail[k], remNeed, maxWant);
+          if (isTaxableDraw) cap = Math.min(cap, remTaxCap);
+          const amt = Math.round(Math.max(0, cap));
+          if (amt <= 0) return 0;
+          drawMap[k] += amt;
+          remAvail[k] = Math.max(0, remAvail[k] - amt);
+          remNeed = Math.max(0, remNeed - amt);
+          if (isTaxableDraw) remTaxCap = Math.max(0, remTaxCap - amt);
+          return amt;
+        };
+
+        const taxableKeys = ['genIrp', 'penSav'].filter(isEligible).sort(byLowRate);
+        const taxFreeKeys = ['penSavNonTax', 'isa', 'sevIrp', 'dcSeed'].filter(isEligible);
+
+        // 1단계-A: 과세 연금 계좌의 당해 배당금 먼저 인출 (1,500만 한도 내)
+        taxableKeys.forEach(k => {
+          if (remNeed <= 0 || remTaxCap <= 0) return;
+          takeFrom(k, divMap[k] || 0, true);
+        });
+        // 1단계-B: 남은 1,500만 저율 한도 채우기 (수익률 낮은 과세연금 계좌 우선)
+        taxableKeys.forEach(k => {
+          if (remNeed <= 0 || remTaxCap <= 0) return;
+          takeFrom(k, remTaxCap, true);
+        });
+
+        // 2단계-A: 비과세·퇴직금 원금 바구니의 당해 배당금 먼저 활용 (우선순위 순, 원금 한도 내)
+        taxFreeKeys.slice().sort(byPrio).forEach(k => {
+          if (remNeed <= 0 || !(freeRoom[k] > 0)) return;
+          const used = takeFrom(k, Math.min(divMap[k] || 0, freeRoom[k]), false);
+          freeRoom[k] = Math.max(0, freeRoom[k] - used);
+        });
+        // 2단계-B: 남은 생활비 부족분을 비과세·퇴직금 원금에서 혼합 충당 (수익률 낮은 계좌 우선 → 고수익 ISA 등 복리 유지)
+        taxFreeKeys.slice().sort(byLowRate).forEach(k => {
+          if (remNeed <= 0 || !(freeRoom[k] > 0)) return;
+          const used = takeFrom(k, freeRoom[k], false);
+          freeRoom[k] = Math.max(0, freeRoom[k] - used);
+        });
+
+        // 3단계: 비과세·퇴직금 원금 소진 후 운용수익(과세 전환분)을 1,500만 잔여 한도 내에서 활용
+        if (remNeed > 0 && remTaxCap > 0) {
+          ['penSavNonTax', 'sevIrp', 'dcSeed'].filter(isEligible).sort(byLowRate).forEach(k => {
+            if (remNeed <= 0 || remTaxCap <= 0) return;
+            takeFrom(k, remTaxCap, true);
+          });
+        }
+
+        // 4단계: 모든 비과세 원금과 1,500만 한도를 다 쓰고도 부족한 해에만 최종 완충 인출 (저수익률 계좌 우선)
+        if (remNeed > 0) {
+          keys.filter(isEligible).sort(byLowRate).forEach(k => {
+            if (remNeed <= 0) return;
+            takeFrom(k, remAvail[k], false);
+          });
+        }
+      } else if (drawMode === 'priority') {
         priorityOrder.forEach(k => {
           const bCfg = cfg.buckets[k];
           if (remNeed <= 0) return;
@@ -2168,6 +2243,7 @@ function applyFirePreset(presetKey) {
   const keepPrio = (k) => (cfg.buckets && cfg.buckets[k] && cfg.buckets[k].priority) || FIRE_DEFAULT_PRIORITIES[k];
 
   if (presetKey === 'min_tax') {
+    cfg.drawMode = 'mixed';
     cfg.retireMonthlySpend = 3800000;
     cfg.buckets = {
       penSavNonTax: { rate: 5.5, annualAdd: keepAdd('penSavNonTax', 0), divRate: keepDiv('penSavNonTax'), drawRate: 10.0, startAge: cfg.retireAge, priority: 1 },
@@ -2405,7 +2481,7 @@ function renderFireBucketTrendModalContent(selectedKey = 'all') {
   const { cfg, traj, bucketProj } = _lastFireModalCtx;
   const isAll = selectedKey === 'all';
   const meta = isAll
-    ? { key: 'all', name: '연금 · ISA 전체 합계 (6개 계좌)', shortName: '전체 합계', taxLabel: '통합 잔고 추이', taxSub: `${cfg.drawMode === 'priority' ? '출금 우선순위 순차인출' : '계좌별 출금률 정액인출'}`, col: '#2563eb' }
+    ? { key: 'all', name: '연금 · ISA 전체 합계 (6개 계좌)', shortName: '전체 합계', taxLabel: '통합 잔고 추이', taxSub: `${cfg.drawMode === 'mixed' ? '혼합 절세인출 (연 1,500만 한도 + 비과세 혼합)' : (cfg.drawMode === 'priority' ? '출금 우선순위 순차인출' : '계좌별 출금률 정액인출')}`, col: '#2563eb' }
     : (FIRE_BUCKET_META.find(m => m.key === selectedKey) || FIRE_BUCKET_META[0]);
 
   const series = isAll ? traj.allSeries : (traj.series[meta.key] || []);
@@ -2599,7 +2675,7 @@ function renderFireBucketTrendModalContent(selectedKey = 'all') {
         <div class="kpi-sub">${st.depletedAge ? `은퇴 후 ${st.depletedAge - cfg.retireAge}년 차에 소진` : `${cfg.lifeExpectancy}세 잔여 ${fmtCompact(st.endBal)}`}</div>
       </div>
       <div class="kpi-card" style="--kpi-accent: var(--col-purple); padding:9px 11px;">
-        <div class="kpi-label">인출 요약 (${cfg.drawMode === 'priority' ? '우선순위' : '정액출금'})</div>
+        <div class="kpi-label">인출 요약 (${cfg.drawMode === 'mixed' ? '혼합 절세' : (cfg.drawMode === 'priority' ? '우선순위' : '정액출금')})</div>
         <div class="kpi-val" style="font-size:16px; color:var(--col-purple);">${fmtCompact(st.totalWithdrawn)}</div>
         <div class="kpi-sub">${drawRangeSub}</div>
       </div>
@@ -2907,7 +2983,9 @@ function buildFireAiContextAndInsights(ctx) {
   const nhiRatioPct = cfg.retireMonthlySpend > 0 ? (nhiPost65.monthlyTotal / cfg.retireMonthlySpend) * 100 : 0;
   const taxCardLines = [
     `<strong>지역 건보료 부담:</strong> ${cfg.retireAge}~${cfg.npsStartAge - 1}세 연 <strong>${fmtCompact(nhiBridge.annualTotal)}</strong>(월 ${fmtCompact(nhiBridge.monthlyTotal)}) → ${cfg.npsStartAge}세+ 국민연금 개시 후 연 <strong>${fmtCompact(nhiPost65.annualTotal)}</strong>(월 ${fmtCompact(nhiPost65.monthlyTotal)}, 생활비의 ${nhiRatioPct.toFixed(1)}%).`,
-    `<strong>절세 인출 순서:</strong> <strong>1순위 연금저축2 비과세 원금(0%)</strong>(홈택스 <em>소득·세액공제 확인서</em> 제출 필수) → <strong>2순위 ISA(비과세·9.9%)</strong> → <strong>3~4순위 퇴직금 IRP·푸른씨앗 DC 원금</strong> 순으로 크레바스를 넘기면 건보료·종소세를 최소화할 수 있습니다.`,
+    cfg.drawMode === 'mixed'
+      ? `<strong>혼합 절세인출 적용 중:</strong> 55세부터 매년 <strong>과세연금 저율한도(연 1,500만 · 5.5→3.3%)</strong>를 우선 채우고, 부족분만 <strong>연금저축2 비과세원금(0%) · ISA · 퇴직금 원금</strong>에서 배당·저수익률 계좌 순으로 섞어 인출해 과세 집중과 조기 고갈을 동시에 방어합니다.`
+      : `<strong>절세 인출 순서:</strong> <strong>1순위 연금저축2 비과세 원금(0%)</strong>(홈택스 <em>소득·세액공제 확인서</em> 제출 필수) → <strong>2순위 ISA(비과세·9.9%)</strong> → <strong>3~4순위 퇴직금 IRP·푸른씨앗 DC 원금</strong> 순으로 크레바스를 넘기면 건보료·종소세를 최소화할 수 있습니다.`,
     `<strong>은퇴 직전 준비:</strong> 푸른씨앗(DC)은 퇴직 시 개인 IRP로 이전해 일시금 대신 연금 개시(퇴직소득세 30~40% 감면)하고, 일반계좌 금융소득은 연 1,000만 원 이하(건보료 기준)로 관리하세요.`
   ];
 
@@ -3078,7 +3156,7 @@ function renderGoalRetirementTab() {
         <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px; word-break:break-all;">${errMsg}</div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button type="button" class="btn-mini accent" id="fireErrRetryBtn">다시 시도</button>
-          <button type="button" class="btn-mini" id="fireErrResetModeBtn">출금모드 기본값(우선순위)으로 복구</button>
+          <button type="button" class="btn-mini" id="fireErrResetModeBtn">출금모드 기본값(혼합 절세)으로 복구</button>
         </div>
       </div>
     `;
@@ -3087,7 +3165,7 @@ function renderGoalRetirementTab() {
     const mBtn = container.querySelector('#fireErrResetModeBtn');
     if (mBtn) mBtn.addEventListener('click', () => {
       if (state && state.fireSimConfig) {
-        state.fireSimConfig.drawMode = 'priority';
+        state.fireSimConfig.drawMode = 'mixed';
         if (typeof saveState === 'function') saveState();
       }
       _fireViewModeOverride = 'auto';
@@ -3174,22 +3252,21 @@ function renderGoalRetirementTabInner(container) {
   const effNpsRentM = isReLinked ? Math.round((npsPostRow.netRent || 0) / 12) : effRent;
   const effFirstDrawM = Math.round(((firstPostRow.draw || 0) + (firstPostRow.nonPenDraw || 0)) / 12);
   const effNpsDrawM = Math.round(((npsPostRow.draw || 0) + (npsPostRow.nonPenDraw || 0)) / 12);
-  const effBridgeMonthlyIn = cfg.drawMode === 'priority'
+  const isTrajDrawMode = cfg.drawMode !== 'rate';
+  const effBridgeMonthlyIn = isTrajDrawMode
     ? effFirstDrawM + effFirstRentM + effExtraOther + manualDivExtra
     : (simReq.bridgeMonthlyIn || (effFirstDrawM + effFirstRentM + effExtraOther + manualDivExtra));
-  const effPost65MonthlyIn = cfg.drawMode === 'priority'
+  const effPost65MonthlyIn = isTrajDrawMode
     ? effNpsDrawM + effNpsRentM + effExtraOther + manualDivExtra + effNpsMonthly
     : (simReq.post65MonthlyIn || (effNpsDrawM + effNpsRentM + effExtraOther + manualDivExtra + effNpsMonthly));
   const effBridgeOutM = cfg.retireMonthlySpend + Math.round(((firstPostRow.loanPmt || 0) + (firstPostRow.postSellRent || 0)) / 12);
   const bridgeGap = effBridgeMonthlyIn - effBridgeOutM;
 
   // 연금수입(계좌 인출 + 국민연금) 및 2026 기준 연간 예상 건보료(지역가입자 · 장기요양 포함)
-  const bridgePensionMonthly = cfg.drawMode === 'priority'
+  const bridgePensionMonthly = isTrajDrawMode
     ? Math.round((firstPostRow.draw || 0) / 12)
     : Math.round(((simReq.privateTaxableAnnual || 0) + (simReq.taxFreeOrReducedAnnual || 0)) / 12);
-  const post65BucketMonthly = cfg.drawMode === 'priority'
-    ? Math.round((npsPostRow.draw || 0) / 12)
-    : Math.round((npsPostRow.draw || 0) / 12);
+  const post65BucketMonthly = Math.round((npsPostRow.draw || 0) / 12);
   const post65PensionMonthly = post65BucketMonthly + effNpsMonthly;
 
   const nhiCtx = isReLinked ? {
@@ -3755,7 +3832,7 @@ function renderGoalRetirementTabInner(container) {
     const actualDivInfo = autoDivStats.byBucket[b.key] || { yieldPct: 0, ttmDiv: 0 };
     const isManualDivR = bCfg.divRate !== null && bCfg.divRate !== undefined;
     const bStat = traj.stats[b.key] || {};
-    const annDrawDisp = cfg.drawMode === 'priority'
+    const annDrawDisp = isTrajDrawMode
       ? (bStat.firstActiveDraw || 0)
       : ((simReq && simReq.drawAtRetire && simReq.drawAtRetire[b.key]) || 0);
 
@@ -3825,13 +3902,13 @@ function renderGoalRetirementTabInner(container) {
           <div style="font-size:9.5px; color:${isManualDivR ? 'var(--col-purple)' : 'var(--text-muted)'};">${isManualDivR ? `수동(실적 ${actualDivInfo.yieldPct.toFixed(1)}%)` : `실적 ${actualDivInfo.yieldPct.toFixed(1)}%`}</div>
         </td>
         <td style="text-align:center;">
-          <input type="number" step="0.5" data-fb-draw="${b.key}" value="${bCfg.drawRate}" ${cfg.drawMode === 'priority' ? 'title="정액 출금률 모드 전환 시 적용"' : ''} style="width:46px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:${cfg.drawMode === 'priority' ? 'var(--text-muted)' : 'var(--text)'};" />%
+          <input type="number" step="0.5" data-fb-draw="${b.key}" value="${bCfg.drawRate}" ${isTrajDrawMode ? 'title="정액 출금률 모드 전환 시 적용"' : ''} style="width:46px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:${isTrajDrawMode ? 'var(--text-muted)' : 'var(--text)'};" />%
         </td>
         <td style="text-align:center;">
           <input type="number" min="55" max="75" data-fb-age="${b.key}" value="${bCfg.startAge}" style="width:44px; padding:2px 4px; font-size:11.5px; text-align:right; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text);" />세
         </td>
         <td style="text-align:right; font-weight:800; font-variant-numeric:tabular-nums;">
-          <div>${cfg.drawMode === 'priority'
+          <div>${isTrajDrawMode
             ? (bStat.firstDrawAge ? `월 ${fmtCompact(Math.round(annDrawDisp / 12))} <span style="font-size:9.5px; color:var(--text-muted);">(${bStat.firstDrawAge}세~)</span>` : '<span style="color:var(--text-muted); font-size:11px;">미인출</span>')
             : `출금 월 ${fmtCompact(Math.round(annDrawDisp / 12))}`}</div>
           <div style="font-size:10px; color:${annDiv > 0 ? 'var(--col-purple)' : 'var(--text-muted)'};">배당 월 ${fmtCompact(Math.round(annDiv / 12))}</div>
@@ -3846,7 +3923,7 @@ function renderGoalRetirementTabInner(container) {
     const addSum = groupKeys.reduce((s, k) => s + (k === 'dcSeed' ? dcNps.dcFirstYearAdd : Math.max(0, Number(cfg.buckets[k].annualAdd) || 0)), 0);
     const retSum = groupKeys.reduce((s, k) => s + (bucketProj.projAtRetire[k] || 0), 0);
     const divSum = groupKeys.reduce((s, k) => s + (bucketProj.divAtRetire[k] || 0), 0);
-    const drawSum = cfg.drawMode === 'priority'
+    const drawSum = isTrajDrawMode
       ? groupKeys.reduce((s, k) => s + ((traj.stats[k] && traj.stats[k].firstRetireYearDraw) || 0), 0)
       : groupKeys.reduce((s, k) => s + ((simReq && simReq.drawAtRetire && simReq.drawAtRetire[k]) || 0), 0);
     const wRate = curSum > 0
@@ -3881,7 +3958,7 @@ function renderGoalRetirementTabInner(container) {
         <td style="text-align:center; font-weight:700; font-size:11px; color:var(--text-muted);">${wDrawR.toFixed(1)}%</td>
         <td style="text-align:center; font-size:10.5px; color:var(--text-muted);">-</td>
         <td style="text-align:right; font-weight:900; font-variant-numeric:tabular-nums;">
-          <div>${cfg.drawMode === 'priority' ? '첫해 ' : ''}월 ${fmtCompact(Math.round(drawSum / 12))} <span style="font-size:10px; color:var(--text-muted);">(연 ${fmtCompact(drawSum)})</span></div>
+          <div>${isTrajDrawMode ? '첫해 ' : ''}월 ${fmtCompact(Math.round(drawSum / 12))} <span style="font-size:10px; color:var(--text-muted);">(연 ${fmtCompact(drawSum)})</span></div>
           <div style="font-size:10px; color:var(--col-purple);">배당 월 ${fmtCompact(Math.round(divSum / 12))} (연 ${fmtCompact(divSum)})</div>
         </td>
       </tr>
@@ -4564,6 +4641,7 @@ function renderGoalRetirementTabInner(container) {
             </div>
           </div>
           <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            <button type="button" class="btn-mini ${cfg.drawMode === 'mixed' ? 'accent' : ''}" data-fire-drawmode="mixed" title="매년 과세연금 연 1,500만 저율한도를 우선 채우고 부족분만 비과세·퇴직금 바구니에서 배당·저수익률 순으로 혼합 인출">혼합 절세인출 (1,500만)</button>
             <button type="button" class="btn-mini ${cfg.drawMode === 'priority' ? 'accent' : ''}" data-fire-drawmode="priority" title="은퇴 생활비 부족분을 우선순위 1→6순위 계좌 순서대로 소진">우선순위 순차인출</button>
             <button type="button" class="btn-mini ${cfg.drawMode === 'rate' ? 'accent' : ''}" data-fire-drawmode="rate" title="각 계좌 은퇴잔액 × 연 출금률만큼 정액 인출">계좌별 정액출금</button>
             <button type="button" class="btn-mini" id="fireOpenAllTrendBtn">📈 전체 잔고추이</button>
@@ -5020,19 +5098,22 @@ function renderGoalRetirementTabInner(container) {
     });
   }
 
-  // Bind draw mode toggle
+  // Bind draw mode toggle (v38.02: mixed / priority / rate)
   container.querySelectorAll('[data-fire-drawmode]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const nextMode = btn.dataset.fireDrawmode === 'rate' ? 'rate' : 'priority';
+      const rawM = btn.dataset.fireDrawmode;
+      const nextMode = (rawM === 'rate' || rawM === 'priority' || rawM === 'mixed') ? rawM : 'mixed';
       if (cfg.drawMode === nextMode) return;
       cfg.drawMode = nextMode;
       state.fireSimConfig = cfg;
       if (typeof saveState === 'function') saveState();
       renderGoalRetirementTab();
       if (typeof showToast === 'function') {
-        showToast(nextMode === 'priority'
-          ? '출금 우선순위 순차인출 모드로 전환했습니다.'
-          : '계좌별 출금률 정액인출 모드로 전환했습니다.');
+        showToast(nextMode === 'mixed'
+          ? '혼합 절세인출 모드(매년 과세연금 1,500만 한도 + 비과세 혼합)로 전환했습니다.'
+          : (nextMode === 'priority'
+            ? '출금 우선순위 순차인출 모드로 전환했습니다.'
+            : '계좌별 출금률 정액인출 모드로 전환했습니다.'));
       }
     });
   });
