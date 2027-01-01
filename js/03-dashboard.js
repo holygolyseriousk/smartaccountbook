@@ -201,6 +201,7 @@ function getFilteredCatValue(secKey, cat, y, m) {
       const invBal = (state.assetTransactions || []).reduce((sum, tx) => {
         if (tx.category !== cat.name) return sum;
         if (typeof isPrepaidAssetTx === 'function' && isPrepaidAssetTx(tx)) return sum;
+        if (typeof isMileageAssetTx === 'function' && isMileageAssetTx(tx)) return sum;
         if (((tx.date || '').slice(0, 7)) > key) return sum;
         if (!isUserSelected(tx.owner || primaryUser)) return sum;
         const dir = (tx.action || 'acquire') === 'dispose' ? -1 : 1;
@@ -208,7 +209,8 @@ function getFilteredCatValue(secKey, cat, y, m) {
       }, 0);
       const ppRes = computePrepaidAssetAccountsAsOf(cutoff, isUserSelected);
       const fxRes = typeof computeFxWalletsAsOf === 'function' ? computeFxWalletsAsOf(cutoff, isUserSelected) : { totalEvalKrw: 0 };
-      return Math.max(0, invBal) + ppRes.total + (Number(fxRes.totalEvalKrw) || 0);
+      const milRes = typeof computeMileageWalletsAsOf === 'function' ? computeMileageWalletsAsOf(cutoff, isUserSelected) : { includedEvalKrw: 0 };
+      return Math.max(0, invBal) + ppRes.total + (Number(fxRes.totalEvalKrw) || 0) + (Number(milRes.includedEvalKrw) || 0);
     }
     const txBal = (state.assetTransactions || []).reduce((sum, tx) => {
       if (tx.category !== cat.name) return sum;
@@ -4545,6 +4547,54 @@ function renderEtcAssetDetailSection(cat, catId) {
     </div>
   ` : '';
 
+  // Airline mileage wallets summary for Dashboard 대체/기타자산 modal (v37.95)
+  const milData = typeof computeMileageWalletsAsOf === 'function'
+    ? computeMileageWalletsAsOf(cutoffIso, ufFn)
+    : { rowsMap: new Map(), totalMiles: 0, totalEvalKrw: 0, includedEvalKrw: 0, unitKrw: 15, includeInNetWorth: false };
+  const milWallets = [...(milData.rowsMap ? milData.rowsMap.values() : [])].filter(mw => (Number(mw.validMiles) || 0) > 0 || (mw.events && mw.events.length > 0));
+  const milRowsHtml = milWallets.map(mw => {
+    const expNote = (Number(mw.expiringSoonMiles) || 0) > 0
+      ? `<span style="color:var(--col-expense); font-weight:700;">임박 ${fmtNum(mw.expiringSoonMiles)}M</span>`
+      : (mw.nearestExpiry ? `<span style="color:var(--text-muted);">${escHtml(mw.nearestExpiry)}</span>` : `<span style="color:var(--text-muted);">-</span>`);
+    return `
+      <tr>
+        <td class="td-main">✈️ ${escHtml(mw.airline)}</td>
+        <td style="color:var(--col-purple); font-weight:800;">${fmtNum(mw.validMiles)}M</td>
+        <td style="font-size:11px;">${expNote}</td>
+        <td class="td-main">${fmtNum(mw.evalKrw)}원</td>
+      </tr>
+    `;
+  }).join('');
+  const milSectionHtml = milWallets.length ? `
+    <div class="cl-dash-section" style="margin-bottom:12px;">
+      <div class="cl-dash-head">
+        <span>■ 항공사 마일리지 현황 <span style="font-size:11px; color:${milData.includeInNetWorth ? 'var(--col-income)' : 'var(--text-muted)'}; font-weight:700;">(${milData.unitKrw}원/M · ${milData.includeInNetWorth ? '자산합산 ON' : '참고용 · 자산합산 OFF'})</span></span>
+        <button type="button" class="btn-mini accent" id="jumpMilInvestModalBtn">마일리지 관리 ▸</button>
+      </div>
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+        <table class="detail-table" style="min-width:420px;">
+          <thead>
+            <tr>
+              <th>항공사</th>
+              <th>유효 마일리지</th>
+              <th>최근 만료 / 임박</th>
+              <th>원화 환산가치</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${milRowsHtml}
+            <tr style="background:var(--surface-2); font-weight:800;">
+              <td class="td-main">마일리지 합계 (${milWallets.length}개)</td>
+              <td style="color:var(--col-purple);">${fmtNum(milData.totalMiles)}M</td>
+              <td style="font-size:11px; color:${milData.includeInNetWorth ? 'var(--col-income)' : 'var(--text-muted)'};">${milData.includeInNetWorth ? '총자산 합산' : '합산 제외'}</td>
+              <td class="td-main" style="color:${milData.includeInNetWorth ? 'var(--col-teal)' : 'var(--text-muted)'};">${fmtNum(milData.totalEvalKrw)}원</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  ` : '';
+
   const cardsHtml = stats.map(gs => {
     if (gs.isPoint) {
       return `
@@ -4599,6 +4649,7 @@ function renderEtcAssetDetailSection(cat, catId) {
 
   extraEl.innerHTML = `
     ${fxSectionHtml}
+    ${milSectionHtml}
     <div class="cl-dash-section">
       <div class="cl-dash-head">
         <span>■ 상품권 · 선불 · 포인트 누적 할인/차익 현황 <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(소득 미포함 · 별도 누적)</span></span>
@@ -4633,7 +4684,7 @@ function renderEtcAssetDetailSection(cat, catId) {
     </div>
   `;
 
-  ['jumpFxInvestModalBtn', 'jumpEtcInvestModalBtn'].forEach(btnId => {
+  ['jumpFxInvestModalBtn', 'jumpMilInvestModalBtn', 'jumpEtcInvestModalBtn'].forEach(btnId => {
     const jBtn = document.getElementById(btnId);
     if (jBtn) {
       jBtn.addEventListener('click', () => {
