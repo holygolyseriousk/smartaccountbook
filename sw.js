@@ -1,5 +1,5 @@
 /* Service Worker — Network-First (개발/배포 즉시 반영 + 오프라인 폴백) */
-const CACHE_NAME = 'smartview-v38-cache-20';
+const CACHE_NAME = 'smartview-v38-cache-20-1';
 const ASSETS = [
   "./",
   "./index.html",
