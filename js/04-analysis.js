@@ -3295,11 +3295,13 @@ function renderExpenseSubAnalysis() {
       const prevSettledTx = typeof findUserSettlementTx === 'function' ? findUserSettlementTx(u.name, prevYMKey) : null;
       const curSettledTx = typeof findUserSettlementTx === 'function' ? findUserSettlementTx(u.name, curYMKey) : null;
       if (prevSettledTx) {
-        settleBadgeHtml = `<span class="user-settle-badge is-done" title="${escapeHtml(prevYMKey)} 정산완료 (${escapeHtml(prevSettledTx.date)} · +${fmtNum(prevSettledTx.amount)}원) · 클릭하여 수정/취소">정산완료</span>`;
+        const isPrevRec = typeof isReceivableAccount === 'function' && isReceivableAccount(prevSettledTx.bank, prevSettledTx.account);
+        settleBadgeHtml = `<span class="user-settle-badge is-done" title="${escapeHtml(prevYMKey)} ${isPrevRec ? '미수금 이관' : '정산완료'} (${escapeHtml(prevSettledTx.date)} · ${escapeHtml(prevSettledTx.bank || '')} ${escapeHtml(prevSettledTx.account || '')} +${fmtNum(prevSettledTx.amount)}원) · 클릭하여 수정/취소">${isPrevRec ? '정산(미수)' : '정산완료'}</span>`;
       } else if (u.prevAmt > 0) {
         settleBadgeHtml = `<span class="user-settle-badge is-pending" title="${escapeHtml(prevYMKey)} 미정산 (원금 ${fmtNum(u.prevAmt)}원) · 클릭하여 정산 처리">정산전</span>`;
       } else if (curSettledTx) {
-        settleBadgeHtml = `<span class="user-settle-badge is-done" title="${escapeHtml(curYMKey)} 정산완료 (${escapeHtml(curSettledTx.date)} · +${fmtNum(curSettledTx.amount)}원) · 클릭하여 수정/취소">정산완료</span>`;
+        const isCurRec = typeof isReceivableAccount === 'function' && isReceivableAccount(curSettledTx.bank, curSettledTx.account);
+        settleBadgeHtml = `<span class="user-settle-badge is-done" title="${escapeHtml(curYMKey)} ${isCurRec ? '미수금 이관' : '정산완료'} (${escapeHtml(curSettledTx.date)} · ${escapeHtml(curSettledTx.bank || '')} ${escapeHtml(curSettledTx.account || '')} +${fmtNum(curSettledTx.amount)}원) · 클릭하여 수정/취소">${isCurRec ? '정산(미수)' : '정산완료'}</span>`;
       } else if (u.curAmt > 0) {
         settleBadgeHtml = `<span class="user-settle-badge is-pending" title="${escapeHtml(curYMKey)} 미정산 (원금 ${fmtNum(u.curAmt)}원) · 클릭하여 정산 처리">정산전</span>`;
       }
@@ -3496,7 +3498,7 @@ function renderExpenseSubAnalysis() {
       const defAcct = existing
         ? { bank: existing.bank || '', account: existing.account || '' }
         : (typeof getDefaultUserSettlementAccount === 'function' ? getDefaultUserSettlementAccount(targetUser) : { bank: '', account: '' });
-      const accts = typeof getRegisteredLiquidAccounts === 'function' ? getRegisteredLiquidAccounts(true) : [];
+      const accts = typeof getRegisteredLiquidAccounts === 'function' ? getRegisteredLiquidAccounts(true, true) : [];
       const todayIso = getTodayISO();
       const defDate = existing ? existing.date : todayIso;
       const initAmt = existing ? existing.amount : dueAmt;
@@ -3508,7 +3510,8 @@ function renderExpenseSubAnalysis() {
             const sel = (a.bank === defAcct.bank && a.account === defAcct.account) ? 'selected' : '';
             const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
             const balHint = live ? ` (잔고 ${fmtNum(live.balance)}원)` : ' (잔고 미설정)';
-            return `<option value="${escapeHtml(val)}" ${sel}>${escapeHtml(a.bank)} · ${escapeHtml(a.account)}${a.isSecurities ? ' [CMA]' : ''}${balHint}</option>`;
+            const typeTag = a.isReceivable ? ' [미수금]' : (a.isSecurities ? ' [CMA]' : '');
+            return `<option value="${escapeHtml(val)}" ${sel}>${escapeHtml(a.bank)} · ${escapeHtml(a.account)}${typeTag}${balHint}</option>`;
           }).join('')
         : '<option value="">등록된 입출금/CMA 계좌 없음</option>';
 
@@ -3568,7 +3571,7 @@ function renderExpenseSubAnalysis() {
                 <input type="text" inputmode="numeric" id="ustModalAmtInput" value="${fmtNum(initAmt)}" />
               </div>
               <div class="tax-extra-field" style="grid-column: span 2;">
-                <label>입금 통장 / CMA 계좌 (잔고 + 반영)</label>
+                <label>입금 통장 / CMA / 미수금 계좌 (잔고 + 반영)</label>
                 <select id="ustModalAcctSelect">${acctOptsHtml}</select>
               </div>
               <div class="tax-extra-field" style="grid-column: span 2;">
@@ -3578,7 +3581,7 @@ function renderExpenseSubAnalysis() {
             </div>
 
             <div style="font-size:11px; color:var(--text-muted); margin-top:8px;">
-              * 소득·저축률·연말정산에 포함되지 않으며, 선택한 통장/CMA 잔고 및 현금흐름에 +입금 반영됩니다.
+              * 소득·저축률·연말정산에 포함되지 않으며, 일반 통장/CMA는 잔고·현금흐름에, 미수금 계좌는 대체/기타자산 › 미수금에 반영됩니다.
             </div>
           </div>
 

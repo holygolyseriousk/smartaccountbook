@@ -482,6 +482,7 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
   // 1-D) 사용자별 월 정산 입금 (자산이동 입금 — 소득 미포함, 실제 통장 현금유입 반영) (v38.19)
   (state.assetTransactions || []).forEach(tx => {
     if (!tx || !tx.isUserSettlement || !(tx.date || '').startsWith(curYM)) return;
+    if (typeof isReceivableAccount === 'function' && isReceivableAccount(tx.bank, tx.account)) return;
     const d = Number(tx.date.slice(8, 10));
     const amt = Math.round(Math.max(0, Number(tx.amount) || 0));
     if (!(amt > 0) || d < 1 || d > maxD) return;
