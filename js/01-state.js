@@ -381,6 +381,9 @@ function normalizeLoadedState(parsed) {
   if (!parsed.cashflowConfig || typeof parsed.cashflowConfig !== 'object') {
     parsed.cashflowConfig = { cmaAccountKey: '', creditLineId: '' };
   }
+  if (!parsed.userSettlementRatios || typeof parsed.userSettlementRatios !== 'object') {
+    parsed.userSettlementRatios = {};
+  }
   return parsed;
 }
 
@@ -1215,7 +1218,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v38.18'
+        appVersion: 'v38.19'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

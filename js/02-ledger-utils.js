@@ -298,7 +298,7 @@ function computeDepositContractsAsOf(cutoffIso, filterUserFn = null, opts = {}) 
   const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
 
   const depTxs = (state.assetTransactions || []).filter(tx => {
-    if (!tx || tx.isBalanceSnapshot || tx.isPrepaidSnapshot || tx.isCardBillPayment || tx.isVoucherRedeem || tx.isMileageTx) return false;
+    if (!tx || tx.isBalanceSnapshot || tx.isPrepaidSnapshot || tx.isCardBillPayment || tx.isVoucherRedeem || tx.isMileageTx || tx.isUserSettlement) return false;
     const cat = String(tx.category || '').trim();
     if (!cat || /부동산|증권|연금/.test(cat) || !/예금|적금|예적금|청약/.test(cat)) return false;
     if (cutoffIso && tx.date && tx.date > cutoffIso) return false;
@@ -1507,8 +1507,12 @@ function computeSecuritiesCashByAccountAsOf(cutoffIso) {
     }
   });
   (state.assetTransactions || []).forEach(tx => {
-    if (!tx || !tx.isCardBillPayment || !tx.date || (cutoffIso && tx.date > cutoffIso)) return;
-    applyExt((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+    if (!tx || !tx.date || (cutoffIso && tx.date > cutoffIso)) return;
+    if (tx.isCardBillPayment) {
+      applyExt((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+    } else if (tx.isUserSettlement) {
+      applyExt((tx.bank || '').trim(), (tx.account || '').trim(), Math.abs(Number(tx.amount) || 0));
+    }
   });
   (state.fxTransactions || []).forEach(tx => {
     if (!tx || !tx.date || (cutoffIso && tx.date > cutoffIso) || tx.action === 'snapshot') return;
@@ -1747,8 +1751,12 @@ function recomputeSecuritiesFromLedger() {
     }
   });
   (state.assetTransactions || []).forEach(tx => {
-    if (!tx || !tx.isCardBillPayment || !tx.date || tx.date > cutoffIso) return;
-    applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+    if (!tx || !tx.date || tx.date > cutoffIso) return;
+    if (tx.isCardBillPayment) {
+      applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+    } else if (tx.isUserSettlement) {
+      applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), Math.abs(Number(tx.amount) || 0));
+    }
   });
   (state.fxTransactions || []).forEach(tx => {
     if (!tx || !tx.date || tx.date > cutoffIso || tx.action === 'snapshot') return;
@@ -3578,6 +3586,123 @@ function saveCardBillPayment({ cardInst, billYM, date, bank, account, amount, ea
   return findCardBillPaymentTx(cardInst, billYM);
 }
 
+/* ================= USER MONTHLY SETTLEMENT ENGINE (v38.19) ================= */
+function getDefaultUserSettlementRatio(userName) {
+  const n = String(userName || '').trim();
+  if (/가족|공동/.test(n)) return 50;
+  return 100;
+}
+
+function getUserSettlementRatio(userName) {
+  const n = String(userName || '').trim();
+  if (!n) return 100;
+  const map = (state && state.userSettlementRatios && typeof state.userSettlementRatios === 'object')
+    ? state.userSettlementRatios
+    : {};
+  const raw = map[n];
+  if (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))) {
+    return Math.max(0, Math.min(100, Number(raw)));
+  }
+  return getDefaultUserSettlementRatio(n);
+}
+
+function setUserSettlementRatio(userName, pct) {
+  const n = String(userName || '').trim();
+  if (!n) return 100;
+  if (!state.userSettlementRatios || typeof state.userSettlementRatios !== 'object') {
+    state.userSettlementRatios = {};
+  }
+  const clean = Math.max(0, Math.min(100, Math.round(Number(pct) * 10) / 10));
+  state.userSettlementRatios[n] = Number.isFinite(clean) ? clean : getDefaultUserSettlementRatio(n);
+  saveState();
+  return state.userSettlementRatios[n];
+}
+
+function findUserSettlementTx(userName, settlementYM) {
+  return (state.assetTransactions || []).find(tx =>
+    tx && tx.isUserSettlement && tx.settlementUser === userName && tx.settlementYM === settlementYM
+  ) || null;
+}
+
+function getDefaultUserSettlementAccount(userName) {
+  const prevSame = (state.assetTransactions || [])
+    .filter(tx => tx && tx.isUserSettlement && tx.settlementUser === userName && tx.bank && tx.account)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  if (prevSame.length) return { bank: prevSame[0].bank, account: prevSame[0].account };
+
+  const prevAny = (state.assetTransactions || [])
+    .filter(tx => tx && tx.isUserSettlement && tx.bank && tx.account)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  if (prevAny.length) return { bank: prevAny[0].bank, account: prevAny[0].account };
+
+  const prevBill = (state.assetTransactions || [])
+    .filter(tx => tx && tx.isCardBillPayment && tx.bank && tx.account)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  if (prevBill.length) return { bank: prevBill[0].bank, account: prevBill[0].account };
+
+  const accts = typeof getRegisteredLiquidAccounts === 'function' ? getRegisteredLiquidAccounts(true) : [];
+  return accts.length ? { bank: accts[0].bank, account: accts[0].account } : { bank: '', account: '' };
+}
+
+function saveUserSettlementPayment({ settlementUser, settlementYM, date, bank, account, amount, ratio = 100, baseAmt = 0, memo = '' }) {
+  const amt = Math.round(Math.max(0, Number(amount) || 0));
+  if (!settlementUser || !settlementYM || !bank || !account || !(amt > 0)) return null;
+  if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const existing = findUserSettlementTx(settlementUser, settlementYM);
+  const ratioClean = Math.max(0, Math.min(100, Number(ratio) || 0));
+  const finalMemo = String(memo || '').trim() || `${settlementUser} ${settlementYM} 지출 정산 입금 (${ratioClean}%)`;
+
+  if (existing) {
+    existing.date = date || existing.date || getTodayISO();
+    existing.bank = bank;
+    existing.account = account;
+    existing.itemName = account;
+    existing.amount = amt;
+    existing.settlementRatio = ratioClean;
+    existing.settlementBaseAmt = Math.round(Math.max(0, Number(baseAmt) || 0));
+    existing.memo = finalMemo;
+    existing.updatedAt = Date.now();
+  } else {
+    state.assetTransactions.push({
+      id: `atx_ust_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      action: 'acquire',
+      date: date || getTodayISO(),
+      owner: primaryUser,
+      category: '유동성 (입출금/CMA)',
+      bank,
+      account,
+      itemName: account,
+      amount: amt,
+      rate: 0,
+      isUserSettlement: true,
+      settlementUser,
+      settlementYM,
+      settlementRatio: ratioClean,
+      settlementBaseAmt: Math.round(Math.max(0, Number(baseAmt) || 0)),
+      memo: finalMemo,
+      createdAt: Date.now()
+    });
+  }
+  recomputeAllDerivedLedgers();
+  saveState();
+  return findUserSettlementTx(settlementUser, settlementYM);
+}
+
+function deleteUserSettlementPayment(userName, settlementYM) {
+  if (!Array.isArray(state.assetTransactions)) return false;
+  const before = state.assetTransactions.length;
+  state.assetTransactions = state.assetTransactions.filter(tx =>
+    !(tx && tx.isUserSettlement && tx.settlementUser === userName && tx.settlementYM === settlementYM)
+  );
+  if (state.assetTransactions.length !== before) {
+    recomputeAllDerivedLedgers();
+    saveState();
+    return true;
+  }
+  return false;
+}
+
 function deleteCardBillPayment(cardInst, billYM) {
   const beforeLen = (state.assetTransactions || []).length;
   state.assetTransactions = (state.assetTransactions || []).filter(tx =>
@@ -3952,7 +4077,7 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
       if (tx.isBalanceSnapshot) latestSnap = tx;
       if (!earliestAcq && (tx.action || 'acquire') === 'acquire') earliestAcq = tx;
       if (Number(tx.rate) > 0) latestRate = Number(tx.rate);
-      if (tx.itemName && !tx.isCardBillPayment) latestProd = tx.itemName.trim();
+      if (tx.itemName && !tx.isCardBillPayment && !tx.isUserSettlement) latestProd = tx.itemName.trim();
       if (tx.id) latestSourceId = tx.id;
     });
 
@@ -3982,7 +4107,7 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
           createdAt: Number(tx.createdAt) || 0,
           delta: dir * amt,
           kind: tx.isCardBillPayment ? 'card_bill' : (dir > 0 ? 'asset_in' : 'asset_out'),
-          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금'))
+          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : (tx.isUserSettlement ? `정산입금 (${tx.settlementUser} ${tx.settlementYM})` : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금')))
         });
       });
     } else {
@@ -3994,7 +4119,7 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
           createdAt: Number(tx.createdAt) || 0,
           delta: dir * amt,
           kind: tx.isCardBillPayment ? 'card_bill' : (dir > 0 ? 'asset_in' : 'asset_out'),
-          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금'))
+          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : (tx.isUserSettlement ? `정산입금 (${tx.settlementUser} ${tx.settlementYM})` : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금')))
         });
       });
     }
@@ -6095,8 +6220,12 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
     }
   });
   (state.assetTransactions || []).forEach(tx => {
-    if (!tx || !tx.isCardBillPayment || !tx.date || tx.date > cutoffIso) return;
-    addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+    if (!tx || !tx.date || tx.date > cutoffIso) return;
+    if (tx.isCardBillPayment) {
+      addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
+    } else if (tx.isUserSettlement) {
+      addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), Math.abs(Number(tx.amount) || 0));
+    }
   });
   (state.fxTransactions || []).forEach(tx => {
     if (!tx || !tx.date || tx.date > cutoffIso || tx.action === 'snapshot') return;

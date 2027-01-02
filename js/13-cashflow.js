@@ -479,6 +479,39 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
     }
   });
 
+  // 1-D) 사용자별 월 정산 입금 (자산이동 입금 — 소득 미포함, 실제 통장 현금유입 반영) (v38.19)
+  (state.assetTransactions || []).forEach(tx => {
+    if (!tx || !tx.isUserSettlement || !(tx.date || '').startsWith(curYM)) return;
+    const d = Number(tx.date.slice(8, 10));
+    const amt = Math.round(Math.max(0, Number(tx.amount) || 0));
+    if (!(amt > 0) || d < 1 || d > maxD) return;
+    const isFuture = tx.date > todayIso;
+    const pref = isFuture ? '(예) ' : '';
+    const title = `${pref}정산입금 (${tx.settlementUser || '사용자'} ${tx.settlementYM || ''})`.trim();
+    const acctTxt = (tx.bank && tx.account) ? `입금계좌: ${tx.bank} ${tx.account}` : '입금계좌 미지정';
+    const ratioTxt = tx.settlementRatio !== undefined ? ` · 비율 ${tx.settlementRatio}%` : '';
+    const memoTxt = String(tx.memo || '').trim();
+    const sub = `${acctTxt}${ratioTxt}${memoTxt ? ` | ${memoTxt}` : ''}`;
+    const slot = byDay(d);
+    const cfItem = {
+      id: tx.id || `cf_ust_${tx.date}_${d}_${amt}`,
+      date: tx.date,
+      title,
+      sub,
+      amount: amt,
+      user: tx.owner || primaryUser,
+      kind: 'user_settlement',
+      isProjected: isFuture,
+      affectsCash: !!(tx.bank && tx.account)
+    };
+    if (isFuture) {
+      if (cfLayerState.incomeProj) { slot.projIncomes.push(cfItem); slot.projIncomeSum += amt; }
+    } else {
+      slot.incomes.push(cfItem);
+      slot.incomeSum += amt;
+    }
+  });
+
   // 2) Card bill payments (13~14일 등 카드 결제일 기준 현금흐름)
   const cardBills = computeMonthlyCardBillsForCashflow(y, m);
   let bill1314Total = 0;

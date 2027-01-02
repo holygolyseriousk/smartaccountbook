@@ -3,6 +3,9 @@
 /* ================= 2. EXPENSE ANALYSIS ================= */
 let dragInstIdx = null;
 
+let userSettleMonthMode = 'prev'; // 'prev' (전월 정산 기본) | 'cur' (당월)
+let userSettlePanelCollapsed = false;
+
 function computeFilteredPaymentStats(y, m, prev, next) {
   const prevKey = ymKey(prev.y, prev.m);
   const curKey = ymKey(y, m);
@@ -3336,6 +3339,154 @@ function renderExpenseSubAnalysis() {
     </div>
   `;
 
+
+  // v38.19: 사용자별 월 정산 패널 (원금 기준 · 사용자별 비율 선택 · 통장/CMA 입금 연동)
+  const primaryUserName = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const settleTarget = userSettleMonthMode === 'cur'
+    ? { y, m, ym: curYMKey, label: `${y}.${pad2(m)} 당월` }
+    : { y: prev.y, m: prev.m, ym: prevYMKey, label: `${prev.y}.${pad2(prev.m)} 전월` };
+
+  const settleBaseMap = new Map();
+  (state.users || []).forEach((u, idx) => {
+    if (!u || !u.name || u.name === primaryUserName) return;
+    const col = u.color || USER_COLOR_PALETTE[idx % USER_COLOR_PALETTE.length];
+    settleBaseMap.set(u.name, { name: u.name, color: col, baseAmt: 0, txCount: 0 });
+  });
+
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || tx.date > expUserCutoffIso) return;
+    if (tx.isVoucherCharge) return;
+    const uName = tx.user || primaryUserName;
+    if (uName === primaryUserName) return;
+    const eff = typeof getExpenseMonthlyEffects === 'function'
+      ? getExpenseMonthlyEffects(tx, expUserCutoffIso)
+      : { catByYM: { [(tx.date || '').slice(0, 7)]: Number(tx.netAmount) || 0 } };
+    const delta = Number((eff.catByYM || {})[settleTarget.ym]) || 0;
+    const isTargetTx = (tx.date || '').slice(0, 7) === settleTarget.ym;
+    if (!delta && !isTargetTx) return;
+    if (!settleBaseMap.has(uName)) {
+      const col = USER_COLOR_PALETTE[(settleBaseMap.size + 1) % USER_COLOR_PALETTE.length];
+      settleBaseMap.set(uName, { name: uName, color: col, baseAmt: 0, txCount: 0 });
+    }
+    const row = settleBaseMap.get(uName);
+    row.baseAmt += delta;
+    if (isTargetTx) row.txCount += 1;
+  });
+
+  const settleRows = [...settleBaseMap.values()].filter(r => {
+    const settledTx = typeof findUserSettlementTx === 'function' ? findUserSettlementTx(r.name, settleTarget.ym) : null;
+    return r.baseAmt > 0 || r.txCount > 0 || !!settledTx;
+  });
+
+  let totalSettleBase = 0;
+  let totalSettleDue = 0;
+  let totalSettledPaid = 0;
+  let unsettledCount = 0;
+
+  const settleRowsHtml = settleRows.length
+    ? settleRows.map(r => {
+        const ratio = typeof getUserSettlementRatio === 'function' ? getUserSettlementRatio(r.name) : 100;
+        const baseAmt = Math.max(0, Math.round(r.baseAmt));
+        const dueAmt = Math.round(baseAmt * ratio / 100);
+        const existingTx = typeof findUserSettlementTx === 'function' ? findUserSettlementTx(r.name, settleTarget.ym) : null;
+        totalSettleBase += baseAmt;
+        totalSettleDue += dueAmt;
+        if (existingTx) {
+          totalSettledPaid += Math.round(Number(existingTx.amount) || 0);
+        } else if (dueAmt > 0) {
+          unsettledCount += 1;
+        }
+
+        const presets = [100, 50, 33.3];
+        const presetBtns = presets.map(p => {
+          const isAct = Math.abs(ratio - p) < 0.2;
+          const lbl = p === 33.3 ? '1/3' : `${p}%`;
+          return `<button type="button" class="settle-ratio-pill ${isAct ? 'active' : ''}" data-settle-ratio-user="${escapeHtml(r.name)}" data-settle-ratio-val="${p}">${lbl}</button>`;
+        }).join('');
+
+        const btnHtml = existingTx
+          ? `<button type="button" class="card-bill-pay-btn paid" data-user-settle-open="${escapeHtml(r.name)}" data-user-settle-base="${baseAmt}" data-user-settle-due="${dueAmt}" data-user-settle-ratio="${ratio}" title="${escapeHtml(existingTx.date)} · ${escapeHtml(existingTx.bank)} ${escapeHtml(existingTx.account)} (+${fmtNum(existingTx.amount)}원) · 클릭하여 수정/취소">✓ 정산완료 (${escapeHtml(existingTx.bank)} +${fmtCompact(existingTx.amount)})</button>`
+          : `<button type="button" class="card-bill-pay-btn" data-user-settle-open="${escapeHtml(r.name)}" data-user-settle-base="${baseAmt}" data-user-settle-due="${dueAmt}" data-user-settle-ratio="${ratio}" ${dueAmt <= 0 ? 'disabled style="opacity:0.45;"' : ''}>정산 입금 (+${fmtCompact(dueAmt)})</button>`;
+
+        return `
+          <tr>
+            <td>
+              <span class="user-name-cell">
+                <span class="user-dot" style="background:${r.color};"></span>
+                <span>${escapeHtml(r.name)}</span>
+                <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(${r.txCount}건)</span>
+              </span>
+            </td>
+            <td style="text-align:right; font-weight:700; color:var(--text-sub);">${fmtNum(baseAmt)}원</td>
+            <td>
+              <div class="settle-ratio-group">
+                ${presetBtns}
+                <div class="settle-ratio-input-wrap">
+                  <input type="number" min="0" max="100" step="1" class="settle-ratio-input" data-settle-ratio-input="${escapeHtml(r.name)}" value="${ratio}" aria-label="${escapeHtml(r.name)} 정산비율(%)" />
+                  <span>%</span>
+                </div>
+              </div>
+            </td>
+            <td style="text-align:right; font-weight:900; color:var(--col-asset);">${fmtNum(dueAmt)}원</td>
+            <td style="text-align:right;">${btnHtml}</td>
+          </tr>
+        `;
+      }).join('')
+    : `<tr><td colspan="5" style="text-align:center; padding:14px; color:var(--text-muted); font-size:12px;">${settleTarget.label} 기준 본인(${escapeHtml(primaryUserName)}) 외 정산 대상 지출 내역이 없습니다.</td></tr>`;
+
+  const settleStatusSummaryHtml = settleRows.length
+    ? (unsettledCount === 0 && totalSettleDue > 0
+      ? `<span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income);">✓ 전원 정산완료 (+${fmtNum(totalSettledPaid)}원)</span>`
+      : `<span style="font-size:11.5px; font-weight:700; color:var(--text-muted);">정산 예정 <strong style="color:var(--col-asset);">${fmtNum(totalSettleDue)}원</strong>${totalSettledPaid > 0 ? ` · 완료 <strong style="color:var(--col-income);">${fmtNum(totalSettledPaid)}원</strong>` : ''}${unsettledCount > 0 ? ` · 미정산 <strong style="color:var(--col-debt);">${unsettledCount}명</strong>` : ''}</span>`)
+    : '';
+
+  const userSettlementPanelHtml = `
+    <div class="user-settle-panel ${userSettlePanelCollapsed ? 'collapsed' : ''}" id="userSettlementPanel">
+      <div class="user-settle-head">
+        <div class="user-settle-title">
+          <span>🤝 사용자별 월 정산</span>
+          <div class="user-settle-month-tabs">
+            <button type="button" class="settle-mo-btn ${userSettleMonthMode === 'prev' ? 'active' : ''}" data-settle-mo="prev">전월 (${prev.y}.${pad2(prev.m)})</button>
+            <button type="button" class="settle-mo-btn ${userSettleMonthMode === 'cur' ? 'active' : ''}" data-settle-mo="cur">당월 (${y}.${pad2(m)})</button>
+          </div>
+          <span style="font-size:11px; color:var(--text-muted); font-weight:600;">원금 기준 · 소득 미포함(계좌 입금)</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          ${settleStatusSummaryHtml}
+          <button type="button" class="btn-mini" id="toggleUserSettlePanelBtn">${userSettlePanelCollapsed ? '펼치기' : '접기'}</button>
+        </div>
+      </div>
+      <div class="user-settle-body">
+        <div id="userSettleDrawerSlot"></div>
+        <div class="user-settle-table-wrap">
+          <table class="user-settle-table">
+            <thead>
+              <tr>
+                <th>정산 대상</th>
+                <th style="text-align:right;">결제 원금</th>
+                <th>정산 비율</th>
+                <th style="text-align:right; color:var(--col-asset);">정산 예정액</th>
+                <th style="text-align:right;">정산 처리</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${settleRowsHtml}
+              ${settleRows.length ? `
+                <tr style="background:var(--surface-2); font-weight:800;">
+                  <td>합계 (${settleRows.length}명)</td>
+                  <td style="text-align:right; color:var(--text-sub);">${fmtNum(totalSettleBase)}원</td>
+                  <td style="font-size:11px; color:var(--text-muted); font-weight:600;">비율은 사용자별 자동 저장</td>
+                  <td style="text-align:right; color:var(--col-asset); font-weight:900;">${fmtNum(totalSettleDue)}원</td>
+                  <td style="text-align:right; font-size:11.5px; color:var(--col-income); font-weight:800;">입금완료 ${fmtNum(totalSettledPaid)}원</td>
+                </tr>
+              ` : ''}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+
   const grandBenefitRate = totalExpCur > 0 ? (grandBenefit / totalExpCur) * 100 : 0;
 
   document.getElementById('expenseAnalysisContainer').innerHTML = `
@@ -3355,6 +3506,8 @@ function renderExpenseSubAnalysis() {
     </div>
 
     ${userExpensePanelHtml}
+
+    ${userSettlementPanelHtml}
 
     <div class="exp-toolbar">
       <div class="exp-toolbar-note">■ 금융사 → 결제수단 → 상품별 <strong>월별 청구금액</strong> <span style="font-size:11px; color:var(--text-muted); font-weight:600;">(신용카드: 1일~말일 사용분 익월 청구)</span> · 실적/혜택</div>
@@ -3426,6 +3579,154 @@ function renderExpenseSubAnalysis() {
   const expBtn = document.getElementById('expandAllInstBtn'), colBtn = document.getElementById('collapseAllInstBtn');
   if (expBtn) expBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block, #expenseAnalysisContainer .product-block').forEach(b => b.classList.remove('collapsed')));
   if (colBtn) colBtn.addEventListener('click', () => document.querySelectorAll('#expenseAnalysisContainer .exp-group-accordion, #expenseAnalysisContainer .inst-block, #expenseAnalysisContainer .product-block').forEach(b => b.classList.add('collapsed')));
+
+
+  // v38.19: 사용자별 월 정산 이벤트 바인딩 (월 전환 · 접기 · 비율 변경 · 정산 입금 드로어)
+  const usToggleBtn = document.getElementById('toggleUserSettlePanelBtn');
+  const usPanel = document.getElementById('userSettlementPanel');
+  if (usToggleBtn && usPanel) {
+    usToggleBtn.addEventListener('click', () => {
+      userSettlePanelCollapsed = usPanel.classList.toggle('collapsed');
+      usToggleBtn.textContent = userSettlePanelCollapsed ? '펼치기' : '접기';
+    });
+  }
+  document.querySelectorAll('#userSettlementPanel [data-settle-mo]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextMode = btn.dataset.settleMo === 'cur' ? 'cur' : 'prev';
+      if (userSettleMonthMode !== nextMode) {
+        userSettleMonthMode = nextMode;
+        renderExpenseSubAnalysis();
+      }
+    });
+  });
+  document.querySelectorAll('#userSettlementPanel [data-settle-ratio-user]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const uName = btn.dataset.settleRatioUser;
+      const val = Number(btn.dataset.settleRatioVal);
+      if (typeof setUserSettlementRatio === 'function') setUserSettlementRatio(uName, val);
+      renderExpenseSubAnalysis();
+    });
+  });
+  document.querySelectorAll('#userSettlementPanel [data-settle-ratio-input]').forEach(inp => {
+    inp.addEventListener('change', () => {
+      const uName = inp.dataset.settleRatioInput;
+      const val = Number(inp.value);
+      if (typeof setUserSettlementRatio === 'function') setUserSettlementRatio(uName, Number.isFinite(val) ? val : 100);
+      renderExpenseSubAnalysis();
+    });
+  });
+  document.querySelectorAll('#userSettlementPanel [data-user-settle-open]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const targetUser = btn.dataset.userSettleOpen;
+      const baseAmt = Math.max(0, Number(btn.dataset.userSettleBase) || 0);
+      const dueAmt = Math.max(0, Number(btn.dataset.userSettleDue) || 0);
+      const ratio = Number(btn.dataset.userSettleRatio) || 0;
+      const targetYM = settleTarget.ym;
+      const slot = document.getElementById('userSettleDrawerSlot');
+      if (!slot || typeof getRegisteredLiquidAccounts !== 'function') return;
+
+      const existing = typeof findUserSettlementTx === 'function' ? findUserSettlementTx(targetUser, targetYM) : null;
+      const defAcct = existing
+        ? { bank: existing.bank || '', account: existing.account || '' }
+        : (typeof getDefaultUserSettlementAccount === 'function' ? getDefaultUserSettlementAccount(targetUser) : { bank: '', account: '' });
+      const accts = getRegisteredLiquidAccounts(true);
+      if (!accts.length) {
+        showToast('등록된 입출금/CMA 계좌가 없습니다. [설정 › 계좌 관리]에서 먼저 등록하세요.', { type: 'warn' });
+        return;
+      }
+      const todayIso = getTodayISO();
+      const defDate = existing ? existing.date : todayIso;
+      const initAmt = existing ? existing.amount : dueAmt;
+      const initMemo = existing ? (existing.memo || '') : `${targetUser} ${targetYM} 지출 정산 입금 (${ratio}%)`;
+
+      const acctOptsHtml = accts.map(a => {
+        const val = `${a.bank}|${a.account}`;
+        const sel = (a.bank === defAcct.bank && a.account === defAcct.account) ? 'selected' : '';
+        const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
+        const balHint = live ? ` (잔고 ${fmtNum(live.balance)}원)` : ' (잔고 미설정)';
+        return `<option value="${escapeHtml(val)}" ${sel}>${escapeHtml(a.bank)} · ${escapeHtml(a.account)}${a.isSecurities ? ' [CMA]' : ''}${balHint}</option>`;
+      }).join('');
+
+      slot.innerHTML = `
+        <div class="card-bill-pay-drawer" style="border-left:4px solid var(--col-income); margin-bottom:10px;">
+          <div class="card-bill-pay-drawer-head">
+            <span>🤝 ${escapeHtml(targetUser)} · ${escapeHtml(targetYM)} 지출 정산 입금 (원금 ${fmtNum(baseAmt)}원 × ${ratio}%) ${existing ? '<span class="cat-mgr-count" style="color:var(--col-income); border-color:var(--col-income); margin-left:4px;">정산완료 수정</span>' : ''}</span>
+            <button type="button" class="btn-mini" id="closeUserSettleDrawerBtn">닫기 ✕</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>정산 입금일</label>
+              <input type="date" id="ustDateInput" value="${escapeHtml(defDate)}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 2;">
+              <label>입금 통장 / CMA 계좌 (잔고 + 반영)</label>
+              <select id="ustAcctSelect">${acctOptsHtml}</select>
+            </div>
+            <div class="tax-extra-field">
+              <label>실입금 금액 (원)</label>
+              <input type="text" inputmode="numeric" id="ustAmtInput" value="${fmtNum(initAmt)}" />
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 4;">
+              <label>메모</label>
+              <input type="text" id="ustMemoInput" value="${escapeHtml(initMemo)}" style="text-align:left;" />
+            </div>
+          </div>
+          <div class="tax-extra-actions">
+            <span style="font-size:11px; color:var(--text-muted); font-weight:600;">선택한 통장/CMA 잔고에 +입금 반영되고 현금흐름에 표시됩니다. (소득·저축률·연말정산 미포함)</span>
+            <div style="display:flex; gap:6px;">
+              ${existing ? `<button type="button" class="btn-danger" id="delUserSettleBtn" style="padding:4px 10px; font-size:11.5px;">정산 취소</button>` : ''}
+              <button type="button" class="btn-mini accent" id="saveUserSettleBtn" style="padding:5px 12px;">${existing ? '정산 수정' : '정산 입금 반영'}</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const amtInp = document.getElementById('ustAmtInput');
+      if (amtInp) {
+        amtInp.addEventListener('input', () => {
+          const fmt = formatCommaInputStr(amtInp.value, false);
+          if (amtInp.value !== fmt) amtInp.value = fmt;
+        });
+      }
+      const closeBtn = document.getElementById('closeUserSettleDrawerBtn');
+      if (closeBtn) closeBtn.addEventListener('click', () => { slot.innerHTML = ''; });
+      const saveBtn = document.getElementById('saveUserSettleBtn');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+          const dt = (document.getElementById('ustDateInput') && document.getElementById('ustDateInput').value) || defDate;
+          const acctVal = (document.getElementById('ustAcctSelect') && document.getElementById('ustAcctSelect').value) || '';
+          const [bName, aName] = acctVal.split('|');
+          const amt = parseNum(document.getElementById('ustAmtInput') && document.getElementById('ustAmtInput').value);
+          const memo = (document.getElementById('ustMemoInput') && document.getElementById('ustMemoInput').value) || '';
+          if (!bName || !aName || !(amt > 0)) { showToast('입금 계좌와 금액을 확인하세요.'); return; }
+          saveUserSettlementPayment({
+            settlementUser: targetUser,
+            settlementYM: targetYM,
+            date: dt,
+            bank: bName,
+            account: aName,
+            amount: amt,
+            ratio,
+            baseAmt,
+            memo
+          });
+          renderAll();
+          showToast(`${targetUser} ${targetYM} 정산 +${fmtNum(amt)}원이 ${bName} ${aName} 계좌에 반영되었습니다.`);
+        });
+      }
+      const delBtn = document.getElementById('delUserSettleBtn');
+      if (delBtn) {
+        delBtn.addEventListener('click', () => {
+          if (deleteUserSettlementPayment(targetUser, targetYM)) {
+            renderAll();
+            showToast(`${targetUser} ${targetYM} 정산 입금이 취소되고 계좌 잔고가 복원되었습니다.`);
+          }
+        });
+      }
+      slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
 
   // v36.70: 신용카드 원클릭 대금출금 드로어 바인딩
   document.querySelectorAll('#expenseAnalysisContainer [data-card-bill-pay]').forEach(btn => {
