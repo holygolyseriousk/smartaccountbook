@@ -1572,6 +1572,30 @@ function getOwnedAssetsForCategory(catName) {
   const seen = new Set();
   const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO();
 
+  const isCashCatName = /유동성|입출금|CMA|파킹|현금/.test(String(catName || '')) && !isDepositSavingsCategoryName(catName) && !isEtcAssetCategoryName(catName);
+  if (isCashCatName && typeof computeLinkedCashAccountsAsOf === 'function') {
+    const res = computeLinkedCashAccountsAsOf(cutoffIso, null);
+    const pushCashRow = (r) => {
+      if (!r || r.isCmaLinked || r.isDisposed || !(Number(r.balance) > 0)) return;
+      const k = `cash|${r.bank}|${r.account}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      list.push({
+        key: k,
+        id: r.sourceAssetTxId || '',
+        name: `${r.account}${r.isReceivable ? ' [미수금]' : ''}`,
+        bank: r.bank,
+        account: r.account,
+        buyPrice: Math.round(Number(r.balance) || 0),
+        startDate: r.anchorDate || '',
+        category: catName
+      });
+    };
+    if (res.rowsMap) res.rowsMap.forEach(pushCashRow);
+    if (res.receivableRowsMap) res.receivableRowsMap.forEach(pushCashRow);
+    return list;
+  }
+
   if (catName === '부동산') {
     const reGrp = (state.assetDetails || []).find(g => g.type === 'realestate');
     ((reGrp && reGrp.items) || []).forEach(it => {
@@ -1945,7 +1969,10 @@ function syncAssetAcctDropdown(preserveAcct = null) {
     : (isRe ? getRealEstateSubcategoriesMap() : (isDepositSavingsCategoryName(catVal) ? getDepositAccountsMap() : getDebtAccountsMap()));
   const list = acctMap.has(bank) ? [...acctMap.get(bank)] : [(isEtc || isRe) ? (bank || '기타') : '기본 계좌'];
 
-  acctSel.innerHTML = list.map(a => `<option value="${a}">${a}</option>`).join('') + `<option value="__CUSTOM__">직접입력</option>`;
+  acctSel.innerHTML = list.map(a => {
+    const isRecOpt = !isEtc && !isRe && typeof isReceivableAccount === 'function' && isReceivableAccount(bank, a);
+    return `<option value="${a}">${a}${isRecOpt ? ' [미수금]' : ''}</option>`;
+  }).join('') + `<option value="__CUSTOM__">직접입력</option>`;
   if (preserveAcct && list.includes(preserveAcct)) {
     acctSel.value = preserveAcct;
     customInp.style.display = 'none';
@@ -2410,6 +2437,8 @@ function renderAssetRecentLogs() {
     if (tx.isVoucherRedeem) return `${(tx.isPointCashback || /포인트/.test(tx.bank || '')) ? '포인트 계좌캐시백' : '상품권 환매/매도'} 내역은 여기서 삭제 후 [투자분석 → 대체/기타자산]에서 다시 입력하세요.`;
     if (tx.isPrepaidSnapshot) return '상품권/포인트 잔고 기준점은 [투자분석 → 대체/기타자산 → 잔고 갱신]에서 새로 설정하거나 여기서 삭제하세요.';
     if (tx.isBalanceSnapshot) return '통장 잔고 기준점은 [투자분석 → 유동성 → 잔고 갱신]에서 새로 설정하거나 여기서 삭제하세요.';
+    if (tx.isReceivableSettlementOut || tx.isReceivableSettlementIn) return '미수금 정산(회수) 쌍거래는 여기서 삭제(양쪽 동시 취소) 후 [투자분석 → 대체/기타자산 → 미수금]에서 다시 등록하세요.';
+    if (tx.isUserSettlement) return '사용자 월 정산 입금은 [수지분석 → 지출 분석 → 사용자별 소비분석] 모달에서 수정하거나 취소하세요.';
     return '';
   };
 
@@ -2441,8 +2470,12 @@ function renderAssetRecentLogs() {
       const id = btn.dataset.delAssettx;
       const tx = (state.assetTransactions || []).find(t => t.id === id);
       const executeDelete = () => {
-        if (tx) applyAssetTransactionDelta(tx, -1);
-        state.assetTransactions = state.assetTransactions.filter(t => t.id !== id);
+        if (tx && tx.settlementPairId) {
+          state.assetTransactions = state.assetTransactions.filter(t => !(t && t.settlementPairId === tx.settlementPairId));
+        } else {
+          if (tx) applyAssetTransactionDelta(tx, -1);
+          state.assetTransactions = state.assetTransactions.filter(t => t.id !== id);
+        }
         if (editingAssetTxId === id) resetAssetEditMode();
         recomputeAllDerivedLedgers();
         saveState();
@@ -2451,7 +2484,7 @@ function renderAssetRecentLogs() {
       };
       if (tx && typeof openDeleteConfirmModal === 'function') {
         const act = tx.action || 'acquire';
-        const actLbl = tx.isMileageTx ? (act === 'dispose' ? '마일리지 사용' : '마일리지 적립') : (tx.isVoucherRedeem ? ((tx.isPointCashback || /포인트/.test(tx.bank || '')) ? '포인트 계좌캐시백' : '상품권 환매/매도') : (tx.isPrepaidSnapshot ? '상품권/포인트 기준점' : (tx.isCardBillPayment ? `카드대금 출금${Number(tx.earnedPoints) > 0 ? ` (+${fmtNum(tx.earnedPoints)}P)` : ''}` : (tx.isBalanceSnapshot ? '잔고 기준점' : (ASSET_ACTION_LABELS[act] || act)))));
+        const actLbl = tx.isMileageTx ? (act === 'dispose' ? '마일리지 사용' : '마일리지 적립') : (tx.isVoucherRedeem ? ((tx.isPointCashback || /포인트/.test(tx.bank || '')) ? '포인트 계좌캐시백' : '상품권 환매/매도') : (tx.isPrepaidSnapshot ? '상품권/포인트 기준점' : (tx.isCardBillPayment ? `카드대금 출금${Number(tx.earnedPoints) > 0 ? ` (+${fmtNum(tx.earnedPoints)}P)` : ''}` : (tx.isReceivableSettlementOut || tx.isReceivableSettlementIn ? '미수금 정산(쌍거래 동시삭제)' : (tx.isUserSettlement ? `사용자 정산입금 (${tx.settlementUser || ''})` : (tx.isBalanceSnapshot ? '잔고 기준점' : (ASSET_ACTION_LABELS[act] || act)))))));
         const delValDisp = tx.isMileageTx ? `${act === 'dispose' ? '-' : '+'}${fmtNum(Number(tx.miles) || 0)}M` : `${act === 'dispose' ? '-' : '+'}${fmtNum(tx.amount)}원`;
         openDeleteConfirmModal({
           tag: '자산 삭제',

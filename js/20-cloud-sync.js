@@ -466,7 +466,7 @@ async function pushStateToCloud(opts = {}) {
         expYears,
         rev,
         deviceId,
-        appVersion: state.appVersion || 'v38.20.2',
+        appVersion: state.appVersion || 'v38.20.3',
         updatedByEmail: cloudSyncState.user.email || ''
       };
       if (metaCh.partCount && metaCh.partCount > 1) metaDocPayload.partCount = metaCh.partCount;

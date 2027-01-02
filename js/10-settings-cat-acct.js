@@ -454,6 +454,7 @@ let acctIsCardCoToggle = false;
 let acctIsSecToggle = false;
 let acctIsForeignToggle = false;
 let acctIncludeTaxCreditToggle = true;
+let acctIsReceivableToggle = false;
 let acctSvcSelectedExpCats = new Set(); // selected expense category names for card discount service
 let acctSvcTargetLimits = {};          // { [expCatName]: perTxLimitInKRW }
 let acctSvcTargetDailyCounts = {};     // { [expCatName]: dailyCountLimit (0=여러번, 1=일1회...) }
@@ -902,6 +903,17 @@ function setAcctSvcCalcModeUI(cMode) {
   refreshAcctSvcLabels();
 }
 
+function setAcctReceivableToggleUI(isOn, show = true) {
+  acctIsReceivableToggle = !!isOn;
+  const btn = document.getElementById('acctIsReceivableToggleBtn');
+  const note = document.getElementById('acctReceivableNoteBox');
+  if (btn) {
+    btn.style.display = show ? '' : 'none';
+    setColorToggleBtn(btn, acctIsReceivableToggle, '미수금 계좌 ON', '미수금 계좌');
+  }
+  if (note) note.style.display = (show && acctIsReceivableToggle) ? '' : 'none';
+}
+
 function setAcctSecToggleUI(isOn) {
   acctIsSecToggle = !!isOn;
   const secBtn = document.getElementById('acctIsSecToggleBtn');
@@ -911,6 +923,11 @@ function setAcctSecToggleUI(isOn) {
   fxBtn.style.display = acctIsSecToggle ? '' : 'none';
   box.style.display = acctIsSecToggle ? 'flex' : 'none';
   if (!acctIsSecToggle) setAcctForeignToggleUI(false);
+  if (acctIsSecToggle && acctIsReceivableToggle) setAcctReceivableToggleUI(false, false);
+  else {
+    const recBtn = document.getElementById('acctIsReceivableToggleBtn');
+    if (recBtn && getAcctModalLevel() === 3) setAcctReceivableToggleUI(acctIsReceivableToggle, !acctIsSecToggle);
+  }
 }
 
 function setAcctForeignToggleUI(isOn) {
@@ -1239,6 +1256,7 @@ function resetAcctModalEditState() {
     setAcctIsaTypeUI('general', isIsaLikeContext(prod, '', null));
     setAcctSecToggleUI(autoSec);
     setAcctForeignToggleUI(autoSec && autoForeign);
+    setAcctReceivableToggleUI(false, !autoSec);
     if (autoSec) {
       document.getElementById('acctFeeRateInput').value = autoForeign ? '0.07' : '0.015';
       document.getElementById('acctSellTaxRateInput').value = (pCls && pCls.isPension) || autoForeign ? '0' : '0.15';
@@ -1396,6 +1414,7 @@ function renderAccountSettingsModal() {
       : null;
     const curIsaVal = (document.getElementById('acctIsaTypeVal') && document.getElementById('acctIsaTypeVal').value) || 'general';
     setAcctIsaTypeUI(curIsaVal, isIsaLikeContext(prod, nameInput.value, curEditAcc));
+    setAcctReceivableToggleUI(acctIsReceivableToggle, !acctIsSecToggle);
     document.getElementById('acctTaxLimitWrap').style.display = (prodCls && prodCls.isPension) ? '' : 'none';
     captionEl.textContent = prodCls
       ? `상위 상품 자동분류: [${prodCls.sectionLabel}] ${prodCls.catName}${prodCls.subName ? ` › ${prodCls.subName}` : ''}`
@@ -1557,6 +1576,9 @@ function renderAccountSettingsModal() {
       const secBadges = isSec
         ? `<span class="auto-class-pill ${item.isForeign ? 'pen' : 'sec'}">${item.isForeign ? '해외/USD' : '증권'} · 수수료 ${Number(item.feeRate || 0)}% / 세금 ${Number(item.sellTaxRate || 0)}%</span>`
         : '';
+      const recBadge = item.isReceivable
+        ? `<span class="auto-class-pill receivable">미수금 · 유동성제외</span>`
+        : '';
       const showTaxFlag = isPensionLikeContext(prod, prodCls) || item.includeTaxCredit === false;
       const taxCreditBadge = showTaxFlag
         ? (item.includeTaxCredit === false
@@ -1575,6 +1597,7 @@ function renderAccountSettingsModal() {
           <div class="cat-mgr-main">
             <div class="cat-mgr-name-row">
               <span class="cat-mgr-name">${escapeHtml(item.name)}</span>
+              ${recBadge}
               ${isaBadge}
               ${taxCreditBadge}
               ${secBadges}
@@ -1740,6 +1763,7 @@ function renderAccountSettingsModal() {
         const isSec = !!target.isSecurities || !!(prodCls && prodCls.isSecurities);
         setAcctSecToggleUI(isSec);
         setAcctForeignToggleUI(!!target.isForeign);
+        setAcctReceivableToggleUI(!isSec && !!target.isReceivable, !isSec);
         document.getElementById('acctFeeRateInput').value = Number(target.feeRate || 0);
         document.getElementById('acctSellTaxRateInput').value = Number(target.sellTaxRate || 0);
         setCommaVal('acctTaxLimitInput', Number(target.taxLimit) > 0 ? target.taxLimit : '', false);
@@ -1842,6 +1866,14 @@ document.getElementById('acctProdTagsInput').addEventListener('input', updateAcc
 document.getElementById('acctTaxCreditToggleBtn').addEventListener('click', () => setAcctTaxCreditToggleUI(!acctIncludeTaxCreditToggle, true));
 document.getElementById('acctIsSecToggleBtn').addEventListener('click', () => setAcctSecToggleUI(!acctIsSecToggle));
 document.getElementById('acctIsForeignToggleBtn').addEventListener('click', () => setAcctForeignToggleUI(!acctIsForeignToggle));
+const _recToggleBtn10 = document.getElementById('acctIsReceivableToggleBtn');
+if (_recToggleBtn10) {
+  _recToggleBtn10.addEventListener('click', () => {
+    const nextOn = !acctIsReceivableToggle;
+    if (nextOn && acctIsSecToggle) setAcctSecToggleUI(false);
+    setAcctReceivableToggleUI(nextOn, true);
+  });
+}
 document.querySelectorAll('#acctIsaTypeSeg .svc-seg-btn').forEach(btn => {
   btn.addEventListener('click', () => setAcctIsaTypeUI(btn.dataset.isaType, true));
 });
@@ -2033,6 +2065,7 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         target.includeTaxCredit = incTaxCredit;
         target.isSecurities = acctIsSecToggle;
         target.isForeign = acctIsSecToggle && acctIsForeignToggle;
+        target.isReceivable = !acctIsSecToggle && acctIsReceivableToggle;
         target.feeRate = feeRate;
         target.sellTaxRate = sellTaxRate;
         target.taxLimit = taxLimit;
@@ -2053,6 +2086,7 @@ document.getElementById('acctModalForm').addEventListener('submit', e => {
         includeTaxCredit: incTaxCredit,
         isSecurities: acctIsSecToggle,
         isForeign: acctIsSecToggle && acctIsForeignToggle,
+        isReceivable: !acctIsSecToggle && acctIsReceivableToggle,
         feeRate,
         sellTaxRate,
         taxLimit,

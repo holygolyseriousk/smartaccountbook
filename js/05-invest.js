@@ -188,10 +188,13 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
     const milEval = Number(milTs.totalEvalKrw) || 0;
     const milSoonM = Number(milTs.totalExpiringSoonMiles) || 0;
     const milActive = (group.mileageItems || []).filter(m => (Number(m.validMiles) || 0) > 0);
+    const recActive = (group.receivableItems || []).filter(r => !r.isDisposed && (Number(r.balance) || 0) > 0);
+    const recTotal = Math.round(Number(group.receivableTotal) || 0);
     if (milTotalM > 0) tags.unshift(`마일 ${fmtCompact(milTotalM)}M${milTs.includeInNetWorth ? '' : '(참고)'}`);
     if (fxEval > 0) tags.unshift(`외화 ${fmtCompact(fxEval)}`);
     if (vBal > 0) tags.unshift(`상품권 ${fmtCompact(vBal)}`);
     if (pBal > 0) tags.unshift(`포인트 ${fmtCompact(pBal)}`);
+    if (recTotal > 0) tags.unshift(`미수금 ${fmtCompact(recTotal)}`);
     const combGain = gain + fxUnGain;
     const combCost = costSum + fxCost;
     const combRate = combCost > 0 ? (combGain / combCost) * 100 : 0;
@@ -199,6 +202,7 @@ function summarizeAssetGroup(cat, group, totalAsset, y, m, prev) {
       ? formatPnlBadgeHtml(combGain, combRate, true)
       : (nGain !== 0 ? `<span class="${pnlToneClass(nGain)}">차익 ${profitSign(nGain)}${fmtCompact(Math.abs(nGain))}원</span>` : ((Number(ppTs.earnedPoints) || 0) > 0 ? `<span style="color:var(--col-purple);">적립 +${fmtCompact(ppTs.earnedPoints)}P</span>` : (milEval > 0 ? `<span style="color:#0284c7;">마일 환산 ${fmtCompact(milEval)}원</span>` : '<span style="color:var(--text-muted);">잔액 관리</span>')));
     const cntParts = [];
+    if (recActive.length) cntParts.push(`미수금 ${recActive.length}`);
     if (fxActive.length) cntParts.push(`외화 ${fxActive.length}`);
     if (milActive.length) cntParts.push(`마일 ${milActive.length}`);
     if (items.length) cntParts.push(`${items.length}종목`);
@@ -483,6 +487,345 @@ function bindCmaSyncTriggersInBody(body) {
   });
 }
 
+
+/* ================= RECEIVABLE ACCOUNTS UI & SETTLEMENT DRAWERS (v38.20.3) ================= */
+function buildReceivableAccountsSectionHtml(cutoffIso, contextKey = 'etc') {
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const cashRes = typeof computeLinkedCashAccountsAsOf === 'function'
+    ? computeLinkedCashAccountsAsOf(cutoffIso, null)
+    : { receivableRowsMap: new Map(), receivableTotal: 0 };
+  const recMap = cashRes.receivableRowsMap || new Map();
+  const regRec = typeof getRegisteredReceivableAccounts === 'function' ? getRegisteredReceivableAccounts() : [];
+
+  const rows = [];
+  const seen = new Set();
+  recMap.forEach((r, k) => {
+    seen.add(k);
+    rows.push(r);
+  });
+  regRec.forEach(a => {
+    const k = `${a.bank}|${a.account}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    rows.push({
+      bank: a.bank,
+      account: a.account,
+      product: a.account,
+      balance: 0,
+      period: '잔액 없음',
+      hasSnapshot: false,
+      rate: 0,
+      recentFlows: [],
+      isReceivable: true,
+      isDisposed: false
+    });
+  });
+
+  const totalAmt = Math.round(Number(cashRes.receivableTotal) || 0);
+  if (!rows.length) return { html: '', totalAmt: 0, rows: [] };
+
+  const cardsHtml = rows.map(r => {
+    const key = `${r.bank}|${r.account}`;
+    const flows = Array.isArray(r.recentFlows) ? r.recentFlows : [];
+    const bal = Math.round(Number(r.balance) || 0);
+    const evHtml = flows.length ? `
+      <div class="cash-flows-box" data-rec-flows="${esc(key)}" style="display:none; margin-top:6px;">
+        <div style="font-weight:800; color:var(--text-sub); margin-bottom:4px;">최근 미수금 입출금 · 정산 내역 (최신순)</div>
+        ${flows.slice(0, 20).map(fl => {
+          const delBtn = fl.settlementPairId
+            ? `<button type="button" class="btn-mini" data-del-rec-settle="${esc(fl.settlementPairId)}" style="padding:1px 5px; font-size:10px; color:var(--col-expense);">정산취소</button>`
+            : '';
+          return `<div class="cash-flow-row">
+            <span><strong style="color:var(--text-muted); margin-right:5px;">${esc(fl.date)}</strong>${esc(fl.label)}</span>
+            <span style="display:inline-flex; align-items:center; gap:5px; white-space:nowrap;">
+              <strong style="color:${fl.delta >= 0 ? '#d97706' : 'var(--col-income)'};">${fl.delta >= 0 ? '+' : '-'}${fmtNum(Math.abs(fl.delta))}원</strong>
+              ${delBtn}
+            </span>
+          </div>`;
+        }).join('')}
+      </div>
+    ` : '';
+
+    return `
+      <div class="receivable-acct-card">
+        <div class="receivable-acct-top">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span class="auto-class-pill receivable">미수금</span>
+            <strong style="font-size:12.5px; color:var(--text);">${esc(r.bank)} · ${esc(r.account)}</strong>
+            <span style="font-size:10.5px; color:var(--text-muted);">${esc(r.period || '미수금')}</span>
+            ${flows.length ? `<button type="button" class="btn-mini" data-toggle-rec-flows="${esc(key)}" style="padding:1px 6px; font-size:10px;">내역 ${flows.length}건 ▾</button>` : ''}
+          </div>
+          <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            <strong style="font-size:13.5px; font-variant-numeric:tabular-nums; color:${bal > 0 ? '#d97706' : 'var(--text-muted)'}; margin-right:3px;">${fmtNum(bal)}원</strong>
+            <button type="button" class="btn-mini" data-open-rec-io="${esc(key)}" style="padding:2px 7px; font-size:10.5px;">+ 입출금</button>
+            <button type="button" class="btn-mini accent" data-open-rec-settle="${esc(key)}|${Math.max(0, bal)}" ${bal <= 0 ? 'disabled style="opacity:0.45; padding:2px 7px; font-size:10.5px;"' : 'style="padding:2px 7px; font-size:10.5px; background:var(--col-income); border-color:var(--col-income);"'}>정산(회수)</button>
+            <button type="button" class="btn-mini" data-open-rec-snap="${esc(key)}|${Math.max(0, bal)}" style="padding:2px 7px; font-size:10.5px;">잔고 갱신</button>
+          </div>
+        </div>
+        ${evHtml}
+      </div>
+    `;
+  }).join('');
+
+  const subtitle = contextKey === 'cash'
+    ? '유동성 합계 제외 · 대체/기타자산에 합산됨'
+    : '입출금 목록 연동 · 유동성 제외 · 정산 시 실제 통장/CMA 입금';
+
+  const html = `
+    <div class="receivable-section-wrap" style="${contextKey === 'cash' ? 'margin-top:14px;' : 'margin-bottom:12px;'}">
+      <div class="etc-section-head">
+        <span>■ 미수금 계좌 <span style="font-size:10.5px; color:#d97706; font-weight:700;">(${subtitle})</span></span>
+        <span style="font-size:12px; font-weight:900; color:#d97706; font-variant-numeric:tabular-nums;">합계 ${fmtNum(totalAmt)}원</span>
+      </div>
+      <div id="inlineReceivableSlot_${contextKey}"></div>
+      <div class="receivable-cards-list">${cardsHtml}</div>
+    </div>
+  `;
+  return { html, totalAmt, rows };
+}
+
+function bindReceivableAccountsHandlers(body, contextKey = 'etc') {
+  const slot = body.querySelector(`#inlineReceivableSlot_${contextKey}`);
+  if (!slot) return;
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  body.querySelectorAll('[data-toggle-rec-flows]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.toggleRecFlows;
+      const box = [...body.querySelectorAll('[data-rec-flows]')].find(el => el.dataset.recFlows === k);
+      if (box) box.style.display = box.style.display === 'none' ? '' : 'none';
+    });
+  });
+
+  body.querySelectorAll('[data-del-rec-settle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pairId = btn.dataset.delRecSettle;
+      if (!pairId || !confirm('이 미수금 정산(회수) 내역을 취소하시겠습니까? 미수금 잔액과 입금 통장 잔고가 함께 원복됩니다.')) return;
+      if (typeof deleteReceivableSettlement === 'function' && deleteReceivableSettlement(pairId)) {
+        renderAll();
+        renderAssetDetailModal();
+        showToast('미수금 정산이 취소되고 잔고가 복원되었습니다.');
+      }
+    });
+  });
+
+  // 1) 미수금 직접 입출금(+미수 발생 / -미수 차감) 드로어
+  body.querySelectorAll('[data-open-rec-io]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const [bank, account] = (btn.dataset.openRecIo || '').split('|');
+      if (!bank || !account) return;
+      let mode = 'acquire';
+      const renderIo = () => {
+        slot.innerHTML = `
+          <div class="etc-inline-drawer" style="border-left:3.5px solid #d97706; margin-bottom:9px;">
+            <div class="card-bill-pay-drawer-head">
+              <span>📝 ${esc(bank)} · ${esc(account)} 미수금 입출금</span>
+              <button type="button" class="btn-mini" id="closeRecIoBtn">닫기 ✕</button>
+            </div>
+            <div class="svc-seg" id="recIoModeSeg" style="margin-bottom:8px;">
+              <button type="button" class="svc-seg-btn ${mode === 'acquire' ? 'active' : ''}" data-rec-io-mode="acquire">+ 입금 (미수 발생)</button>
+              <button type="button" class="svc-seg-btn ${mode === 'dispose' ? 'active' : ''}" data-rec-io-mode="dispose">- 출금 (미수 차감)</button>
+            </div>
+            <div class="tax-extra-editor-grid cols-4">
+              <div class="tax-extra-field">
+                <label>날짜</label>
+                <input type="date" id="recIoDateInp" value="${getTodayISO()}" style="text-align:left;" />
+              </div>
+              <div class="tax-extra-field">
+                <label>금액 (원)</label>
+                <input type="text" inputmode="numeric" id="recIoAmtInp" placeholder="예: 150,000" />
+              </div>
+              <div class="tax-extra-field" style="grid-column: span 2;">
+                <label>메모</label>
+                <input type="text" id="recIoMemoInp" placeholder="${mode === 'acquire' ? '예: 출장비 미지급, 가족 미정산' : '예: 일부 상계 차감'}" style="text-align:left;" />
+              </div>
+            </div>
+            <div class="tax-extra-actions">
+              <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">실제 통장으로 돈이 들어온 경우는 [정산(회수)] 버튼을 이용하세요.</span>
+              <button type="button" class="btn-mini accent" id="saveRecIoBtn" style="padding:5px 12px;">저장하기</button>
+            </div>
+          </div>
+        `;
+        const aInp = slot.querySelector('#recIoAmtInp');
+        if (aInp) {
+          aInp.addEventListener('input', () => {
+            const fmt = formatCommaInputStr(aInp.value, false);
+            if (aInp.value !== fmt) aInp.value = fmt;
+          });
+          aInp.focus();
+        }
+        slot.querySelectorAll('#recIoModeSeg [data-rec-io-mode]').forEach(b => {
+          b.addEventListener('click', () => { mode = b.dataset.recIoMode === 'dispose' ? 'dispose' : 'acquire'; renderIo(); });
+        });
+        slot.querySelector('#closeRecIoBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+        slot.querySelector('#saveRecIoBtn').addEventListener('click', () => {
+          const dt = (slot.querySelector('#recIoDateInp') && slot.querySelector('#recIoDateInp').value) || getTodayISO();
+          const amt = parseNum(slot.querySelector('#recIoAmtInp') && slot.querySelector('#recIoAmtInp').value);
+          const memo = (slot.querySelector('#recIoMemoInp') && slot.querySelector('#recIoMemoInp').value || '').trim();
+          if (!(amt > 0)) { showToast('금액을 입력하세요.'); return; }
+          if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
+          const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+          state.assetTransactions.push({
+            id: `atx_rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            action: mode,
+            date: dt,
+            owner: primaryUser,
+            category: '유동성 (입출금/CMA)',
+            bank,
+            account,
+            itemName: account,
+            amount: Math.round(amt),
+            rate: 0,
+            memo: memo || (mode === 'acquire' ? '미수금 발생' : '미수금 차감'),
+            createdAt: Date.now()
+          });
+          recomputeAllDerivedLedgers();
+          saveState();
+          renderAll();
+          renderAssetDetailModal();
+          showToast(`${bank} ${account} 미수금 ${mode === 'acquire' ? '+' : '-'}${fmtNum(amt)}원이 반영되었습니다.`);
+        });
+      };
+      renderIo();
+      slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
+
+  // 2) 미수금 정산(회수) → 실제 입출금/CMA 계좌 입금 드로어
+  body.querySelectorAll('[data-open-rec-settle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const parts = (btn.dataset.openRecSettle || '').split('|');
+      const bank = parts[0] || '';
+      const account = parts[1] || '';
+      const curBal = Math.max(0, Number(parts[2]) || 0);
+      if (!bank || !account) return;
+      const liquidAccts = typeof getRegisteredLiquidAccounts === 'function' ? getRegisteredLiquidAccounts(true, false) : [];
+      if (!liquidAccts.length) {
+        showToast('입금받을 입출금/CMA 계좌가 없습니다.', { type: 'warn' });
+        return;
+      }
+      const optsHtml = liquidAccts.map(a => {
+        const val = `${a.bank}|${a.account}`;
+        const live = typeof getLiveCashBalanceForAccount === 'function' ? getLiveCashBalanceForAccount(a.bank, a.account) : null;
+        const balHint = live ? ` (잔고 ${fmtNum(live.balance)}원)` : '';
+        return `<option value="${esc(val)}">${esc(a.bank)} · ${esc(a.account)}${a.isSecurities ? ' [CMA]' : ''}${balHint}</option>`;
+      }).join('');
+
+      slot.innerHTML = `
+        <div class="etc-inline-drawer" style="border-left:3.5px solid var(--col-income); margin-bottom:9px;">
+          <div class="card-bill-pay-drawer-head">
+            <span>🤝 ${esc(bank)} · ${esc(account)} 미수금 정산(회수) · 현재 ${fmtNum(curBal)}원</span>
+            <button type="button" class="btn-mini" id="closeRecSettleBtn">닫기 ✕</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>회수(입금)일</label>
+              <input type="date" id="recSettleDateInp" value="${getTodayISO()}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 2;">
+              <label>실제 입금 통장 / CMA 계좌 (유동성 + 반영)</label>
+              <select id="recSettleTargetSel">${optsHtml}</select>
+            </div>
+            <div class="tax-extra-field">
+              <label>회수 금액 (원 · 부분정산 가능)</label>
+              <input type="text" inputmode="numeric" id="recSettleAmtInp" value="${curBal > 0 ? fmtNum(curBal) : ''}" />
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 4;">
+              <label>메모</label>
+              <input type="text" id="recSettleMemoInp" value="${esc(`${bank} ${account} 미수금 정산 회수`)}" style="text-align:left;" />
+            </div>
+          </div>
+          <div class="tax-extra-actions">
+            <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">미수금 잔액에서 차감되고 선택한 실제 계좌 잔고에 +입금됩니다. (소득·저축률·연말정산 미포함)</span>
+            <button type="button" class="btn-mini accent" id="saveRecSettleBtn" style="padding:5px 12px; background:var(--col-income); border-color:var(--col-income);">정산(회수) 반영</button>
+          </div>
+        </div>
+      `;
+      const aInp = slot.querySelector('#recSettleAmtInp');
+      if (aInp) {
+        aInp.addEventListener('input', () => {
+          const fmt = formatCommaInputStr(aInp.value, false);
+          if (aInp.value !== fmt) aInp.value = fmt;
+        });
+      }
+      slot.querySelector('#closeRecSettleBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+      slot.querySelector('#saveRecSettleBtn').addEventListener('click', () => {
+        const dt = (slot.querySelector('#recSettleDateInp') && slot.querySelector('#recSettleDateInp').value) || getTodayISO();
+        const tVal = (slot.querySelector('#recSettleTargetSel') && slot.querySelector('#recSettleTargetSel').value) || '';
+        const [tBank, tAcct] = tVal.split('|');
+        const amt = parseNum(slot.querySelector('#recSettleAmtInp') && slot.querySelector('#recSettleAmtInp').value);
+        const memo = (slot.querySelector('#recSettleMemoInp') && slot.querySelector('#recSettleMemoInp').value || '').trim();
+        if (!tBank || !tAcct || !(amt > 0)) { showToast('입금 계좌와 회수 금액을 확인하세요.'); return; }
+        if (typeof saveReceivableSettlement === 'function') {
+          saveReceivableSettlement({ bank, account, date: dt, targetBank: tBank, targetAccount: tAcct, amount: amt, memo });
+        }
+        renderAll();
+        renderAssetDetailModal();
+        showToast(`${bank} ${account} 미수금 ${fmtNum(amt)}원이 ${tBank} ${tAcct} 계좌로 정산 입금되었습니다.`);
+      });
+      slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
+
+  // 3) 미수금 잔고 기준점 갱신 드로어
+  body.querySelectorAll('[data-open-rec-snap]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const parts = (btn.dataset.openRecSnap || '').split('|');
+      const bank = parts[0] || '';
+      const account = parts[1] || '';
+      const curBal = Math.max(0, Number(parts[2]) || 0);
+      if (!bank || !account) return;
+      slot.innerHTML = `
+        <div class="etc-inline-drawer" style="border-left:3.5px solid #d97706; margin-bottom:9px;">
+          <div class="card-bill-pay-drawer-head">
+            <span>📌 ${esc(bank)} · ${esc(account)} 미수금 잔고 기준점 갱신</span>
+            <button type="button" class="btn-mini" id="closeRecSnapBtn">닫기 ✕</button>
+          </div>
+          <div class="tax-extra-editor-grid cols-4">
+            <div class="tax-extra-field">
+              <label>기준일</label>
+              <input type="date" id="recSnapDateInp" value="${getTodayISO()}" style="text-align:left;" />
+            </div>
+            <div class="tax-extra-field">
+              <label>현재 미수금 잔액 (원)</label>
+              <input type="text" inputmode="numeric" id="recSnapBalInp" value="${curBal > 0 ? fmtNum(curBal) : ''}" placeholder="0" />
+            </div>
+            <div class="tax-extra-field" style="grid-column: span 2;">
+              <label>메모</label>
+              <input type="text" id="recSnapMemoInp" value="미수금 잔고 기준점 갱신" style="text-align:left;" />
+            </div>
+          </div>
+          <div class="tax-extra-actions">
+            <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">기준일 시점의 미수금 잔액으로 재설정합니다.</span>
+            <button type="button" class="btn-mini accent" id="saveRecSnapBtn" style="padding:5px 12px;">잔고 기준점 저장</button>
+          </div>
+        </div>
+      `;
+      const bInp = slot.querySelector('#recSnapBalInp');
+      if (bInp) {
+        bInp.addEventListener('input', () => {
+          const fmt = formatCommaInputStr(bInp.value, false);
+          if (bInp.value !== fmt) bInp.value = fmt;
+        });
+        bInp.focus();
+      }
+      slot.querySelector('#closeRecSnapBtn').addEventListener('click', () => { slot.innerHTML = ''; });
+      slot.querySelector('#saveRecSnapBtn').addEventListener('click', () => {
+        const dt = (slot.querySelector('#recSnapDateInp') && slot.querySelector('#recSnapDateInp').value) || getTodayISO();
+        const bal = parseNum(slot.querySelector('#recSnapBalInp') && slot.querySelector('#recSnapBalInp').value);
+        const memo = (slot.querySelector('#recSnapMemoInp') && slot.querySelector('#recSnapMemoInp').value || '').trim();
+        if (typeof saveCashBalanceSnapshot === 'function') {
+          saveCashBalanceSnapshot({ bank, account, date: dt, balance: bal, rate: 0, memo: memo || '미수금 잔고 기준점 갱신' });
+        }
+        renderAll();
+        renderAssetDetailModal();
+        showToast(`${bank} ${account} 미수금 잔고가 ${fmtNum(bal)}원(${dt})으로 갱신되었습니다.`);
+      });
+      slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
+}
+
 function renderAssetDetailModal() {
   const cat = (state.categories.asset || []).find(c => c.id === activeAssetModalId);
   const group = (state.assetDetails || []).find(d => d.catId === activeAssetModalId);
@@ -721,11 +1064,16 @@ function renderAssetDetailModal() {
       `;
     });
 
+    const cashCutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO();
+    const cashRecSection = isCashGroup ? buildReceivableAccountsSectionHtml(cashCutoffIso, 'cash') : { html: '', totalAmt: 0, rows: [] };
     let cashSyncHeaderHtml = '';
     if (isCashGroup && typeof getRegisteredLiquidAccounts === 'function') {
-      const regAccts = getRegisteredLiquidAccounts(false);
-      const secCmaAccts = getRegisteredLiquidAccounts(true).filter(a => a.isSecurities);
-      const existingKeys = new Set(visibleItems.map(it => `${it.institution || it.bank}|${it.account}`));
+      const regAccts = getRegisteredLiquidAccounts(false, true);
+      const secCmaAccts = getRegisteredLiquidAccounts(true, false).filter(a => a.isSecurities);
+      const existingKeys = new Set([
+        ...visibleItems.map(it => `${it.institution || it.bank}|${it.account}`),
+        ...cashRecSection.rows.filter(r => r.hasSnapshot || r.balance > 0 || (r.recentFlows && r.recentFlows.length > 0)).map(r => `${r.bank}|${r.account}`)
+      ]);
       const unreg = regAccts.filter(a => !existingKeys.has(`${a.bank}|${a.account}`));
       const secCmaRefHtml = secCmaAccts.length
         ? `<div class="cash-unreg-strip" style="border-style:solid;">
@@ -742,7 +1090,7 @@ function renderAssetDetailModal() {
         ${unreg.length ? `
           <div class="cash-unreg-strip">
             <span>잔고 미설정 통장 (클릭해 시작 잔액 입력):</span>
-            ${unreg.map(a => `<button type="button" class="cash-unreg-chip" data-open-cash-snap="${escapeHtml(a.bank)}|${escapeHtml(a.account)}|0|0">+ ${escapeHtml(a.bank)} ${escapeHtml(a.account)}</button>`).join('')}
+            ${unreg.map(a => `<button type="button" class="cash-unreg-chip" data-open-cash-snap="${escapeHtml(a.bank)}|${escapeHtml(a.account)}|0|0">+ ${escapeHtml(a.bank)} ${escapeHtml(a.account)}${a.isReceivable ? ' [미수금]' : ''}</button>`).join('')}
           </div>
         ` : ''}
         ${secCmaRefHtml}
@@ -779,9 +1127,13 @@ function renderAssetDetailModal() {
       ${cashSyncHeaderHtml}
       <div id="inlineInstRoundsSlot"></div>
       ${visibleItems.length ? `${singleHeaderHtml}${groupedHtml}` : `<div style="padding:18px 8px; text-align:center; color:var(--text-muted); font-size:12.5px;">${(!isCashGroup && hideMatured && maturedCount > 0) ? `현재 유지 중인 예적금이 없습니다. (만기 상품 ${maturedCount}건 숨김 중 — 위 토글을 해제하면 확인할 수 있습니다)` : `등록된 ${isCashGroup ? '통장 잔고' : '예적금'} 내역이 없습니다.`}</div>`}
+      ${isCashGroup ? cashRecSection.html : ''}
     `;
 
-    if (isCashGroup) bindCmaSyncTriggersInBody(body);
+    if (isCashGroup) {
+      bindCmaSyncTriggersInBody(body);
+      bindReceivableAccountsHandlers(body, 'cash');
+    }
     // Bind collapsible institution headers + expand/collapse all + hide matured toggle
     body.querySelectorAll('.group-inst-card.is-collapsible > .group-inst-head').forEach(hdr => {
       hdr.addEventListener('click', e => {
@@ -829,13 +1181,13 @@ function renderAssetDetailModal() {
       const openCashSnapEditor = (presetBank = '', presetAcct = '', presetBal = 0, presetRate = 0) => {
         const slot = body.querySelector('#inlineCashSnapSlot');
         if (!slot || typeof getRegisteredLiquidAccounts !== 'function') return;
-        const regAccts = getRegisteredLiquidAccounts(false);
+        const regAccts = getRegisteredLiquidAccounts(false, true);
         const defB = presetBank || (regAccts[0] ? regAccts[0].bank : '현금');
         const defA = presetAcct || (regAccts[0] ? regAccts[0].account : '현금');
         const opts = regAccts.map(a => {
           const val = `${a.bank}|${a.account}`;
           const sel = (a.bank === defB && a.account === defA) ? 'selected' : '';
-          return `<option value="${val.replace(/"/g, '&quot;')}" ${sel}>${a.bank} · ${a.account}</option>`;
+          return `<option value="${val.replace(/"/g, '&quot;')}" ${sel}>${a.bank} · ${a.account}${a.isReceivable ? ' [미수금]' : ''}</option>`;
         }).join('');
         slot.innerHTML = `
           <div class="cash-snap-editor">
@@ -947,7 +1299,9 @@ function renderAssetDetailModal() {
       : { rowsMap: new Map(), totalMiles: 0, totalEvalKrw: 0, includedEvalKrw: 0, totalExpiredMiles: 0, totalExpiringSoonMiles: 0, unitKrw: 15, includeInNetWorth: false, hasAny: false };
     const milAll = [...milData.rowsMap.values()];
     const milIncludedKrw = Math.round(Number(milData.includedEvalKrw) || 0);
-    const grandTotal = Math.round(sumEval) + Math.round(Number(ppTotal.balance) || 0) + fxEvalTotal + milIncludedKrw;
+    const etcRecSection = buildReceivableAccountsSectionHtml(cutoffIso, 'etc');
+    const recEvalTotal = Math.round(Number(etcRecSection.totalAmt) || 0);
+    const grandTotal = Math.round(sumEval) + Math.round(Number(ppTotal.balance) || 0) + fxEvalTotal + milIncludedKrw + recEvalTotal;
 
     // Subcategory cumulative discount cards
     const discCardsHtml = ppStats.map(gs => {
@@ -1108,10 +1462,13 @@ function renderAssetDetailModal() {
     body.innerHTML = `
       <div class="detail-summary-strip">
         <div class="detail-stat"><div class="detail-stat-label">총 대체/기타자산</div><div class="detail-stat-val">${fmtNum(grandTotal)}원</div></div>
+        ${etcRecSection.rows.length ? `<div class="detail-stat"><div class="detail-stat-label">미수금 잔액</div><div class="detail-stat-val" style="color:#d97706;">${fmtNum(recEvalTotal)}원</div></div>` : ''}
         <div class="detail-stat"><div class="detail-stat-label">보유 외화 평가</div><div class="detail-stat-val" style="color:#0891b2;">${fmtNum(fxEvalTotal)}원</div></div>
         <div class="detail-stat"><div class="detail-stat-label">선불 · 상품권 잔액</div><div class="detail-stat-val" style="color:var(--col-teal);">${fmtNum(ppTotal.voucherBalance || 0)}원</div></div>
         <div class="detail-stat"><div class="detail-stat-label">카드 포인트 잔액</div><div class="detail-stat-val" style="color:var(--col-purple);">${fmtNum(ppTotal.pointBalance || 0)}P</div></div>
       </div>
+
+      ${etcRecSection.html}
 
       <div class="etc-section-head">
         <span>■ 외화 지갑 (USD · JPY · EUR) <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">${state.fxRatesSyncedAt ? `환율 ${state.fxRatesSyncedAt}` : '매도 환차익 → 양도·기타소득 자동반영'}</span></span>
@@ -1936,6 +2293,7 @@ function renderAssetDetailModal() {
       });
     });
 
+    bindReceivableAccountsHandlers(body, 'etc');
     if (items.length) {
       bindHashtagButtons(body);
       bindStockTagEditors(body, group);

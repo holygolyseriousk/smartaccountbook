@@ -213,7 +213,8 @@ function getFilteredCatValue(secKey, cat, y, m) {
       const ppRes = computePrepaidAssetAccountsAsOf(cutoff, isUserSelected);
       const fxRes = typeof computeFxWalletsAsOf === 'function' ? computeFxWalletsAsOf(cutoff, isUserSelected) : { totalEvalKrw: 0 };
       const milRes = typeof computeMileageWalletsAsOf === 'function' ? computeMileageWalletsAsOf(cutoff, isUserSelected) : { includedEvalKrw: 0 };
-      return Math.max(0, invBal) + ppRes.total + (Number(fxRes.totalEvalKrw) || 0) + (Number(milRes.includedEvalKrw) || 0);
+      const recRes = typeof computeLinkedCashAccountsAsOf === 'function' ? computeLinkedCashAccountsAsOf(cutoff, isUserSelected) : { receivableTotal: 0 };
+      return Math.max(0, invBal) + ppRes.total + (Number(fxRes.totalEvalKrw) || 0) + (Number(milRes.includedEvalKrw) || 0) + (Number(recRes.receivableTotal) || 0);
     }
     const txBal = (state.assetTransactions || []).reduce((sum, tx) => {
       if (tx.category !== cat.name) return sum;
@@ -4159,11 +4160,14 @@ function buildMoMAnalysis(secKey, cat, series, delta) {
         const prevFx = typeof computeFxWalletsAsOf === 'function' ? Math.round(Number(computeFxWalletsAsOf(prevCutoff, ufFn).totalEvalKrw) || 0) : 0;
         const curMil = typeof computeMileageWalletsAsOf === 'function' ? Math.round(Number(computeMileageWalletsAsOf(curCutoff, ufFn).includedEvalKrw) || 0) : 0;
         const prevMil = typeof computeMileageWalletsAsOf === 'function' ? Math.round(Number(computeMileageWalletsAsOf(prevCutoff, ufFn).includedEvalKrw) || 0) : 0;
-        const curOther = Math.max(0, Math.round(curVal - curPp - curFx - curMil));
-        const prevOther = Math.max(0, Math.round(prevVal - prevPp - prevFx - prevMil));
+        const curRec = typeof computeLinkedCashAccountsAsOf === 'function' ? Math.round(Number(computeLinkedCashAccountsAsOf(curCutoff, ufFn).receivableTotal) || 0) : 0;
+        const prevRec = typeof computeLinkedCashAccountsAsOf === 'function' ? Math.round(Number(computeLinkedCashAccountsAsOf(prevCutoff, ufFn).receivableTotal) || 0) : 0;
+        const curOther = Math.max(0, Math.round(curVal - curPp - curFx - curMil - curRec));
+        const prevOther = Math.max(0, Math.round(prevVal - prevPp - prevFx - prevMil - prevRec));
 
         const etcMovers = [
           { name: '상품권·포인트', cur: curPp, diff: curPp - prevPp },
+          { name: '미수금', cur: curRec, diff: curRec - prevRec },
           { name: '외화 지갑', cur: curFx, diff: curFx - prevFx },
           { name: '항공사 마일리지', cur: curMil, diff: curMil - prevMil },
           { name: '기타 실물/자산', cur: curOther, diff: curOther - prevOther }
@@ -4713,7 +4717,48 @@ function renderEtcAssetDetailSection(cat, catId) {
     `;
   }).join('');
 
+  // Receivable accounts summary for Dashboard 대체/기타자산 modal (v38.20.3)
+  const recCashData = typeof computeLinkedCashAccountsAsOf === 'function'
+    ? computeLinkedCashAccountsAsOf(cutoffIso, ufFn)
+    : { receivableRowsMap: new Map(), receivableTotal: 0 };
+  const recRowsList = [...(recCashData.receivableRowsMap ? recCashData.receivableRowsMap.values() : [])]
+    .filter(r => (Number(r.balance) || 0) > 0 || (r.recentFlows && r.recentFlows.length > 0));
+  const recTotalAmt = Math.round(Number(recCashData.receivableTotal) || 0);
+  const recSectionHtml = recRowsList.length ? `
+    <div class="cl-dash-section" style="margin-bottom:12px;">
+      <div class="cl-dash-head">
+        <span>■ 미수금 현황 <span style="font-size:11px; color:#d97706; font-weight:700;">(유동성 제외 · 대체/기타자산 합산)</span></span>
+        <button type="button" class="btn-mini accent" id="jumpRecInvestModalBtn">미수금 관리 ▸</button>
+      </div>
+      <div class="detail-table-wrap" style="border:1px solid var(--border); border-radius:10px;">
+        <table class="detail-table" style="min-width:400px;">
+          <thead>
+            <tr>
+              <th>금융사 · 계좌</th>
+              <th>상태 / 기준</th>
+              <th>미수금 잔액</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${recRowsList.map(r => `
+              <tr>
+                <td class="td-main">${escHtml(r.bank)} · ${escHtml(r.account)}</td>
+                <td style="font-size:11px; color:var(--text-muted);">${escHtml(r.period || '미수금')}</td>
+                <td class="td-main" style="color:${r.balance > 0 ? '#d97706' : 'var(--text-muted)'};">${fmtNum(r.balance)}원</td>
+              </tr>
+            `).join('')}
+            <tr style="background:var(--surface-2); font-weight:800;">
+              <td class="td-main" colspan="2">미수금 합계 (${recRowsList.length}개 계좌)</td>
+              <td class="td-main" style="color:#d97706;">${fmtNum(recTotalAmt)}원</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  ` : '';
+
   extraEl.innerHTML = `
+    ${recSectionHtml}
     ${fxSectionHtml}
     ${milSectionHtml}
     <div class="cl-dash-section">
@@ -4750,7 +4795,7 @@ function renderEtcAssetDetailSection(cat, catId) {
     </div>
   `;
 
-  ['jumpFxInvestModalBtn', 'jumpMilInvestModalBtn', 'jumpEtcInvestModalBtn'].forEach(btnId => {
+  ['jumpRecInvestModalBtn', 'jumpFxInvestModalBtn', 'jumpMilInvestModalBtn', 'jumpEtcInvestModalBtn'].forEach(btnId => {
     const jBtn = document.getElementById(btnId);
     if (jBtn) {
       jBtn.addEventListener('click', () => {

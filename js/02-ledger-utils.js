@@ -298,7 +298,7 @@ function computeDepositContractsAsOf(cutoffIso, filterUserFn = null, opts = {}) 
   const passUser = (u) => typeof filterUserFn === 'function' ? filterUserFn(u || primaryUser) : true;
 
   const depTxs = (state.assetTransactions || []).filter(tx => {
-    if (!tx || tx.isBalanceSnapshot || tx.isPrepaidSnapshot || tx.isCardBillPayment || tx.isVoucherRedeem || tx.isMileageTx || tx.isUserSettlement) return false;
+    if (!tx || tx.isBalanceSnapshot || tx.isPrepaidSnapshot || tx.isCardBillPayment || tx.isVoucherRedeem || tx.isMileageTx || tx.isUserSettlement || tx.isReceivableSettlementOut || tx.isReceivableSettlementIn) return false;
     const cat = String(tx.category || '').trim();
     if (!cat || /부동산|증권|연금/.test(cat) || !/예금|적금|예적금|청약/.test(cat)) return false;
     if (cutoffIso && tx.date && tx.date > cutoffIso) return false;
@@ -1510,7 +1510,7 @@ function computeSecuritiesCashByAccountAsOf(cutoffIso) {
     if (!tx || !tx.date || (cutoffIso && tx.date > cutoffIso)) return;
     if (tx.isCardBillPayment) {
       applyExt((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
-    } else if (tx.isUserSettlement) {
+    } else if (tx.isUserSettlement || tx.isReceivableSettlementIn) {
       applyExt((tx.bank || '').trim(), (tx.account || '').trim(), Math.abs(Number(tx.amount) || 0));
     }
   });
@@ -1754,7 +1754,7 @@ function recomputeSecuritiesFromLedger() {
     if (!tx || !tx.date || tx.date > cutoffIso) return;
     if (tx.isCardBillPayment) {
       applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
-    } else if (tx.isUserSettlement) {
+    } else if (tx.isUserSettlement || tx.isReceivableSettlementIn) {
       applyExternalFlowToSecCash((tx.bank || '').trim(), (tx.account || '').trim(), Math.abs(Number(tx.amount) || 0));
     }
   });
@@ -3481,17 +3481,128 @@ function isRegisteredSecuritiesAcct(bank, account) {
   return (state.investAccounts || []).some(ia => ia.institution === b && ia.account === a);
 }
 
-function getRegisteredLiquidAccounts(includeSecCma = false) {
+/* ================= RECEIVABLE ACCOUNT ENGINE (v38.20.3) ================= */
+function isReceivableAccount(bank, account) {
+  const b = String(bank || '').trim();
+  const a = String(account || '').trim();
+  if (!b || !a) return false;
+  for (const inst of (state.accountHierarchy || [])) {
+    if (!inst || inst.isCardCompany || String(inst.name || '').trim() !== b) continue;
+    for (const prod of (inst.products || [])) {
+      for (const acc of (prod.accounts || [])) {
+        if (acc && String(acc.name || '').trim() === a && !!acc.isReceivable) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function getRegisteredReceivableAccounts() {
   const list = [];
   const seen = new Set();
-  const pushAcct = (bank, account, isSec = false) => {
+  (state.accountHierarchy || []).forEach(inst => {
+    if (!inst || inst.isCardCompany) return;
+    const b = String(inst.name || '').trim();
+    (inst.products || []).forEach(prod => {
+      (prod.accounts || []).forEach(acc => {
+        if (!acc || !acc.isReceivable) return;
+        const a = String(acc.name || '').trim();
+        if (!b || !a) return;
+        const k = `${b}|${a}`;
+        if (seen.has(k)) return;
+        seen.add(k);
+        list.push({ bank: b, account: a, isSecurities: false, isReceivable: true });
+      });
+    });
+  });
+  return list;
+}
+
+function saveReceivableSettlement({ bank, account, date, targetBank, targetAccount, amount, memo = '' }) {
+  const amt = Math.round(Math.max(0, Number(amount) || 0));
+  const rb = String(bank || '').trim();
+  const ra = String(account || '').trim();
+  const tb = String(targetBank || '').trim();
+  const ta = String(targetAccount || '').trim();
+  if (!rb || !ra || !tb || !ta || !(amt > 0)) return null;
+  if (rb === tb && ra === ta) return null;
+  if (!Array.isArray(state.assetTransactions)) state.assetTransactions = [];
+  const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
+  const dt = date || getTodayISO();
+  const nowTs = Date.now();
+  const pairId = `recsettle_${nowTs}_${Math.random().toString(36).slice(2, 6)}`;
+  const userMemo = String(memo || '').trim();
+
+  // 1) 미수금 계좌 차감 (dispose)
+  state.assetTransactions.push({
+    id: `atx_rso_${nowTs}_${Math.random().toString(36).slice(2, 5)}`,
+    action: 'dispose',
+    date: dt,
+    owner: primaryUser,
+    category: '유동성 (입출금/CMA)',
+    bank: rb,
+    account: ra,
+    itemName: ra,
+    amount: amt,
+    rate: 0,
+    isReceivableSettlementOut: true,
+    settlementPairId: pairId,
+    receivableTargetBank: tb,
+    receivableTargetAccount: ta,
+    memo: userMemo || `미수금 정산 회수 → ${tb} ${ta}`,
+    createdAt: nowTs
+  });
+
+  // 2) 실제 입출금/CMA 계좌 입금 (acquire · 소득 미포함)
+  state.assetTransactions.push({
+    id: `atx_rsi_${nowTs}_${Math.random().toString(36).slice(2, 5)}`,
+    action: 'acquire',
+    date: dt,
+    owner: primaryUser,
+    category: '유동성 (입출금/CMA)',
+    bank: tb,
+    account: ta,
+    itemName: ta,
+    amount: amt,
+    rate: 0,
+    isReceivableSettlementIn: true,
+    settlementPairId: pairId,
+    receivableFromBank: rb,
+    receivableFromAccount: ra,
+    memo: userMemo || `미수금 정산 입금 (${rb} ${ra})`,
+    createdAt: nowTs + 1
+  });
+
+  recomputeAllDerivedLedgers();
+  saveState();
+  return pairId;
+}
+
+function deleteReceivableSettlement(pairId) {
+  if (!pairId || !Array.isArray(state.assetTransactions)) return false;
+  const before = state.assetTransactions.length;
+  state.assetTransactions = state.assetTransactions.filter(tx => !(tx && tx.settlementPairId === pairId));
+  if (state.assetTransactions.length !== before) {
+    recomputeAllDerivedLedgers();
+    saveState();
+    return true;
+  }
+  return false;
+}
+
+function getRegisteredLiquidAccounts(includeSecCma = false, includeReceivable = false) {
+  const list = [];
+  const seen = new Set();
+  const pushAcct = (bank, account, isSec = false, isRec = false) => {
     const b = String(bank || '').trim();
     const a = String(account || '').trim();
     if (!b || !a) return;
+    const recFlag = !!isRec || isReceivableAccount(b, a);
+    if (recFlag && !includeReceivable) return;
     const k = `${b}|${a}`;
     if (seen.has(k)) return;
     seen.add(k);
-    list.push({ bank: b, account: a, isSecurities: !!isSec });
+    list.push({ bank: b, account: a, isSecurities: !!isSec, isReceivable: recFlag });
   };
 
   const exclRe = /외화|예적금|정기예금|적금|청약|대출|ISA|연금|IRP|펀드|금현물|KRX\s*금|보증금|사인간/i;
@@ -3503,22 +3614,27 @@ function getRegisteredLiquidAccounts(includeSecCma = false) {
     (inst.products || []).forEach(prod => {
       const tagsStr = typeof normalizeHashtags === 'function' ? normalizeHashtags(prod.hashtags).join(' ') : '';
       const pName = String(prod.name || '');
-      if (exclRe.test(tagsStr) || exclRe.test(pName)) return;
       const prodIsLiq = liqProdRe.test(tagsStr) || liqProdRe.test(pName);
       (prod.accounts || []).forEach(acc => {
         const aName = String(acc.name || '').trim();
-        if (!aName || exclRe.test(aName)) return;
+        if (!aName) return;
+        const isRec = !!acc.isReceivable;
+        if (isRec) {
+          if (includeReceivable) pushAcct(inst.name, aName, false, true);
+          return;
+        }
+        if (exclRe.test(tagsStr) || exclRe.test(pName) || exclRe.test(aName)) return;
         const isSec = !!acc.isSecurities || isRegisteredSecuritiesAcct(inst.name, aName);
         if (isSec && !includeSecCma) return;
         if (prodIsLiq || liqAccRe.test(aName)) {
-          pushAcct(inst.name, aName, isSec);
+          pushAcct(inst.name, aName, isSec, false);
         }
       });
     });
   });
 
   // Always include 현금
-  pushAcct('현금', '현금', false);
+  pushAcct('현금', '현금', false, false);
 
   // Include any cash accounts already present in assetTransactions
   (state.assetTransactions || []).forEach(tx => {
@@ -3528,7 +3644,7 @@ function getRegisteredLiquidAccounts(includeSecCma = false) {
     const a = (tx.account || '기본 계좌').trim();
     const isSec = isRegisteredSecuritiesAcct(b, a);
     if (isSec && !includeSecCma) return;
-    pushAcct(b, a, isSec);
+    pushAcct(b, a, isSec, false);
   });
 
   return list;
@@ -4070,7 +4186,9 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
   });
 
   const rowsMap = new Map();
+  const receivableRowsMap = new Map();
   let hasAny = false;
+  let hasReceivable = false;
 
   acctTxsMap.forEach((txList, acctKey) => {
     const sorted = txList.slice().sort((a, b) =>
@@ -4088,7 +4206,7 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
       if (tx.isBalanceSnapshot) latestSnap = tx;
       if (!earliestAcq && (tx.action || 'acquire') === 'acquire') earliestAcq = tx;
       if (Number(tx.rate) > 0) latestRate = Number(tx.rate);
-      if (tx.itemName && !tx.isCardBillPayment && !tx.isUserSettlement) latestProd = tx.itemName.trim();
+      if (tx.itemName && !tx.isCardBillPayment && !tx.isUserSettlement && !tx.isReceivableSettlementOut && !tx.isReceivableSettlementIn) latestProd = tx.itemName.trim();
       if (tx.id) latestSourceId = tx.id;
     });
 
@@ -4117,8 +4235,10 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
           date: tx.date,
           createdAt: Number(tx.createdAt) || 0,
           delta: dir * amt,
-          kind: tx.isCardBillPayment ? 'card_bill' : (dir > 0 ? 'asset_in' : 'asset_out'),
-          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : (tx.isUserSettlement ? `정산입금 (${tx.settlementUser} ${tx.settlementYM})` : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금')))
+          id: tx.id || '',
+          settlementPairId: tx.settlementPairId || '',
+          kind: tx.isCardBillPayment ? 'card_bill' : (tx.isReceivableSettlementOut ? 'receivable_settle_out' : (tx.isReceivableSettlementIn ? 'receivable_settle_in' : (dir > 0 ? 'asset_in' : 'asset_out'))),
+          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : (tx.isUserSettlement ? `정산입금 (${tx.settlementUser} ${tx.settlementYM})` : (tx.isReceivableSettlementOut ? `정산회수 → ${tx.receivableTargetBank || ''} ${tx.receivableTargetAccount || ''}`.trim() : (tx.isReceivableSettlementIn ? `미수금 정산입금 (${tx.receivableFromBank || ''} ${tx.receivableFromAccount || ''})`.trim() : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금')))))
         });
       });
     } else {
@@ -4129,8 +4249,10 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
           date: tx.date || '',
           createdAt: Number(tx.createdAt) || 0,
           delta: dir * amt,
-          kind: tx.isCardBillPayment ? 'card_bill' : (dir > 0 ? 'asset_in' : 'asset_out'),
-          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : (tx.isUserSettlement ? `정산입금 (${tx.settlementUser} ${tx.settlementYM})` : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금')))
+          id: tx.id || '',
+          settlementPairId: tx.settlementPairId || '',
+          kind: tx.isCardBillPayment ? 'card_bill' : (tx.isReceivableSettlementOut ? 'receivable_settle_out' : (tx.isReceivableSettlementIn ? 'receivable_settle_in' : (dir > 0 ? 'asset_in' : 'asset_out'))),
+          label: tx.isCardBillPayment ? `카드대금 (${tx.cardInst} ${tx.billYM})` : (tx.isUserSettlement ? `정산입금 (${tx.settlementUser} ${tx.settlementYM})` : (tx.isReceivableSettlementOut ? `정산회수 → ${tx.receivableTargetBank || ''} ${tx.receivableTargetAccount || ''}`.trim() : (tx.isReceivableSettlementIn ? `미수금 정산입금 (${tx.receivableFromBank || ''} ${tx.receivableFromAccount || ''})`.trim() : ((tx.memo || '').trim() || (dir > 0 ? '잔고 입금' : '잔고 출금')))))
         });
       });
     }
@@ -4319,10 +4441,10 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
       }
     });
 
-    hasAny = true;
+    const isRecAcct = isReceivableAccount(bank, acct);
     const roundedBal = Math.round(curBal);
     const hasOnlyManualDisposeZero = !hasSnapshot && linkedCount === 0 && roundedBal <= 0;
-    rowsMap.set(acctKey, {
+    const rowObj = {
       sourceAssetTxId: latestSourceId,
       institution: bank,
       bank,
@@ -4336,17 +4458,25 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
       endDate: '',
       depositType: 'deposit',
       taxType: 'normal',
-      period: anchorDate ? `기준 ${anchorDate.slice(2).replace(/-/g, '.')}${linkedCount > 0 ? ` · 연동 ${linkedCount}건` : ''}` : '입출금',
+      period: anchorDate ? `기준 ${anchorDate.slice(2).replace(/-/g, '.')}${linkedCount > 0 ? ` · 연동 ${linkedCount}건` : ''}` : (isRecAcct ? '미수금' : '입출금'),
       rate: latestRate,
       balance: roundedBal,
       origPrincipal: Math.max(0, roundedBal),
       linkedIn: Math.round(linkedIn),
       linkedOut: Math.round(linkedOut),
       linkedCount,
-      recentFlows: events.slice().reverse().slice(0, 10),
-      isDisposed: hasOnlyManualDisposeZero,
-      disposeLabel: hasOnlyManualDisposeZero ? '처분완료' : ''
-    });
+      recentFlows: events.slice().reverse().slice(0, 20),
+      isReceivable: isRecAcct,
+      isDisposed: isRecAcct ? false : hasOnlyManualDisposeZero,
+      disposeLabel: isRecAcct ? (roundedBal <= 0 ? '정산완료' : '') : (hasOnlyManualDisposeZero ? '처분완료' : '')
+    };
+    if (isRecAcct) {
+      hasReceivable = true;
+      receivableRowsMap.set(acctKey, rowObj);
+    } else {
+      hasAny = true;
+      rowsMap.set(acctKey, rowObj);
+    }
   });
 
   // v38.00: 증권 CMA 계좌 예수금을 유동성(입출금/CMA)으로 자동 연동 합산 (증권 총액에서는 제외)
@@ -4394,8 +4524,19 @@ function computeLinkedCashAccountsAsOf(cutoffIso, filterUserFn = null) {
   rowsMap.forEach(r => {
     if (!r.isDisposed && r.balance > 0) total += r.balance;
   });
+  let receivableTotal = 0;
+  receivableRowsMap.forEach(r => {
+    if (!r.isDisposed && r.balance > 0) receivableTotal += r.balance;
+  });
 
-  return { rowsMap, total: Math.round(total), hasAny };
+  return {
+    rowsMap,
+    total: Math.round(total),
+    hasAny,
+    receivableRowsMap,
+    receivableTotal: Math.round(receivableTotal),
+    hasReceivable
+  };
 }
 
 function getLiveCashBalanceForAccount(bank, account) {
@@ -4409,8 +4550,8 @@ function getLiveCashBalanceForAccount(bank, account) {
     return meta ? { balance: Math.round(Number(meta.cash) || 0), isSecurities: true } : null;
   }
   const res = computeLinkedCashAccountsAsOf(getActiveCutoffDateISO(), null);
-  const row = res.rowsMap.get(`${b}|${a}`);
-  return row ? { balance: row.balance, isSecurities: false, anchorDate: row.anchorDate } : null;
+  const row = res.rowsMap.get(`${b}|${a}`) || (res.receivableRowsMap && res.receivableRowsMap.get(`${b}|${a}`));
+  return row ? { balance: row.balance, isSecurities: false, isReceivable: !!row.isReceivable, anchorDate: row.anchorDate } : null;
 }
 
 
@@ -4424,7 +4565,7 @@ function getPrepaidGroupNamesSet() {
   const etcCat = getEtcAssetCategoryObj();
   ((etcCat && etcCat.subcategories) || []).forEach(sub => {
     const nm = String(sub && sub.name || '').trim();
-    if (nm && !/마일리지/i.test(nm) && !(typeof isInvestmentEtcSubName === 'function' ? isInvestmentEtcSubName(nm) : /금현물|디지털자산|가상자산|코인/i.test(nm))) {
+    if (nm && !/마일리지|미수금/i.test(nm) && !(typeof isInvestmentEtcSubName === 'function' ? isInvestmentEtcSubName(nm) : /금현물|디지털자산|가상자산|코인/i.test(nm))) {
       names.add(nm);
     }
   });
@@ -4465,7 +4606,7 @@ function getPrepaidCatalog() {
   let pointSub = '포인트';
   ((etcCat && etcCat.subcategories) || []).forEach(sub => {
     const g = String(sub && sub.name || '').trim();
-    if (!g || (typeof isInvestmentEtcSubName === 'function' ? isInvestmentEtcSubName(g) : /금현물|디지털자산|가상자산|코인/i.test(g))) return;
+    if (!g || /미수금/i.test(g) || (typeof isInvestmentEtcSubName === 'function' ? isInvestmentEtcSubName(g) : /금현물|디지털자산|가상자산|코인/i.test(g))) return;
     const isPt = /포인트/.test(g);
     if (isPt) pointSub = g;
     const subItems = Array.isArray(sub.items) ? sub.items : [];
@@ -5103,10 +5244,11 @@ function recomputeNonSecAssetDetails() {
     depGrp.items = depState.activeItems;
     depGrp.disposedItems = depState.disposedItems;
   }
+  const linkedCashSnapshot = computeLinkedCashAccountsAsOf(cutoffIso, null);
   if (cashGrp) {
-    const linkedCash = computeLinkedCashAccountsAsOf(cutoffIso, null);
-    cashGrp.items = [...linkedCash.rowsMap.values()].filter(it => !it.isDisposed);
-    cashGrp.disposedItems = [...linkedCash.rowsMap.values()].filter(it => it.isDisposed);
+    cashGrp.items = [...linkedCashSnapshot.rowsMap.values()].filter(it => !it.isDisposed);
+    cashGrp.disposedItems = [...linkedCashSnapshot.rowsMap.values()].filter(it => it.isDisposed);
+    cashGrp.receivableItems = linkedCashSnapshot.receivableRowsMap ? [...linkedCashSnapshot.receivableRowsMap.values()] : [];
   }
   if (etcGrp) {
     const prepaid = computePrepaidAssetAccountsAsOf(cutoffIso, null);
@@ -5138,6 +5280,8 @@ function recomputeNonSecAssetDetails() {
       includeInNetWorth: milData.includeInNetWorth,
       hasAny: milData.hasAny
     };
+    etcGrp.receivableItems = linkedCashSnapshot.receivableRowsMap ? [...linkedCashSnapshot.receivableRowsMap.values()] : [];
+    etcGrp.receivableTotal = Math.round(Number(linkedCashSnapshot.receivableTotal) || 0);
   }
 
   // Sync active deposit/cash/etc totals to Dashboard for current YM
@@ -5148,7 +5292,8 @@ function recomputeNonSecAssetDetails() {
     const hasPrepaid = grp.type === 'etc' && ((grp.prepaidItems && grp.prepaidItems.length > 0) || (grp.prepaidTotalStats && grp.prepaidTotalStats.balance > 0));
     const hasFx = grp.type === 'etc' && ((grp.fxItems && grp.fxItems.length > 0) || (grp.fxTotalStats && grp.fxTotalStats.hasAny));
     const hasMileage = grp.type === 'etc' && ((grp.mileageItems && grp.mileageItems.length > 0) || (grp.mileageTotalStats && grp.mileageTotalStats.hasAny));
-    if (cat && (grp.items.length || (grp.disposedItems && grp.disposedItems.length) || hasPrepaid || hasFx || hasMileage)) {
+    const hasReceivableEtc = grp.type === 'etc' && ((grp.receivableItems && grp.receivableItems.length > 0) || (Number(grp.receivableTotal) || 0) > 0);
+    if (cat && (grp.items.length || (grp.disposedItems && grp.disposedItems.length) || hasPrepaid || hasFx || hasMileage || hasReceivableEtc)) {
       cat.history = cat.history || {};
       cat.history[curKey] = calcAssetGroupTotal(grp);
     }
@@ -6234,7 +6379,7 @@ function computeSecAndPenTotalsAsOf(cutoffIso, priceMap) {
     if (!tx || !tx.date || tx.date > cutoffIso) return;
     if (tx.isCardBillPayment) {
       addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), -(Number(tx.amount) || 0));
-    } else if (tx.isUserSettlement) {
+    } else if (tx.isUserSettlement || tx.isReceivableSettlementIn) {
       addSecCashAsOf((tx.bank || '').trim(), (tx.account || '').trim(), Math.abs(Number(tx.amount) || 0));
     }
   });
@@ -6359,7 +6504,7 @@ function computeNonSecAssetTotalsAsOf(cutoffIso) {
   return {
     ast_dep: { val: depAsOf.totalActiveBalance, has: depAsOf.hasAny },
     ast_cash: { val: linkedCashAsOf.total, has: linkedCashAsOf.hasAny },
-    ast_etc: { val: sumMap(etcMap) + prepaidAsOf.total + (fxAsOf.totalEvalKrw || 0) + (milAsOf.includedEvalKrw || 0), has: hasEtc || prepaidAsOf.hasAny || fxAsOf.hasAny || milAsOf.hasAny }
+    ast_etc: { val: sumMap(etcMap) + prepaidAsOf.total + (fxAsOf.totalEvalKrw || 0) + (milAsOf.includedEvalKrw || 0) + (linkedCashAsOf.receivableTotal || 0), has: hasEtc || prepaidAsOf.hasAny || fxAsOf.hasAny || milAsOf.hasAny || !!linkedCashAsOf.hasReceivable }
   };
 }
 

@@ -149,7 +149,10 @@ function calcAssetGroupTotal(group) {
   const mileageSum = group.type === 'etc'
     ? Math.max(0, Number(group.mileageTotalStats && group.mileageTotalStats.includedEvalKrw) || 0)
     : 0;
-  return stockSum + cashSum + npsSum + prepaidSum + fxSum + mileageSum;
+  const receivableSum = group.type === 'etc'
+    ? (group.receivableItems || []).reduce((s, it) => s + (!it.isDisposed && Number(it.balance) > 0 ? Math.round(Number(it.balance) || 0) : 0), 0)
+    : 0;
+  return stockSum + cashSum + npsSum + prepaidSum + fxSum + mileageSum + receivableSum;
 }
 
 function getDefaultTaxCategoryRules() {
@@ -935,7 +938,7 @@ function ensureCashAndTransferPaymentMethods(targetState = state) {
       const prodIsLiq = liqProdRe.test(tagsStr) || liqProdRe.test(pName);
       (prod.accounts || []).forEach(acc => {
         const aName = String(acc.name || '').trim();
-        if (!aName || exclRe.test(aName)) return;
+        if (!aName || exclRe.test(aName) || acc.isReceivable) return;
         if (prodIsLiq || liqAccRe.test(aName)) {
           addNonCardEntry(inst.name, '계좌이체', aName, `pay_tr_${inst.id || inst.name}`);
           syncedTransferCount++;
@@ -955,7 +958,7 @@ function ensureCashAndTransferPaymentMethods(targetState = state) {
   let hasPointSub = false;
   etcSubs.forEach(sub => {
     const sName = String(sub && sub.name || '').trim();
-    if (!sName || isInvestmentEtcSubName(sName) || /마일리지/i.test(sName)) return;
+    if (!sName || isInvestmentEtcSubName(sName) || /마일리지|미수금/i.test(sName)) return;
     const isPointSub = /포인트/.test(sName);
     if (isPointSub) {
       hasPointSub = true;
@@ -1218,7 +1221,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v38.20.2'
+        appVersion: 'v38.20.3'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);

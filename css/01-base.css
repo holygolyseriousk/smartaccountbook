@@ -1209,3 +1209,30 @@ body.mobile-simple-mode #monthEndBtn {
   margin-right: 3px;
   vertical-align: -0.5px;
 }
+
+
+/* ================= v38.20.3: 미수금 계좌 배지 & 카드 ================= */
+.auto-class-pill.receivable {
+  background: rgba(217, 119, 6, 0.14);
+  color: #d97706;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+}
+.receivable-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.receivable-acct-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid #d97706;
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+.receivable-acct-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
