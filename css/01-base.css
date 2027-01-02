@@ -540,9 +540,10 @@
   color: #fff;
 }
 
-/* 스마트폰 심플 모드 활성화 시 하단 내비 순서 재배치: 입력(1) · 현황(2) · 현금흐름(3) · 계좌·카드(4) · 설정(5) */
+/* 스마트폰 심플 모드 활성화 시 하단 내비 순서 재배치: 입력(1) · 대시보드(2) · 현금흐름(3) · 계좌·카드(4) · 설정(5) */
 body.mobile-simple-mode .bottom-nav {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
 }
 body.mobile-simple-mode .bottom-nav .nav-btn[data-tab="input"]     { order: 1; }
 body.mobile-simple-mode .bottom-nav .nav-btn[data-tab="dashboard"] { order: 2; }

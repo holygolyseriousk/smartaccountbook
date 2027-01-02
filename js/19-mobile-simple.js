@@ -69,7 +69,7 @@ function isMobileSimpleMode() {
 
 function syncNavLabelsForScreenMode(isSimple) {
   const labels = isSimple
-    ? { input: '입력', dashboard: '현황', expense: '현금흐름', invest: '계좌·카드', settings: '설정' }
+    ? { input: '입력', dashboard: '대시보드', expense: '현금흐름', invest: '계좌·카드', settings: '설정' }
     : { dashboard: '대시보드', expense: '수지분석', invest: '투자분석', input: '입력', settings: '설정' };
   document.querySelectorAll('.bottom-nav .nav-btn').forEach(btn => {
     const tab = btn.dataset.tab;
@@ -147,7 +147,7 @@ function renderScreenModeSettingsCard() {
         <button type="button" data-sm-pref="detail" class="${pref === 'detail' ? 'active' : ''}">상세 (태블릿·PC)</button>
       </div>
       <span style="font-size:10.5px; color:var(--text-muted);">
-        심플: 입력(첫화면) · 현황 · 현금흐름 캘린더 · 계좌·카드 드릴다운
+        심플: 입력(첫화면) · 대시보드 · 현금흐름 캘린더 · 계좌·카드 드릴다운
       </span>
     </div>
   `;
