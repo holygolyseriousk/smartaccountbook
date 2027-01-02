@@ -2179,6 +2179,11 @@ function renderExpRecentLogs() {
   const sevenIso = `${sevenDaysAgo.getFullYear()}-${pad2(sevenDaysAgo.getMonth() + 1)}-${pad2(sevenDaysAgo.getDate())}`;
 
   let list = (state.expenseTransactions || []).slice();
+  if (typeof isMobileSimpleMode === 'function' && isMobileSimpleMode() && fDateMode === 'all') {
+    const cut3m = new Date(today.getFullYear(), today.getMonth() - 3, today.getDate());
+    const cut3mIso = `${cut3m.getFullYear()}-${pad2(cut3m.getMonth() + 1)}-${pad2(cut3m.getDate())}`;
+    list = list.filter(tx => (tx.date || '') >= cut3mIso);
+  }
   if (fCat !== 'ALL') list = list.filter(tx => tx.cat1 === fCat);
   if (fPayType !== 'ALL') list = list.filter(tx => tx.payType === fPayType);
   if (fPayInst !== 'ALL') list = list.filter(tx => tx.payInst === fPayInst);

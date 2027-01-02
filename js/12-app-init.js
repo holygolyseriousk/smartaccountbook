@@ -72,6 +72,7 @@ function renderAll() {
   syncInputCategories();
   renderLogs();
   renderSettings();
+  if (typeof renderMobileSimpleViews === 'function') renderMobileSimpleViews();
 }
 
 function bindStorageManagementButtons() {
@@ -202,6 +203,7 @@ async function bootApp() {
   recomputeAllDerivedLedgers();
   if (dateSyncedOnBoot && typeof saveState === 'function') saveState();
   renderAll();
+  if (typeof initMobileSimpleModeOnBoot === 'function') initMobileSimpleModeOnBoot();
   updateExpInstallmentLock();
   updateExpBenefitAndPreview();
   updateIncPreview();

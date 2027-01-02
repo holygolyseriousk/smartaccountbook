@@ -1,5 +1,5 @@
 /* Service Worker — Network-First (개발/배포 즉시 반영 + 오프라인 폴백) */
-const CACHE_NAME = 'smartview-v38-cache-05';
+const CACHE_NAME = 'smartview-v38-cache-06';
 const ASSETS = [
   "./",
   "./index.html",
@@ -28,7 +28,8 @@ const ASSETS = [
   "./js/15-fire-insights.js",
   "./js/16-crypto-vault.js",
   "./js/17-ai-advisor.js",
-  "./js/18-rebalance.js"
+  "./js/18-rebalance.js",
+  "./js/19-mobile-simple.js"
 ];
 
 self.addEventListener('install', event => {
