@@ -8,6 +8,7 @@ function computeFilteredPaymentStats(y, m, prev, next) {
   const curKey = ymKey(y, m);
   const nextKey = ymKey(next.y, next.m);
   const yearPrefix = `${y}-`;
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : `${y}-${pad2(m)}-31`;
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
   const prodStats = new Map();
 
@@ -22,9 +23,10 @@ function computeFilteredPaymentStats(y, m, prev, next) {
   (state.expenseTransactions || []).forEach(tx => {
     if (!isUserSelected(tx.user || primaryUser)) return;
     if (!tx.date || !tx.payInst || !tx.payType || !tx.payProd) return;
+    if (tx.date > cutoffIso) return;
     const entry = getEntry(tx.payInst, tx.payType, tx.payProd);
     const eff = typeof getExpenseMonthlyEffects === 'function'
-      ? getExpenseMonthlyEffects(tx)
+      ? getExpenseMonthlyEffects(tx, cutoffIso)
       : { catByYM: {}, billByYM: {}, perfByYM: {}, benByYM: {} };
 
     if (eff.billByYM[prevKey]) entry.prev += eff.billByYM[prevKey];
@@ -41,7 +43,7 @@ function computeFilteredPaymentStats(y, m, prev, next) {
     } else if (tx.isVoucherCharge) {
       const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false, cancelYM: '', cancelAmount: 0 };
       if ((tx.date || '').slice(0, 7) === curKey) entry.curUsage += Math.max(0, Number(tx.netAmount) || 0);
-      if (cInfo.isCancelled && cInfo.cancelYM === curKey) entry.curUsage -= cInfo.cancelAmount;
+      if (cInfo.isCancelled && cInfo.cancelYM === curKey && (!cInfo.cancelDate || cInfo.cancelDate <= cutoffIso)) entry.curUsage -= cInfo.cancelAmount;
     }
     if (eff.perfByYM[prevKey]) entry.prevPerf += eff.perfByYM[prevKey];
     if (eff.perfByYM[curKey])  entry.curPerf  += eff.perfByYM[curKey];
@@ -177,6 +179,7 @@ function renderIncomeSubAnalysis() {
       isFxCapGain: true
     }));
 
+  const incCutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : `${y}-${pad2(m)}-31`;
   const allIncTxs = [
     ...(state.incomeTransactions || []).map(t => ({ ...t, isVirtual: false })),
     ...(state.virtualIncomeTransactions || []).map(t => ({ ...t, isVirtual: true })),
@@ -185,7 +188,7 @@ function renderIncomeSubAnalysis() {
     ...secCapGainIncTxs,
     ...fxCapGainIncTxs,
     ...secPenPayoutIncTxs
-  ].filter(t => isUserSelected(t.user || primaryUser));
+  ].filter(t => isUserSelected(t.user || primaryUser) && (!t.date || t.date <= incCutoffIso));
 
   const totalIncCur = getFilteredSectionTotal('income', y, m);
   const totalIncPrev = getFilteredSectionTotal('income', prev.y, prev.m);
@@ -308,7 +311,7 @@ function renderIncomeSubAnalysis() {
     if ((cat.id === 'inc_3' || cat.name === '사업소득') && typeof getAllPendingLeaseCollections === 'function') {
       const { pending, curMonthAll } = getAllPendingLeaseCollections(y, m, ufActive ? isUserSelected : null);
       const ytdVatSum = (state.incomeTransactions || [])
-        .filter(t => t && t.sourceLeaseId && Number(t.leaseVatAmt) > 0 && (t.date || '').startsWith(yearPrefix) && (t.date || '').slice(0, 7) <= curKey && isUserSelected(t.user || primaryUser))
+        .filter(t => t && t.sourceLeaseId && Number(t.leaseVatAmt) > 0 && (t.date || '').startsWith(yearPrefix) && (t.date || '') <= incCutoffIso && isUserSelected(t.user || primaryUser))
         .reduce((s, t) => s + (Number(t.leaseVatAmt) || 0), 0);
       if (pending.length || curMonthAll.length || ytdVatSum > 0) {
         const pendingChips = pending.slice(0, 4).map(it => {
@@ -610,13 +613,17 @@ function collectYearEndTaxExpenseBuckets(targetYear, maxMonth, refAnnualSalary, 
     });
   };
 
+  const taxCutoffIso = (typeof getActiveCutoffDateISO === 'function' && Number(targetYear) === Number(state.currentYear) && Number(maxMonth) === Number(state.currentMonth))
+    ? getActiveCutoffDateISO()
+    : `${targetYear}-${pad2(maxMonth)}-31`;
   (state.expenseTransactions || []).forEach(tx => {
     if (tx.isVoucherCharge) return;
     if (!isUserSelected(tx.user || primaryUser)) return;
-    const tYM = (tx.date || '').slice(0, 7);
-    const inPayWindow = tYM.startsWith(yPrefix) && tYM <= cutoffYM;
+    const tDate = tx.date || '';
+    const inPayWindow = tDate.startsWith(yPrefix) && tDate <= taxCutoffIso;
     const cInfo = typeof getExpenseCancellationInfo === 'function' ? getExpenseCancellationInfo(tx) : { isCancelled: false };
-    const inCancelWindow = cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelYM.startsWith(yPrefix) && cInfo.cancelYM <= cutoffYM;
+    const cDate = cInfo.cancelDate || (cInfo.cancelYM ? `${cInfo.cancelYM}-01` : '');
+    const inCancelWindow = cInfo.isCancelled && cDate && cDate.startsWith(yPrefix) && cDate <= taxCutoffIso;
     if (!inPayWindow && !inCancelWindow) return;
 
     const amt = Number(tx.netAmount) || 0;
@@ -708,8 +715,11 @@ function calcPensionTaxSummaryForYear(penGroup, targetYear) {
 function aggregatePayrollForTaxYear(targetYear, maxMonth, primaryUser) {
   const yPrefix = `${targetYear}-`;
   const cutoffYM = ymKey(targetYear, maxMonth);
+  const payCutoffIso = (typeof getActiveCutoffDateISO === 'function' && Number(targetYear) === Number(state.currentYear) && Number(maxMonth) === Number(state.currentMonth))
+    ? getActiveCutoffDateISO()
+    : `${targetYear}-${pad2(maxMonth)}-31`;
   const recs = (state.payrollRecords || []).filter(p =>
-    (p.payYM || '').startsWith(yPrefix) && (p.payYM || '') <= cutoffYM && isUserSelected(p.user || primaryUser)
+    (p.payYM || '').startsWith(yPrefix) && (p.payYM || '') <= cutoffYM && (!p.payDate || p.payDate <= payCutoffIso) && isUserSelected(p.user || primaryUser)
   );
   let ytdTaxablePay = 0, ytdNonTaxablePay = 0, ytdGrossPay = 0;
   const ytdDed = { incomeTax: 0, localIncomeTax: 0, nationalPension: 0, healthInsurance: 0, longTermCare: 0, employmentInsurance: 0, other: 0 };
@@ -735,8 +745,8 @@ function aggregatePayrollForTaxYear(targetYear, maxMonth, primaryUser) {
     if (!v) return;
     const amt = Math.round(Number(v.amount) || 0);
     if (!(amt > 0)) return;
-    const vYM = String(v.date || '').slice(0, 7);
-    if (!vYM.startsWith(yPrefix) || vYM > cutoffYM) return;
+    const vDate = String(v.date || '');
+    if (!vDate.startsWith(yPrefix) || vDate > payCutoffIso) return;
     if (!isUserSelected(v.user || primaryUser)) return;
     ytdVolNps += amt;
     volNpsCount += 1;
@@ -3196,12 +3206,13 @@ function renderExpenseSubAnalysis() {
     userMap.set(u.name, { name: u.name, color: col, note: u.note || '', prevAmt: 0, curAmt: 0, ytdAmt: 0, curCount: 0, ytdCount: 0, curBenefit: 0, catSums: {} });
   });
 
+  const expUserCutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : `${y}-${pad2(m)}-31`;
   (state.expenseTransactions || []).forEach(tx => {
-    if (!tx || !tx.date) return;
+    if (!tx || !tx.date || tx.date > expUserCutoffIso) return;
     const uName = tx.user || '본인';
     const txYM = (tx.date || '').slice(0, 7);
     const eff = typeof getExpenseMonthlyEffects === 'function'
-      ? getExpenseMonthlyEffects(tx)
+      ? getExpenseMonthlyEffects(tx, expUserCutoffIso)
       : { catByYM: { [txYM]: Number(tx.netAmount) || 0 } };
     const catMap = eff.catByYM || {};
     const prevDelta = Number(catMap[prevYMKey]) || 0;

@@ -1912,9 +1912,11 @@ function getSecTxBadgeClass(tx) {
 */
 function getSecuritiesDividendMapByYM(filterUserFn = null) {
   const map = {};
+  const cutoffIso = getActiveCutoffDateISO();
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
   (state.secTransactions || []).forEach(tx => {
     if (tx.txType !== 'dividend') return;
+    if (tx.date && tx.date > cutoffIso) return;
     if (typeof filterUserFn === 'function' && !filterUserFn(tx.user || primaryUser)) return;
     const ym = (tx.date || '').slice(0, 7);
     if (!ym) return;
@@ -1935,9 +1937,11 @@ function recomputeSecuritiesDividendIncome() {
   const finIncCat = (state.categories.income || []).find(c => c.id === 'inc_2' || c.name === '금융소득');
   if (!finIncCat) return;
 
+  const cutoffIso = getActiveCutoffDateISO();
   const divByYM = getSecuritiesDividendMapByYM(null);
   const depIntByYM = {};
   (state.autoDepositInterestTxs || []).forEach(tx => {
+    if (tx.date && tx.date > cutoffIso) return;
     const ym = (tx.date || '').slice(0, 7);
     if (!ym) return;
     depIntByYM[ym] = (depIntByYM[ym] || 0) + (Number(tx.amount) || 0);
@@ -1945,6 +1949,7 @@ function recomputeSecuritiesDividendIncome() {
   const manualFinByYM = {};
   (state.incomeTransactions || []).forEach(tx => {
     if (tx.cat1 !== '금융소득') return;
+    if (tx.date && tx.date > cutoffIso) return;
     const ym = (tx.date || '').slice(0, 7);
     if (!ym) return;
     manualFinByYM[ym] = (manualFinByYM[ym] || 0) + (Number(tx.amount) || 0);
@@ -2120,9 +2125,11 @@ function recomputePensionPayoutIncome() {
   const penIncCat = (state.categories.income || []).find(c => c.id === 'inc_5' || c.name === '연금소득');
   if (!penIncCat) return;
 
+  const cutoffIso = getActiveCutoffDateISO();
   const secPayoutByYM = {};
   (state.secTransactions || []).forEach(tx => {
     if (!isPensionPayoutTx(tx)) return;
+    if (tx.date && tx.date > cutoffIso) return;
     const ym = (tx.date || '').slice(0, 7);
     if (!ym) return;
     const amt = Number(tx.amount) || 0;
@@ -2133,6 +2140,7 @@ function recomputePensionPayoutIncome() {
   const manualPenByYM = {};
   (state.incomeTransactions || []).forEach(tx => {
     if (tx.cat1 !== penIncCat.name && tx.cat1 !== '연금소득') return;
+    if (tx.date && tx.date > cutoffIso) return;
     const ym = (tx.date || '').slice(0, 7);
     if (!ym) return;
     manualPenByYM[ym] = (manualPenByYM[ym] || 0) + (Number(tx.amount) || 0);
@@ -2321,13 +2329,14 @@ function getExpenseBillingMonthOffset(tx) {
   return (tx && tx.payType === '신용카드') ? 1 : 0;
 }
 
-function getExpenseMonthlyEffects(tx) {
+function getExpenseMonthlyEffects(tx, cutoffIso = null) {
   const catByYM = {};
   const billByYM = {};
   const perfByYM = {};
   const billPerfByYM = {};
   const benByYM = {};
   if (!tx || !tx.date) return { catByYM, billByYM, perfByYM, billPerfByYM, benByYM };
+  if (cutoffIso && tx.date > cutoffIso) return { catByYM, billByYM, perfByYM, billPerfByYM, benByYM };
 
   const [ty, tm] = tx.date.split('-').map(Number);
   const txYM = ymKey(ty, tm);
@@ -2335,7 +2344,10 @@ function getExpenseMonthlyEffects(tx) {
   const instM = Math.max(1, Number(tx.installment) || 1);
   const perM = Math.round(net / instM);
   const ben = Math.max(0, Number(tx.benefit) || 0);
-  const cInfo = getExpenseCancellationInfo(tx);
+  const rawCInfo = getExpenseCancellationInfo(tx);
+  const cInfo = (cutoffIso && rawCInfo.isCancelled && rawCInfo.cancelDate && rawCInfo.cancelDate > cutoffIso)
+    ? { isCancelled: false, isFullCancel: false, isPartialCancel: false, cancelDate: '', cancelYM: '', cancelAmount: 0, cancelRatio: 0, cancelBenefit: 0 }
+    : rawCInfo;
   const billOffset = getExpenseBillingMonthOffset(tx);
 
   const addMap = (m, k, v) => {
@@ -2538,7 +2550,8 @@ function recomputeCardInstallmentDebt() {
   const cardDebtCat = (state.categories.debt || []).find(c => c.id === 'dbt_3' || c.name === '카드할부');
   if (!cardDebtCat) return;
 
-  const instTxs = (state.expenseTransactions || []).filter(tx => (Number(tx.installment) || 1) > 1);
+  const cutoffIso = getActiveCutoffDateISO();
+  const instTxs = (state.expenseTransactions || []).filter(tx => (Number(tx.installment) || 1) > 1 && (!tx.date || tx.date <= cutoffIso));
   const months = getLastNMonths(state.currentYear, state.currentMonth, 6);
   cardDebtCat.history = cardDebtCat.history || {};
 
@@ -2566,6 +2579,7 @@ function recomputePaymentCardHistoryFromLedger() {
   if (!expTxs.length) return;
 
   const curKey = ymKey(state.currentYear, state.currentMonth);
+  const cutoffIso = getActiveCutoffDateISO();
   const billByProd = new Map();
   const perfByProd = new Map();
   const billPerfByProd = new Map();
@@ -2573,9 +2587,10 @@ function recomputePaymentCardHistoryFromLedger() {
 
   expTxs.forEach(tx => {
     if (!tx || !tx.date || !tx.payInst || !tx.payType || !tx.payProd) return;
+    if (tx.date > cutoffIso) return;
     const pKey = `${tx.payInst}|${tx.payType}|${tx.payProd}`;
     const mKey = `${tx.payInst}|${tx.payType}`;
-    const eff = getExpenseMonthlyEffects(tx);
+    const eff = getExpenseMonthlyEffects(tx, cutoffIso);
 
     if (!billByProd.has(pKey)) billByProd.set(pKey, {});
     const bMap = billByProd.get(pKey);
@@ -2641,10 +2656,10 @@ function recomputeVirtualRentIncome() {
       && (Number(tx.amount) || 0) > 0
     );
 
+    const activeCutoffIso = getActiveCutoffDateISO();
     allDepositDebts.forEach(tx => {
       const act = tx.action || 'start';
-      const sYM = (tx.startDate || '').slice(0, 7);
-      if (sYM && sYM > activeCutoffYM) return;
+      if (tx.startDate && tx.startDate > activeCutoffIso) return;
 
       const delta = (act === 'repay' ? -1 : 1) * (Number(tx.amount) || 0);
       const rawProp = (tx.propertyName || '').trim();
@@ -3306,9 +3321,11 @@ function isTaxExemptInvestAccount(accInfo, tx = null) {
 
 function getSecuritiesCapitalGainMapByYM(filterUserFn = null) {
   const map = {};
+  const cutoffIso = getActiveCutoffDateISO();
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
   (state.secTransactions || []).forEach(tx => {
     if (tx.txType !== 'sell') return;
+    if (tx.date && tx.date > cutoffIso) return;
     const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
     if (isTaxExemptInvestAccount(accInfo, tx)) return;
     if (typeof filterUserFn === 'function' && !filterUserFn(tx.user || primaryUser)) return;
@@ -3327,9 +3344,11 @@ function recomputeSecuritiesCapitalGainIncome() {
 
   const capByYM = getSecuritiesCapitalGainMapByYM(null);
   const fxByYM = typeof getFxRealizedGainMapByYM === 'function' ? getFxRealizedGainMapByYM(null) : {};
+  const cutoffIso = getActiveCutoffDateISO();
   const manualCapByYM = {};
   (state.incomeTransactions || []).forEach(tx => {
     if (tx.cat1 !== '양도·기타소득') return;
+    if (tx.date && tx.date > cutoffIso) return;
     const ym = (tx.date || '').slice(0, 7);
     if (!ym) return;
     manualCapByYM[ym] = (manualCapByYM[ym] || 0) + (Number(tx.amount) || 0);
@@ -5825,12 +5844,14 @@ function ensurePayrollLinkedIncomeTransactions() {
 function recomputeCashIncomeAndExpenseFromLedger() {
   ensurePayrollLinkedIncomeTransactions();
   const curKey = ymKey(state.currentYear, state.currentMonth);
+  const cutoffIso = getActiveCutoffDateISO();
 
   // 1) Rebuild non-derived Income categories (근로소득, 연금소득, custom income cats) from incomeTransactions
   const incTxs = state.incomeTransactions || [];
   if (incTxs.length > 0) {
     const incByCatYM = {};
     incTxs.forEach(tx => {
+      if (tx.date && tx.date > cutoffIso) return;
       const catName = String(tx.cat1 || '').trim();
       const ym = (tx.date || '').slice(0, 7);
       if (!catName || !ym) return;
@@ -5883,6 +5904,7 @@ function recomputeCashIncomeAndExpenseFromLedger() {
     const expByCatYM = {};
     expTxs.forEach(tx => {
       if (tx.isVoucherCharge) return;
+      if (tx.date && tx.date > cutoffIso) return;
       const catName = String(tx.cat1 || '').trim();
       const ym = (tx.date || '').slice(0, 7);
       if (!catName || !ym) return;
@@ -5891,7 +5913,7 @@ function recomputeCashIncomeAndExpenseFromLedger() {
 
       if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
         const cInfo = getExpenseCancellationInfo(tx);
-        if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelAmount > 0) {
+        if (cInfo.isCancelled && cInfo.cancelYM && cInfo.cancelAmount > 0 && (!cInfo.cancelDate || cInfo.cancelDate <= cutoffIso)) {
           expByCatYM[catName][cInfo.cancelYM] = (expByCatYM[catName][cInfo.cancelYM] || 0) - cInfo.cancelAmount;
         }
       }
@@ -6707,11 +6729,33 @@ document.getElementById('todayMonthBtn').addEventListener('click', () => {
   state.currentYear = now.getFullYear();
   state.currentMonth = now.getMonth() + 1;
   state.currentDay = now.getDate();
+  try { if (typeof tempYear !== 'undefined') tempYear = state.currentYear; } catch (e) {}
+  try { if (typeof tempMonth !== 'undefined') tempMonth = state.currentMonth; } catch (e) {}
+  try { if (typeof tempDay !== 'undefined') tempDay = state.currentDay; } catch (e) {}
   recomputeAllDerivedLedgers();
   saveState();
   renderAll();
   showToast(`오늘 기준 당일(${state.currentYear}.${pad2(state.currentMonth)}.${pad2(state.currentDay)})로 이동했습니다.`);
 });
+
+const _monthEndBtnEl = document.getElementById('monthEndBtn');
+if (_monthEndBtnEl) {
+  _monthEndBtnEl.addEventListener('click', () => {
+    const y = Number(state.currentYear) || new Date().getFullYear();
+    const m = Number(state.currentMonth) || (new Date().getMonth() + 1);
+    const maxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+    state.currentYear = y;
+    state.currentMonth = m;
+    state.currentDay = maxD;
+    try { if (typeof tempYear !== 'undefined') tempYear = y; } catch (e) {}
+    try { if (typeof tempMonth !== 'undefined') tempMonth = m; } catch (e) {}
+    try { if (typeof tempDay !== 'undefined') tempDay = maxD; } catch (e) {}
+    recomputeAllDerivedLedgers();
+    saveState();
+    renderAll();
+    showToast(`월말예상 기준(${y}.${pad2(m)}.${pad2(maxD)})으로 변경했습니다.`);
+  });
+}
 
 function shiftHeaderMonthBy(deltaMonths) {
   const baseY = Number(state.currentYear) || new Date().getFullYear();
@@ -8868,7 +8912,7 @@ function getLiveFxWallet(bank, account) {
 }
 
 function getFxRealizedGainMapByYM(filterUserFn = null) {
-  const data = computeFxWalletsAsOf('9999-12-31', filterUserFn);
+  const data = computeFxWalletsAsOf(getActiveCutoffDateISO(), filterUserFn);
   const out = {};
   (data.realizedEvents || []).forEach(ev => {
     if (!ev.ym || !(ev.realizedGain > 0)) return;
@@ -8878,7 +8922,7 @@ function getFxRealizedGainMapByYM(filterUserFn = null) {
 }
 
 function getFxRealizedGainEvents(filterUserFn = null) {
-  const data = computeFxWalletsAsOf('9999-12-31', filterUserFn);
+  const data = computeFxWalletsAsOf(getActiveCutoffDateISO(), filterUserFn);
   return (data.realizedEvents || []).filter(ev => ev.realizedGain > 0);
 }
 

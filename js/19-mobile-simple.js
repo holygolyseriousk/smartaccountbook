@@ -200,10 +200,11 @@ function collectSimpleCardPerfData() {
         const curEv = typeof evalPerfTiers === 'function' ? evalPerfTiers(curPerf, tiers) : { hasTiers: false, pct: 100, tagCls: 'none', shortTag: '실적무관' };
         const tierStatus = typeof resolveCardTierStatus === 'function' ? resolveCardTierStatus(prod, y, m) : { label: '실적무관', cardTotalLimit: 0 };
 
-        // 당월 혜택 적용 내역 집계
+        // 당월 혜택 적용 내역 집계 (기준일 이하)
+        const _msCutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : `${y}-${pad2(m)}-31`;
         const benTxs = (state.expenseTransactions || []).filter(tx => {
           if (!tx || tx.isCancelled) return false;
-          if (!(tx.date || '').startsWith(curYM)) return false;
+          if (!(tx.date || '').startsWith(curYM) || (tx.date && tx.date > _msCutoffIso)) return false;
           return tx.payInst === inst.name && tx.payProd === prod.name && (Number(tx.benefit) || 0) > 0;
         });
         const totalBenefit = benTxs.reduce((s, t) => s + (Number(t.benefit) || 0), 0);

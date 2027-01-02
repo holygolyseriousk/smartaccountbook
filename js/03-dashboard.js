@@ -104,16 +104,19 @@ function getFilteredCatValue(secKey, cat, y, m) {
   const key = ymKey(y, m);
   const primaryUser = (state.users && state.users[0] && state.users[0].name) || '본인';
 
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : `${y}-${pad2(m)}-31`;
+
   if (secKey === 'expense') {
     return (state.expenseTransactions || []).reduce((sum, tx) => {
       if (tx.isVoucherCharge) return sum;
       if (tx.cat1 !== cat.name) return sum;
       if (!isUserSelected(tx.user || primaryUser)) return sum;
+      if (tx.date && tx.date > cutoffIso) return sum;
       let delta = 0;
       if ((tx.date || '').startsWith(key)) delta += (Number(tx.netAmount) || 0);
       if (tx.isCancelled && typeof getExpenseCancellationInfo === 'function') {
         const cInfo = getExpenseCancellationInfo(tx);
-        if (cInfo.isCancelled && cInfo.cancelYM === key) delta -= cInfo.cancelAmount;
+        if (cInfo.isCancelled && cInfo.cancelYM === key && (!cInfo.cancelDate || cInfo.cancelDate <= cutoffIso)) delta -= cInfo.cancelAmount;
       }
       return sum + delta;
     }, 0);
@@ -122,27 +125,27 @@ function getFilteredCatValue(secKey, cat, y, m) {
   if (secKey === 'income') {
     const cashSum = (state.incomeTransactions || []).reduce((sum, tx) => {
       if (tx.cat1 !== cat.name) return sum;
-      if (!(tx.date || '').startsWith(key)) return sum;
+      if (!(tx.date || '').startsWith(key) || (tx.date && tx.date > cutoffIso)) return sum;
       if (!isUserSelected(tx.user || primaryUser)) return sum;
       return sum + (Number(tx.amount) || 0);
     }, 0);
     const virtSum = (state.virtualIncomeTransactions || []).reduce((sum, tx) => {
       if (tx.cat1 !== cat.name) return sum;
-      if (!(tx.date || '').startsWith(key)) return sum;
+      if (!(tx.date || '').startsWith(key) || (tx.date && tx.date > cutoffIso)) return sum;
       if (!isUserSelected(tx.user || primaryUser)) return sum;
       return sum + (Number(tx.amount) || 0);
     }, 0);
     const divSum = (cat.id === 'inc_2' || cat.name === '금융소득')
       ? (state.secTransactions || []).reduce((sum, tx) => {
           if (tx.txType !== 'dividend') return sum;
-          if (!(tx.date || '').startsWith(key)) return sum;
+          if (!(tx.date || '').startsWith(key) || (tx.date && tx.date > cutoffIso)) return sum;
           if (!isUserSelected(tx.user || primaryUser)) return sum;
           return sum + (Number(tx.amount) || 0);
         }, 0)
       : 0;
     const depIntSum = (cat.id === 'inc_2' || cat.name === '금융소득')
       ? (state.autoDepositInterestTxs || []).reduce((sum, tx) => {
-          if (!(tx.date || '').startsWith(key)) return sum;
+          if (!(tx.date || '').startsWith(key) || (tx.date && tx.date > cutoffIso)) return sum;
           if (!isUserSelected(tx.user || primaryUser)) return sum;
           return sum + (Number(tx.amount) || 0);
         }, 0)
@@ -152,7 +155,7 @@ function getFilteredCatValue(secKey, cat, y, m) {
           if (tx.txType !== 'sell') return sum;
           const accInfo = (state.investAccounts || []).find(a => a.institution === tx.institution && a.account === tx.account);
           if (isTaxExemptInvestAccount(accInfo, tx)) return sum;
-          if (!(tx.date || '').startsWith(key)) return sum;
+          if (!(tx.date || '').startsWith(key) || (tx.date && tx.date > cutoffIso)) return sum;
           if (!isUserSelected(tx.user || primaryUser)) return sum;
           return sum + (Number(tx._realizedGain) || 0);
         }, 0))
@@ -163,7 +166,7 @@ function getFilteredCatValue(secKey, cat, y, m) {
     const penPayoutSum = (cat.id === 'inc_5' || cat.name === '연금소득')
       ? (state.secTransactions || []).reduce((sum, tx) => {
           if (!(typeof isPensionPayoutTx === 'function' && isPensionPayoutTx(tx))) return sum;
-          if (!(tx.date || '').startsWith(key)) return sum;
+          if (!(tx.date || '').startsWith(key) || (tx.date && tx.date > cutoffIso)) return sum;
           if (!isUserSelected(tx.user || primaryUser)) return sum;
           return sum + (Number(tx.amount) || 0);
         }, 0)
@@ -283,6 +286,13 @@ function renderDashboard() {
   document.getElementById('headerDateLabel').textContent = hdrDot;
   const ml = document.getElementById('inputMonthLabel');
   if (ml) ml.textContent = hdrDot;
+  const _tBtn = document.getElementById('todayMonthBtn');
+  const _meBtn = document.getElementById('monthEndBtn');
+  const _realTodayIso = typeof getTodayISO === 'function' ? getTodayISO() : '';
+  const _curMaxD = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+  const _curMonthEndIso = `${y}-${pad2(m)}-${pad2(_curMaxD)}`;
+  if (_tBtn) _tBtn.classList.toggle('is-active', !!_realTodayIso && hdrIso === _realTodayIso);
+  if (_meBtn) _meBtn.classList.toggle('is-active', hdrIso === _curMonthEndIso);
 
   const container = document.getElementById('dashboardContainer');
   container.innerHTML = '';
