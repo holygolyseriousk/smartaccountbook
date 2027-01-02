@@ -2,7 +2,8 @@
 
 const SCREEN_MODE_STORAGE_KEY = 'smartview_screen_mode_v1';
 let _msExpandedCardKeys = new Set();
-let _msExpandedAcctKeys = new Set();
+let _msExpandedInstKeys = new Set();
+let _msLastStockAccountsByKey = new Map();
 let _msBooted = false;
 
 function msEsc(s) {
@@ -176,10 +177,14 @@ function collectSimpleCardPerfData() {
   let nextTotalUse = 0;
   const cardRows = [];
 
-  (state.paymentMethods || []).forEach(pm => {
-    if (!pm || (pm.type !== '신용카드' && pm.type !== '체크카드')) return;
-    (pm.institutions || []).forEach(inst => {
-      (inst.products || []).forEach(prod => {
+  (state.paymentHierarchy || []).forEach(inst => {
+    if (!inst) return;
+    (inst.methods || []).forEach(meth => {
+      if (!meth) return;
+      const mName = String(meth.name || '');
+      const isCardMethod = meth.isCredit || /카드/.test(mName);
+      if (!isCardMethod) return;
+      (meth.products || []).forEach(prod => {
         if (!prod || prod.isHidden) return;
         const prevUse = typeof getHistoryValue === 'function' ? Math.round(Number(getHistoryValue(prod, prevYMObj.y, prevYMObj.m)) || 0) : 0;
         const curUse = typeof getHistoryValue === 'function' ? Math.round(Number(getHistoryValue(prod, y, m)) || 0) : 0;
@@ -207,10 +212,10 @@ function collectSimpleCardPerfData() {
           ? Number((nextTierObj ? nextTierObj.amount : sortedTiers[sortedTiers.length - 1].amount) || 0)
           : 0;
 
-        if (curUse > 0 || prevUse > 0 || nextUse > 0 || tiers.length > 0 || totalBenefit > 0) {
+        if (curUse > 0 || prevUse > 0 || nextUse > 0 || curPerf > 0 || tiers.length > 0 || totalBenefit > 0) {
           cardRows.push({
-            key: `${pm.type}|${inst.name}|${prod.name}`,
-            payType: pm.type,
+            key: `${mName}|${inst.name}|${prod.name}`,
+            payType: mName,
             instName: inst.name,
             prodName: prod.name,
             prevUse,
@@ -229,7 +234,7 @@ function collectSimpleCardPerfData() {
     });
   });
 
-  cardRows.sort((a, b) => (b.curUse - a.curUse) || (b.prevUse - a.prevUse));
+  cardRows.sort((a, b) => (b.curUse - a.curUse) || (b.curPerf - a.curPerf) || (b.prevUse - a.prevUse));
   return {
     y, m,
     prevLabel: `${prevYMObj.m}월`,
@@ -478,43 +483,59 @@ function renderSimpleAcctCardView() {
       }).join('')
     : `<div style="font-size:12px; color:var(--text-muted); text-align:center; padding:12px 0;">표시할 카드 실적 데이터가 없습니다.</div>`;
 
-  const acctsHtml = stockData.accounts.length
-    ? stockData.accounts.map(a => {
-        const isOpen = _msExpandedAcctKeys.has(a.key);
-        const roiCol = a.profit >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
-        const itemsHtml = a.items.length
-          ? a.items.map(it => {
-              const iCol = it.profit >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
-              return `
-                <div class="ms-stock-row">
-                  <div style="min-width:0; flex:1;">
-                    <div style="font-weight:800; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${msEsc(it.name)}</div>
-                    <div style="font-size:10.5px; color:var(--text-muted); font-variant-numeric:tabular-nums;">
-                      ${fmtNum(it.qty)}주 · 평단 ${fmtNum(Math.round(it.avgPrice))} → 현재 ${fmtNum(Math.round(it.curPrice))}
-                    </div>
-                  </div>
-                  <div style="text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap;">
-                    <div style="font-weight:800; color:var(--text);">${fmtCompact(it.evalAmt)}</div>
-                    <div style="font-size:10.5px; font-weight:800; color:${iCol};">${it.roiPct >= 0 ? '+' : ''}${it.roiPct.toFixed(1)}%</div>
-                  </div>
-                </div>
-              `;
-            }).join('')
-          : `<div style="color:var(--text-muted); font-size:11px;">보유 종목 없음 (예수금 ${fmtNum(a.cash)}원)</div>`;
+  // 금융사별 그룹핑 (금융사 펼침 → 계좌목록 → 계좌 터치 시 보유종목 모달)
+  _msLastStockAccountsByKey = new Map();
+  const instMap = new Map();
+  stockData.accounts.forEach(a => {
+    _msLastStockAccountsByKey.set(a.key, a);
+    const iName = a.inst || '기타 금융사';
+    if (!instMap.has(iName)) {
+      instMap.set(iName, { instName: iName, totalVal: 0, evalSum: 0, costSum: 0, cashSum: 0, accounts: [] });
+    }
+    const grp = instMap.get(iName);
+    grp.totalVal += a.totalVal;
+    grp.evalSum += a.evalSum;
+    grp.costSum += a.costSum;
+    grp.cashSum += a.cash;
+    grp.accounts.push(a);
+  });
+  const instGroups = [...instMap.values()].sort((a, b) => b.totalVal - a.totalVal);
+
+  const acctsHtml = instGroups.length
+    ? instGroups.map(g => {
+        const isOpen = _msExpandedInstKeys.has(g.instName);
+        const gProfit = g.evalSum - g.costSum;
+        const gRoi = g.costSum > 0 ? (gProfit / g.costSum) * 100 : 0;
+        const gCol = gProfit >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
+        const acctRowsHtml = g.accounts.map(a => {
+          const aCol = a.profit >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
+          return `
+            <button type="button" class="ms-acct-link-btn" data-ms-open-acct-modal="${msEsc(a.key)}">
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:12px; font-weight:800; color:var(--text);">${msEsc(a.acct)} <span style="font-size:10px; color:var(--text-muted); font-weight:700;">(${a.items.length}종목 ▸)</span></div>
+                <div style="font-size:10.5px; color:var(--text-muted);">${a.isPen ? '연금계좌' : '증권계좌'}${a.cash > 0 ? ` · 예수금 ${fmtCompact(a.cash)}` : ''}</div>
+              </div>
+              <div style="text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap;">
+                <div style="font-size:12.5px; font-weight:900; color:var(--col-asset);">${fmtCompact(a.totalVal)}</div>
+                <div style="font-size:10.5px; font-weight:800; color:${aCol};">${a.profit >= 0 ? '+' : ''}${fmtCompact(a.profit)} (${a.roiPct >= 0 ? '+' : ''}${a.roiPct.toFixed(1)}%)</div>
+              </div>
+            </button>
+          `;
+        }).join('');
 
         return `
           <div class="ms-drill-item">
-            <button type="button" class="ms-drill-head" data-ms-toggle-acct="${msEsc(a.key)}">
+            <button type="button" class="ms-drill-head" data-ms-toggle-inst="${msEsc(g.instName)}">
               <div style="display:flex; justify-content:space-between; align-items:center; width:100%; gap:6px;">
-                <span style="font-size:12.5px; font-weight:900;">${msEsc(a.inst)} ${msEsc(a.acct)} <span style="font-size:10px; color:var(--text-muted); font-weight:700;">(${a.items.length}종목 ${isOpen ? '▾' : '▸'})</span></span>
-                <strong style="font-size:13px; color:var(--col-asset); font-variant-numeric:tabular-nums;">${fmtCompact(a.totalVal)}</strong>
+                <span style="font-size:13px; font-weight:900;">🏛 ${msEsc(g.instName)} <span style="font-size:10.5px; color:var(--text-muted); font-weight:700;">(${g.accounts.length}계좌 ${isOpen ? '▾' : '▸'})</span></span>
+                <strong style="font-size:13.5px; color:var(--col-asset); font-variant-numeric:tabular-nums;">${fmtCompact(g.totalVal)}</strong>
               </div>
               <div style="display:flex; justify-content:space-between; align-items:center; width:100%; font-size:11px; color:var(--text-muted); font-variant-numeric:tabular-nums;">
-                <span>${a.isPen ? '연금계좌' : '증권계좌'}${a.cash > 0 ? ` · 예수금 ${fmtCompact(a.cash)}` : ''}</span>
-                <span style="color:${roiCol}; font-weight:800;">${a.profit >= 0 ? '+' : ''}${fmtCompact(a.profit)} (${a.roiPct >= 0 ? '+' : ''}${a.roiPct.toFixed(1)}%)</span>
+                <span>${g.cashSum > 0 ? `예수금 합계 ${fmtCompact(g.cashSum)}` : '계좌 펼치기'}</span>
+                <span style="color:${gCol}; font-weight:800;">${gProfit >= 0 ? '+' : ''}${fmtCompact(gProfit)} (${gRoi >= 0 ? '+' : ''}${gRoi.toFixed(1)}%)</span>
               </div>
             </button>
-            ${isOpen ? `<div class="ms-drill-body">${itemsHtml}</div>` : ''}
+            ${isOpen ? `<div class="ms-drill-body">${acctRowsHtml}</div>` : ''}
           </div>
         `;
       }).join('')
@@ -561,13 +582,16 @@ function renderSimpleAcctCardView() {
       renderSimpleAcctCardView();
     });
   });
-  el.querySelectorAll('[data-ms-toggle-acct]').forEach(btn => {
+  el.querySelectorAll('[data-ms-toggle-inst]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const k = btn.dataset.msToggleAcct;
-      if (_msExpandedAcctKeys.has(k)) _msExpandedAcctKeys.delete(k);
-      else _msExpandedAcctKeys.add(k);
+      const k = btn.dataset.msToggleInst;
+      if (_msExpandedInstKeys.has(k)) _msExpandedInstKeys.delete(k);
+      else _msExpandedInstKeys.add(k);
       renderSimpleAcctCardView();
     });
+  });
+  el.querySelectorAll('[data-ms-open-acct-modal]').forEach(btn => {
+    btn.addEventListener('click', () => openSimpleAccountHoldingsModal(btn.dataset.msOpenAcctModal));
   });
 }
 
@@ -621,4 +645,77 @@ function initMobileSimpleModeOnBoot() {
       if (getScreenModePref() === 'auto') setTimeout(() => applyScreenModeUI(false), 180);
     });
   }
+}
+
+
+function openSimpleAccountHoldingsModal(acctKey) {
+  const acct = _msLastStockAccountsByKey.get(acctKey);
+  if (!acct) return;
+  let overlay = document.getElementById('msAccountDetailModal');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'msAccountDetailModal';
+    overlay.className = 'modal-backdrop';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.style.zIndex = '390';
+    overlay.innerHTML = `
+      <div class="modal-window detail-modal" style="max-width:520px; width:94%;">
+        <div class="modal-header">
+          <div class="modal-title-wrap">
+            <span id="msAcctModalTag" class="modal-tag">계좌 상세</span>
+            <span id="msAcctModalTitle" class="modal-title">보유 종목</span>
+          </div>
+          <button type="button" class="modal-close" id="closeMsAcctModal" aria-label="닫기">&times;</button>
+        </div>
+        <div class="modal-body" id="msAcctModalBody" style="max-height:74vh; overflow-y:auto;"></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    overlay.querySelector('#closeMsAcctModal').addEventListener('click', () => overlay.classList.remove('open'));
+    overlay.addEventListener('click', e => { if (e.target === overlay) overlay.classList.remove('open'); });
+  }
+  const tagEl = document.getElementById('msAcctModalTag');
+  const titleEl = document.getElementById('msAcctModalTitle');
+  const bodyEl = document.getElementById('msAcctModalBody');
+  if (tagEl) tagEl.textContent = acct.isPen ? '연금계좌' : '증권계좌';
+  if (titleEl) titleEl.textContent = `${acct.inst} ${acct.acct}`;
+  const roiCol = acct.profit >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
+  const itemsHtml = acct.items.length
+    ? acct.items.map(it => {
+        const iCol = it.profit >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
+        return `
+          <div class="ms-stock-row">
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:12.5px; font-weight:800; color:var(--text);">${msEsc(it.name)}</div>
+              <div style="font-size:11px; color:var(--text-muted); font-variant-numeric:tabular-nums;">
+                수량 ${fmtNum(it.qty)}주 · 평단 ${fmtNum(Math.round(it.avgPrice))} → 현재가 ${fmtNum(Math.round(it.curPrice))}
+              </div>
+            </div>
+            <div style="text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap;">
+              <div style="font-size:12.5px; font-weight:900; color:var(--text);">${fmtNum(it.evalAmt)}원</div>
+              <div style="font-size:11px; font-weight:800; color:${iCol};">${it.profit >= 0 ? '+' : ''}${fmtCompact(it.profit)} (${it.roiPct >= 0 ? '+' : ''}${it.roiPct.toFixed(1)}%)</div>
+            </div>
+          </div>
+        `;
+      }).join('')
+    : `<div style="padding:14px 0; text-align:center; color:var(--text-muted); font-size:12px;">보유 종목이 없습니다.</div>`;
+
+  if (bodyEl) {
+    bodyEl.innerHTML = `
+      <div class="ms-kpi-2" style="margin-bottom:10px;">
+        <div class="ms-kpi-box">
+          <div class="ms-kpi-lbl">총 평가액 (예수금 포함)</div>
+          <div class="ms-kpi-val" style="color:var(--col-asset);">${fmtNum(acct.totalVal)}원</div>
+        </div>
+        <div class="ms-kpi-box">
+          <div class="ms-kpi-lbl">평가손익 (수익률)</div>
+          <div class="ms-kpi-val" style="color:${roiCol};">${acct.profit >= 0 ? '+' : ''}${fmtCompact(acct.profit)} (${acct.roiPct >= 0 ? '+' : ''}${acct.roiPct.toFixed(1)}%)</div>
+        </div>
+      </div>
+      ${acct.cash > 0 ? `<div style="font-size:11.5px; color:var(--text-sub); margin-bottom:8px; padding:6px 9px; background:var(--surface-2); border-radius:8px; font-weight:700;">예수금: ${fmtNum(acct.cash)}원</div>` : ''}
+      <div>${itemsHtml}</div>
+    `;
+  }
+  overlay.classList.add('open');
 }
