@@ -345,21 +345,47 @@ function renderSimpleHomeView() {
   const cashVal = cashCat && typeof getCatValue === 'function' ? Math.round(Number(getCatValue(cashCat, y, m)) || 0) : 0;
 
   const cardData = collectSimpleCardPerfData();
-  const topCards = cardData.cardRows.filter(c => c.curUse > 0 || c.curEv.hasTiers).slice(0, 4);
-  const cardBarsHtml = topCards.length
-    ? topCards.map(c => {
-        const pct = Math.min(100, Math.max(0, Number(c.curEv.pct) || 0));
-        const fillCol = c.curEv.tagCls === 'warn' ? 'var(--col-expense)' : (c.curEv.tagCls === 'ok' ? 'var(--col-income)' : 'var(--col-teal)');
-        const remainTxt = c.curEv.hasTiers && c.targetAmt > c.curPerf
-          ? `${fmtCompact(c.targetAmt - c.curPerf)} 남음`
-          : c.curEv.shortTag;
-        return `
-          <div style="margin-bottom:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; margin-bottom:3px;">
-              <strong style="color:var(--text);">${msEsc(c.instName)} ${msEsc(c.prodName)}</strong>
-              <span style="font-variant-numeric:tabular-nums; color:var(--text-sub); font-weight:700;">실적 ${fmtCompact(c.curPerf)} / 사용 ${fmtCompact(c.curUse)} <span style="color:${fillCol};">(${msEsc(remainTxt)})</span></span>
+  const activeCards = cardData.cardRows.filter(c => c.curUse > 0 || c.curPerf > 0 || c.curEv.hasTiers);
+  const cardInstMap = new Map();
+  activeCards.forEach(c => {
+    const iName = c.instName || '기타 카드사';
+    if (!cardInstMap.has(iName)) cardInstMap.set(iName, { instName: iName, curUseSum: 0, curPerfSum: 0, items: [] });
+    const grp = cardInstMap.get(iName);
+    grp.curUseSum += c.curUse;
+    grp.curPerfSum += c.curPerf;
+    grp.items.push(c);
+  });
+  const cardInstGroups = [...cardInstMap.values()].sort((a, b) => (b.curUseSum - a.curUseSum) || (b.curPerfSum - a.curPerfSum));
+
+  const cardBarsHtml = cardInstGroups.length
+    ? cardInstGroups.map(g => {
+        const prodsHtml = g.items.map(c => {
+          const pct = Math.min(100, Math.max(0, Number(c.curEv.pct) || 0));
+          const fillCol = c.curEv.tagCls === 'warn' ? 'var(--col-expense)' : (c.curEv.tagCls === 'ok' ? 'var(--col-income)' : 'var(--col-teal)');
+          const remainTxt = c.curEv.hasTiers && c.targetAmt > c.curPerf
+            ? `${fmtCompact(c.targetAmt - c.curPerf)} 남음`
+            : c.curEv.shortTag;
+          return `
+            <div style="margin-bottom:7px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:11.5px; margin-bottom:2px;">
+                <strong style="color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${msEsc(c.prodName)}</strong>
+                <span style="font-size:10.5px; font-weight:800; color:${fillCol}; white-space:nowrap;">${msEsc(remainTxt)}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; color:var(--text-muted); font-variant-numeric:tabular-nums; margin-bottom:3px;">
+                <span>실적 <strong style="color:var(--text-sub);">${fmtCompact(c.curPerf)}</strong> / 사용 <strong style="color:var(--text-sub);">${fmtCompact(c.curUse)}</strong></span>
+                ${c.totalBenefit > 0 ? `<span style="color:var(--col-income); font-weight:700;">혜택 +${fmtCompact(c.totalBenefit)}</span>` : ''}
+              </div>
+              <div class="ms-prog-track"><div class="ms-prog-fill" style="width:${pct.toFixed(1)}%; background:${fillCol};"></div></div>
             </div>
-            <div class="ms-prog-track"><div class="ms-prog-fill" style="width:${pct.toFixed(1)}%; background:${fillCol};"></div></div>
+          `;
+        }).join('');
+        return `
+          <div class="ms-issuer-group">
+            <div class="ms-issuer-head">
+              <span>💳 ${msEsc(g.instName)} <span style="font-size:10.5px; color:var(--text-muted); font-weight:700;">(${g.items.length})</span></span>
+              <span style="font-size:11px; color:var(--text-sub); font-variant-numeric:tabular-nums;">사용 ${fmtCompact(g.curUseSum)}</span>
+            </div>
+            ${prodsHtml}
           </div>
         `;
       }).join('')

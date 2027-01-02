@@ -1699,12 +1699,12 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
       key,
       priority: isFocus ? 0 : 1,
       html: `
-        <div class="cf-modal-sec ${isFocus ? 'is-focus' : ''}">
-          <div class="cf-modal-sec-head">
-            <span style="color:${color}; font-weight:800; display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">■ ${title} (${items.length}건)${key === 'spend' ? ` <button type="button" class="btn-mini ${cfLayerState.includeVoucherSpend ? 'accent' : ''}" id="cfModalToggleVoucherBtn" style="padding:1px 6px; font-size:10px;">충전포함 ${cfLayerState.includeVoucherSpend ? 'ON' : 'OFF'}</button>` : ''}</span>
+        <div class="cf-modal-sec is-collapsed ${isFocus ? 'is-focus' : ''}" data-cf-modal-sec="${key}">
+          <div class="cf-modal-sec-head is-collapsible" role="button" tabindex="0">
+            <span style="color:${color}; font-weight:800; display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;"><span class="cf-modal-sec-chevron">▸</span>■ ${title} (${items.length}건)${key === 'spend' ? ` <button type="button" class="btn-mini ${cfLayerState.includeVoucherSpend ? 'accent' : ''}" id="cfModalToggleVoucherBtn" style="padding:1px 6px; font-size:10px;">충전포함 ${cfLayerState.includeVoucherSpend ? 'ON' : 'OFF'}</button>` : ''}</span>
             <strong style="color:${color};">${sign}${fmtNum(sum)}원</strong>
           </div>
-          ${listHtml}
+          <div class="cf-modal-sec-body">${listHtml}</div>
         </div>
       `
     };
@@ -1723,12 +1723,28 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
 
   const modalVoucherBtn = body.querySelector('#cfModalToggleVoucherBtn');
   if (modalVoucherBtn) {
-    modalVoucherBtn.addEventListener('click', () => {
+    modalVoucherBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
       cfLayerState.includeVoucherSpend = !cfLayerState.includeVoucherSpend;
       renderCashflowCalendarTab();
       openCashflowDayModal(dateIso, focusSec);
     });
   }
+
+  body.querySelectorAll('.cf-modal-sec-head.is-collapsible').forEach(head => {
+    const toggleSec = (e) => {
+      if (e.target && e.target.closest('button, input, select, a')) return;
+      const sec = head.closest('.cf-modal-sec');
+      if (!sec) return;
+      const collapsed = sec.classList.toggle('is-collapsed');
+      const chev = head.querySelector('.cf-modal-sec-chevron');
+      if (chev) chev.textContent = collapsed ? '▸' : '▾';
+    };
+    head.addEventListener('click', toggleSec);
+    head.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSec(e); }
+    });
+  });
 
   body.querySelectorAll('[data-cf-exec-exp]').forEach(rowEl => {
     rowEl.addEventListener('click', e => {
