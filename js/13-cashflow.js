@@ -531,10 +531,11 @@ function buildMonthlyCashflowModel(y, m, _overrideStartBalance = null) {
         expTxId: tx.id,
         date: tx.date,
         title: memoStr || tx.cat3 || tx.cat2 || tx.cat1 || '지출',
-        sub: `${vTag}${tx.cat1 || ''} · ${tx.payInst || ''} ${tx.payProd || ''} (${tx.user || primaryUser})`.trim(),
+        sub: `${vTag}${tx.cat1 || ''} · ${tx.isOnnuriPay ? '(온) ' : ''}${tx.payInst || ''} ${tx.payProd || ''} (${tx.user || primaryUser})`.trim(),
         amount: amt,
         user: tx.user || primaryUser,
         isVoucherCharge: !!tx.isVoucherCharge,
+        isOnnuriPay: !!tx.isOnnuriPay,
         isExecuted: !!tx.isExecuted
       });
       slot.actualSpendSum += amt;
@@ -1692,7 +1693,7 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
           return `
           <div class="cf-modal-row ${it.isSkipped ? 'is-skipped' : ''}${execRowCls}"${execRowAttr}>
             <div class="cf-modal-row-left">
-              <div class="cf-modal-row-title">${cfEsc(it.title)}</div>
+              <div class="cf-modal-row-title">${it.isOnnuriPay ? '<span style="color:var(--col-teal); font-weight:900; margin-right:4px;">(온)</span>' : ''}${cfEsc(it.title)}</div>
               <div class="cf-modal-row-sub">${cfEsc(it.sub || '')}</div>
             </div>
             <div class="cf-modal-row-right" style="flex-wrap:wrap; justify-content:flex-end; gap:4px;">
