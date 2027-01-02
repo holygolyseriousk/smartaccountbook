@@ -2216,6 +2216,7 @@ function renderExpRecentLogs() {
   const logSt = typeof getRecentLogPanelState === 'function' ? getRecentLogPanelState('exp') : { limit: 20 };
   const visibleList = list.slice(0, logSt.limit);
   const todayIso = getTodayISO();
+  const isSimpleMob = typeof isMobileSimpleMode === 'function' && isMobileSimpleMode();
   const escE = s => (typeof escapeHtml === 'function' ? escapeHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
   el.innerHTML = visibleList.map(tx => {
     const instTag = tx.installment > 1 ? ` · ${tx.installment}개월${tx.interestFree ? '(무이자)' : ''}` : '';
@@ -2269,7 +2270,7 @@ function renderExpRecentLogs() {
             <strong>${escE(tx.cat2)} › ${escE(tx.cat3)}</strong>
             <span style="font-size:11px; color:var(--text-muted);">(${escE(tx.user)})</span>${overseasBadge}${vChargeBadge}${proxyBadge}${cashbackBadge}${cancelBadge}
           </div>
-          <div class="log-sub-line">${escE(tx.payInst)} · ${escE(tx.payProd)}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}${tx.memo ? ` | ${escE(tx.memo)}` : ''}</div>
+          <div class="log-sub-line">${isSimpleMob ? escE(tx.payProd || tx.payInst) : `${escE(tx.payInst)} · ${escE(tx.payProd)}`}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}${tx.memo ? ` | ${escE(tx.memo)}` : ''}</div>
         </div>
         <div class="log-right">
           ${amtHtml}

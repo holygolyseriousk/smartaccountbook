@@ -3,6 +3,7 @@
 const SCREEN_MODE_STORAGE_KEY = 'smartview_screen_mode_v1';
 let _msExpandedCardKeys = new Set();
 let _msExpandedInstKeys = new Set();
+let _msExpandedVoucherGroups = new Set();
 let _msLastStockAccountsByKey = new Map();
 let _msBooted = false;
 
@@ -320,6 +321,41 @@ function collectSimpleStockAccountsData() {
   return { accounts, grandTotal, grandEval, grandProfit, grandRoiPct };
 }
 
+
+function collectSimpleVoucherBalancesData() {
+  if (typeof computePrepaidAssetAccountsAsOf !== 'function') {
+    return { groups: [], totalBalance: 0, totalItems: 0 };
+  }
+  const y = Number(state.currentYear) || new Date().getFullYear();
+  const m = Number(state.currentMonth) || (new Date().getMonth() + 1);
+  const cutoffIso = `${y}-${pad2(m)}-31`;
+  const res = computePrepaidAssetAccountsAsOf(cutoffIso, null);
+  if (!res || !res.rowsMap) return { groups: [], totalBalance: 0, totalItems: 0 };
+
+  const grpMap = new Map();
+  res.rowsMap.forEach(row => {
+    if (!row || !(row.balance > 0)) return;
+    const gName = row.group || '기타 상품권';
+    if (!grpMap.has(gName)) {
+      grpMap.set(gName, { group: gName, isPoint: !!row.isPoint, balance: 0, items: [] });
+    }
+    const grp = grpMap.get(gName);
+    grp.balance += row.balance;
+    grp.items.push({ item: row.item, balance: row.balance });
+  });
+
+  const groups = [...grpMap.values()]
+    .map(g => {
+      g.items.sort((a, b) => b.balance - a.balance);
+      return g;
+    })
+    .sort((a, b) => (a.isPoint !== b.isPoint ? (a.isPoint ? 1 : -1) : b.balance - a.balance));
+
+  const totalBalance = groups.reduce((s, g) => s + g.balance, 0);
+  const totalItems = groups.reduce((s, g) => s + g.items.length, 0);
+  return { groups, totalBalance, totalItems };
+}
+
 function renderSimpleHomeView() {
   const tabDash = document.getElementById('tab-dashboard');
   if (!tabDash) return;
@@ -461,6 +497,7 @@ function renderSimpleAcctCardView() {
 
   const cardData = collectSimpleCardPerfData();
   const stockData = collectSimpleStockAccountsData();
+  const voucherData = collectSimpleVoucherBalancesData();
 
   const cardsHtml = cardData.cardRows.length
     ? cardData.cardRows.map(c => {
@@ -567,6 +604,29 @@ function renderSimpleAcctCardView() {
       }).join('')
     : `<div style="font-size:12px; color:var(--text-muted); text-align:center; padding:12px 0;">보유 중인 주식·연금 계좌가 없습니다.</div>`;
 
+  const vouchersHtml = voucherData.groups.length
+    ? voucherData.groups.map(g => {
+        const isOpen = _msExpandedVoucherGroups.has(g.group);
+        const rowsHtml = g.items.map(it => `
+          <div class="ms-stock-row">
+            <span style="font-size:12px; font-weight:700; color:var(--text); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${msEsc(it.item)}</span>
+            <strong style="font-size:12px; color:var(--col-teal); font-variant-numeric:tabular-nums; white-space:nowrap;">${fmtNum(it.balance)}원</strong>
+          </div>
+        `).join('');
+        return `
+          <div class="ms-drill-item">
+            <button type="button" class="ms-drill-head" data-ms-toggle-voucher="${msEsc(g.group)}">
+              <div style="display:flex; justify-content:space-between; align-items:center; width:100%; gap:6px;">
+                <span style="font-size:12.5px; font-weight:900;">${g.isPoint ? '🪙' : '🎫'} ${msEsc(g.group)} <span style="font-size:10.5px; color:var(--text-muted); font-weight:700;">(${g.items.length}종 ${isOpen ? '▾' : '▸'})</span></span>
+                <strong style="font-size:13px; color:var(--col-teal); font-variant-numeric:tabular-nums;">${fmtNum(g.balance)}원</strong>
+              </div>
+            </button>
+            ${isOpen ? `<div class="ms-drill-body">${rowsHtml}</div>` : ''}
+          </div>
+        `;
+      }).join('')
+    : `<div style="font-size:12px; color:var(--text-muted); text-align:center; padding:10px 0;">남아있는 상품권 · 선불 잔액이 없습니다.</div>`;
+
   const gRoiCol = stockData.grandProfit >= 0 ? 'var(--col-income)' : 'var(--col-expense)';
   el.innerHTML = `
     <div class="ms-card">
@@ -598,6 +658,14 @@ function renderSimpleAcctCardView() {
       </div>
       ${acctsHtml}
     </div>
+
+    <div class="ms-card">
+      <div class="ms-card-head">
+        <span class="ms-card-title">🎫 기타자산 · 상품권 / 선불 잔액</span>
+        <span style="font-size:11.5px; font-weight:900; color:var(--col-teal); font-variant-numeric:tabular-nums;">${fmtCompact(voucherData.totalBalance)}</span>
+      </div>
+      ${vouchersHtml}
+    </div>
   `;
 
   el.querySelectorAll('[data-ms-toggle-card]').forEach(btn => {
@@ -618,6 +686,14 @@ function renderSimpleAcctCardView() {
   });
   el.querySelectorAll('[data-ms-open-acct-modal]').forEach(btn => {
     btn.addEventListener('click', () => openSimpleAccountHoldingsModal(btn.dataset.msOpenAcctModal));
+  });
+  el.querySelectorAll('[data-ms-toggle-voucher]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const g = btn.dataset.msToggleVoucher;
+      if (_msExpandedVoucherGroups.has(g)) _msExpandedVoucherGroups.delete(g);
+      else _msExpandedVoucherGroups.add(g);
+      renderSimpleAcctCardView();
+    });
   });
 }
 

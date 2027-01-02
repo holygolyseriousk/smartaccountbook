@@ -644,6 +644,24 @@ body.mobile-simple-mode #expRecentLogs .log-row-item .exp-exec-dot-btn {
 body.mobile-simple-mode #expRecentLogs .log-row-item .log-left {
   min-width: 0;
   width: 100%;
+  overflow: hidden;
+}
+body.mobile-simple-mode #expRecentLogs .log-row-item .tx-badge {
+  display: none !important;
+}
+body.mobile-simple-mode #expRecentLogs .log-row-item .log-top-line {
+  display: block !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+body.mobile-simple-mode #expRecentLogs .log-row-item .log-sub-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+  margin-top: 2px;
 }
 body.mobile-simple-mode #expRecentLogs .log-row-item .log-right {
   grid-column: 1 / -1;
