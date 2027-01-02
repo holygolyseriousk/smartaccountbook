@@ -12,6 +12,7 @@ const CLOUD_FIREBASE_CONFIG = {
 const CS_DEVICE_ID_KEY = 'smartview_cloud_device_id_v1';
 const CS_LAST_REV_KEY = 'smartview_cloud_last_rev_v1';
 const CS_LOCAL_TS_KEY = 'smartview_local_saved_ts_v1';
+const CS_MAX_DOC_CHARS = 220000; // 한글 3바이트 기준 최대 ~660KB (Firestore 1MB 제한 안전 회피)
 
 const cloudSyncState = {
   sdkAvailable: false,
@@ -31,7 +32,8 @@ const cloudSyncState = {
   suppressPush: false,
   initialSnapshotHandled: false,
   lastPushedHashes: new Map(),
-  knownCloudExpYears: new Set()
+  knownCloudExpYears: new Set(),
+  knownCloudDocIds: new Set()
 };
 
 function csEsc(s) {
@@ -133,32 +135,84 @@ function splitStateIntoCloudChunks(targetState) {
   return { chunks, expYears };
 }
 
+
+function expandLogicalChunksToPhysicalDocs(logicalChunks) {
+  const phys = new Map();
+  logicalChunks.forEach((ch, baseId) => {
+    const str = String(ch.payload || '');
+    if (str.length <= CS_MAX_DOC_CHARS) {
+      phys.set(baseId, {
+        payload: str,
+        hash: ch.hash,
+        partCount: 1,
+        expYears: ch.expYears
+      });
+    } else {
+      const parts = [];
+      for (let i = 0; i < str.length; i += CS_MAX_DOC_CHARS) {
+        parts.push(str.slice(i, i + CS_MAX_DOC_CHARS));
+      }
+      phys.set(baseId, {
+        payload: parts[0],
+        hash: csHashString(parts[0] + '|' + parts.length),
+        partCount: parts.length,
+        expYears: ch.expYears
+      });
+      for (let i = 1; i < parts.length; i++) {
+        const pId = `${baseId}__p${i}`;
+        phys.set(pId, {
+          payload: parts[i],
+          hash: csHashString(parts[i]),
+          partOf: baseId,
+          partIndex: i
+        });
+      }
+    }
+  });
+  return phys;
+}
+
+function readCombinedPayloadFromDocs(docsById, baseId) {
+  const root = docsById.get(baseId);
+  if (!root || typeof root.payload !== 'string') return null;
+  const cnt = Number(root.partCount) || 1;
+  if (cnt <= 1) return root.payload;
+  let full = root.payload;
+  for (let i = 1; i < cnt; i++) {
+    const partDoc = docsById.get(`${baseId}__p${i}`);
+    if (!partDoc || typeof partDoc.payload !== 'string') return null;
+    full += partDoc.payload;
+  }
+  return full;
+}
+
 function reassembleStateFromCloudDocs(docsById) {
   const metaDoc = docsById.get('meta');
-  if (!metaDoc || !metaDoc.payload) return null;
+  const metaStr = readCombinedPayloadFromDocs(docsById, 'meta');
+  if (!metaDoc || !metaStr) return null;
 
-  const metaObj = JSON.parse(metaDoc.payload);
+  const metaObj = JSON.parse(metaStr);
   const merged = Object.assign({}, metaObj);
 
   // 수입 복원
-  const incDoc = docsById.get('incomes');
-  if (incDoc && incDoc.payload) {
-    Object.assign(merged, JSON.parse(incDoc.payload));
+  const incStr = readCombinedPayloadFromDocs(docsById, 'incomes');
+  if (incStr) {
+    Object.assign(merged, JSON.parse(incStr));
   }
 
   // 자산·부채 복원
-  const adDoc = docsById.get('assets_debts');
-  if (adDoc && adDoc.payload) {
-    Object.assign(merged, JSON.parse(adDoc.payload));
+  const adStr = readCombinedPayloadFromDocs(docsById, 'assets_debts');
+  if (adStr) {
+    Object.assign(merged, JSON.parse(adStr));
   }
 
   // 연도별 지출 병합
   const expYears = Array.isArray(metaDoc.expYears) ? metaDoc.expYears : [];
   const allExp = [];
   expYears.forEach(yr => {
-    const d = docsById.get(`exp_${yr}`);
-    if (d && d.payload) {
-      const arr = JSON.parse(d.payload);
+    const eStr = readCombinedPayloadFromDocs(docsById, `exp_${yr}`);
+    if (eStr) {
+      const arr = JSON.parse(eStr);
       if (Array.isArray(arr)) {
         for (let i = 0; i < arr.length; i++) allExp.push(arr[i]);
       }
@@ -345,6 +399,7 @@ async function logoutCloudSync() {
   cloudSyncState.initialSnapshotHandled = false;
   cloudSyncState.lastPushedHashes.clear();
   cloudSyncState.knownCloudExpYears.clear();
+  cloudSyncState.knownCloudDocIds.clear();
   try {
     await cloudSyncState.auth.signOut();
     if (typeof showToast === 'function') showToast('클라우드 실시간 연동을 해제했습니다. (로컬 데이터 유지)');
@@ -368,57 +423,54 @@ async function pushStateToCloud(opts = {}) {
     const rev = Date.now();
     const colRef = cloudSyncState.db.collection('users').doc(uid).collection('ledger');
 
-    const { chunks, expYears } = splitStateIntoCloudChunks(state);
-
-    // 1MB 안전 점검
-    for (const [docId, ch] of chunks.entries()) {
-      const sz = typeof measureUtf8Bytes === 'function' ? measureUtf8Bytes(ch.payload) : ch.payload.length;
-      if (sz > 950000) {
-        const msg = `문서 '${docId}' 크기가 Firestore 제한(1MB)에 근접했습니다 (${Math.round(sz / 1024)}KB).`;
-        setCloudSyncStatus('error', '용량 초과', msg);
-        if (typeof showToast === 'function') showToast(msg, { type: 'error', duration: 5000 });
-        return { ok: false, error: msg };
-      }
-    }
+    const { chunks: logicalChunks, expYears } = splitStateIntoCloudChunks(state);
+    const physDocs = expandLogicalChunksToPhysicalDocs(logicalChunks);
 
     const batch = cloudSyncState.db.batch();
     let changedCount = 0;
 
-    chunks.forEach((ch, docId) => {
+    physDocs.forEach((ch, docId) => {
       if (docId === 'meta') return;
       const prevHash = cloudSyncState.lastPushedHashes.get(docId);
       if (forceAll || prevHash !== ch.hash) {
-        batch.set(colRef.doc(docId), {
+        const docPayload = {
           payload: ch.payload,
           hash: ch.hash,
           rev,
           deviceId
-        });
+        };
+        if (ch.partCount && ch.partCount > 1) docPayload.partCount = ch.partCount;
+        if (ch.partOf) { docPayload.partOf = ch.partOf; docPayload.partIndex = ch.partIndex; }
+        batch.set(colRef.doc(docId), docPayload);
         changedCount++;
       }
     });
 
-    // 삭제된 연도 정리
+    // 더 이상 사용하지 않는 구버전 문서(삭제된 연도 또는 축소된 파트) 정리
+    const curDocIdSet = new Set(physDocs.keys());
+    cloudSyncState.knownCloudDocIds.forEach(oldId => {
+      if (!curDocIdSet.has(oldId)) {
+        batch.delete(colRef.doc(oldId));
+        cloudSyncState.lastPushedHashes.delete(oldId);
+        changedCount++;
+      }
+    });
+
     const curYearSet = new Set(expYears);
-    cloudSyncState.knownCloudExpYears.forEach(oldYr => {
-      if (!curYearSet.has(oldYr)) {
-        batch.delete(colRef.doc(`exp_${oldYr}`));
-        changedCount++;
-      }
-    });
-
-    const metaCh = chunks.get('meta');
+    const metaCh = physDocs.get('meta');
     const prevMetaHash = cloudSyncState.lastPushedHashes.get('meta');
     if (forceAll || changedCount > 0 || prevMetaHash !== metaCh.hash) {
-      batch.set(colRef.doc('meta'), {
+      const metaDocPayload = {
         payload: metaCh.payload,
         hash: metaCh.hash,
         expYears,
         rev,
         deviceId,
-        appVersion: state.appVersion || 'v38.16',
+        appVersion: state.appVersion || 'v38.17',
         updatedByEmail: cloudSyncState.user.email || ''
-      });
+      };
+      if (metaCh.partCount && metaCh.partCount > 1) metaDocPayload.partCount = metaCh.partCount;
+      batch.set(colRef.doc('meta'), metaDocPayload);
       changedCount++;
     }
 
@@ -431,7 +483,8 @@ async function pushStateToCloud(opts = {}) {
     await batch.commit();
 
     // 로컬 해시 및 리비전 기록
-    chunks.forEach((ch, docId) => cloudSyncState.lastPushedHashes.set(docId, ch.hash));
+    physDocs.forEach((ch, docId) => cloudSyncState.lastPushedHashes.set(docId, ch.hash));
+    cloudSyncState.knownCloudDocIds = curDocIdSet;
     cloudSyncState.knownCloudExpYears = curYearSet;
     cloudSyncState.lastRev = rev;
     cloudSyncState.lastSyncAt = Date.now();
@@ -485,6 +538,7 @@ async function applyRemoteDocsToApp(docsById, opts = {}) {
     docsById.forEach((docData, docId) => {
       if (docData && docData.hash) cloudSyncState.lastPushedHashes.set(docId, docData.hash);
     });
+    cloudSyncState.knownCloudDocIds = new Set(docsById.keys());
     cloudSyncState.knownCloudExpYears = new Set(Array.isArray(metaDoc.expYears) ? metaDoc.expYears : []);
     cloudSyncState.lastRev = Number(metaDoc.rev) || Date.now();
     cloudSyncState.lastSyncAt = Date.now();
@@ -584,7 +638,8 @@ function subscribeCloudLedger(uid) {
           docsById.forEach((docData, docId) => {
             if (docData && docData.hash) cloudSyncState.lastPushedHashes.set(docId, docData.hash);
           });
-          cloudSyncState.knownCloudExpYears = new Set(Array.isArray(metaDoc.expYears) ? metaDoc.expYears : []);
+          cloudSyncState.knownCloudDocIds = new Set(docsById.keys());
+    cloudSyncState.knownCloudExpYears = new Set(Array.isArray(metaDoc.expYears) ? metaDoc.expYears : []);
           cloudSyncState.lastRev = cloudRev;
           if (localSavedTs > cloudRev) {
             await pushStateToCloud({ forceAll: false, showResultToast: false });
