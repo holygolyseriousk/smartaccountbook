@@ -936,3 +936,19 @@ body.mobile-simple-mode #expRecentLogs .log-row-item .ms-log-memo {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.4; transform: scale(0.78); }
 }
+
+
+/* ================= v38.18: 당일 · 월말예상 기준일 버튼 ================= */
+.today-month-btn.is-active {
+  background: var(--col-asset);
+  border-color: var(--col-asset);
+  color: #fff;
+}
+.today-month-btn.month-end-btn.is-active {
+  background: var(--col-teal);
+  border-color: var(--col-teal);
+  color: #fff;
+}
+body.mobile-simple-mode #monthEndBtn {
+  display: none !important;
+}
