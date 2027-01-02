@@ -1624,9 +1624,17 @@ function renderCashflowCalendarTab() {
 }
 
 /* ---- 일자 상세 모달 ---- */
+let _cfModalOpenSecs = new Set();
+let _cfModalLastDateIso = '';
+
 function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
   const modal = document.getElementById('cfDayDetailModal');
   if (!modal) return;
+  const isSameOpenModal = modal.classList.contains('open') && _cfModalLastDateIso === dateIso;
+  if (!isSameOpenModal) {
+    _cfModalOpenSecs = new Set();
+    _cfModalLastDateIso = dateIso;
+  }
   const y = Number(dateIso.slice(0, 4));
   const m = Number(dateIso.slice(5, 7));
   const dNum = Number(dateIso.slice(8, 10));
@@ -1695,13 +1703,14 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
         `;
         }).join('')
       : `<div style="font-size:11.5px; color:var(--text-muted); padding:4px 0;">내역 없음</div>`;
+    const isSecOpen = _cfModalOpenSecs.has(key);
     return {
       key,
       priority: isFocus ? 0 : 1,
       html: `
-        <div class="cf-modal-sec is-collapsed ${isFocus ? 'is-focus' : ''}" data-cf-modal-sec="${key}">
+        <div class="cf-modal-sec ${isSecOpen ? '' : 'is-collapsed'} ${isFocus ? 'is-focus' : ''}" data-cf-modal-sec="${key}">
           <div class="cf-modal-sec-head is-collapsible" role="button" tabindex="0">
-            <span style="color:${color}; font-weight:800; display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;"><span class="cf-modal-sec-chevron">▸</span>■ ${title} (${items.length}건)${key === 'spend' ? ` <button type="button" class="btn-mini ${cfLayerState.includeVoucherSpend ? 'accent' : ''}" id="cfModalToggleVoucherBtn" style="padding:1px 6px; font-size:10px;">충전포함 ${cfLayerState.includeVoucherSpend ? 'ON' : 'OFF'}</button>` : ''}</span>
+            <span style="color:${color}; font-weight:800; display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;"><span class="cf-modal-sec-chevron">${isSecOpen ? '▾' : '▸'}</span>■ ${title} (${items.length}건)${key === 'spend' ? ` <button type="button" class="btn-mini ${cfLayerState.includeVoucherSpend ? 'accent' : ''}" id="cfModalToggleVoucherBtn" style="padding:1px 6px; font-size:10px;">충전포함 ${cfLayerState.includeVoucherSpend ? 'ON' : 'OFF'}</button>` : ''}</span>
             <strong style="color:${color};">${sign}${fmtNum(sum)}원</strong>
           </div>
           <div class="cf-modal-sec-body">${listHtml}</div>
@@ -1719,7 +1728,9 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
   ];
 
   const body = document.getElementById('cfDayModalBody');
+  const prevScrollTop = isSameOpenModal ? body.scrollTop : 0;
   body.innerHTML = sections.map(s => s.html).join('');
+  if (isSameOpenModal) body.scrollTop = prevScrollTop;
 
   const modalVoucherBtn = body.querySelector('#cfModalToggleVoucherBtn');
   if (modalVoucherBtn) {
@@ -1737,6 +1748,11 @@ function openCashflowDayModal(dateIso, focusSec, cachedModel = null) {
       const sec = head.closest('.cf-modal-sec');
       if (!sec) return;
       const collapsed = sec.classList.toggle('is-collapsed');
+      const secKey = sec.dataset.cfModalSec;
+      if (secKey) {
+        if (collapsed) _cfModalOpenSecs.delete(secKey);
+        else _cfModalOpenSecs.add(secKey);
+      }
       const chev = head.querySelector('.cf-modal-sec-chevron');
       if (chev) chev.textContent = collapsed ? '▸' : '▾';
     };
