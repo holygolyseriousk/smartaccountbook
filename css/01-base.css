@@ -1143,3 +1143,69 @@ body.mobile-simple-mode #monthEndBtn {
   border-top: 1px solid var(--border);
   background: var(--surface-2);
 }
+
+
+/* ================= v38.20.2: 스마트폰 헤더 슬림화 & 카드 실적 누적막대그래프 ================= */
+@media (max-width: 640px) {
+  .app-header {
+    padding: 0 6px !important;
+    gap: 4px !important;
+  }
+  .header-title {
+    font-size: 13px !important;
+    letter-spacing: -0.3px;
+    white-space: nowrap;
+  }
+  .header-right {
+    gap: 3px !important;
+  }
+  .reorder-toggle-btn,
+  .today-month-btn {
+    font-size: 10px !important;
+    padding: 2px 5px !important;
+  }
+  .header-date-nav {
+    gap: 1px !important;
+  }
+  .header-month-arrow {
+    padding: 0 2px !important;
+    font-size: 10px !important;
+  }
+  .date-trigger {
+    font-size: 12.5px !important;
+    padding: 0 2px !important;
+  }
+  .version-text {
+    font-size: 9.5px !important;
+  }
+  .cloud-sync-header-dot {
+    padding: 1.5px 5px !important;
+    font-size: 9.5px !important;
+  }
+}
+
+.ms-prog-track {
+  display: flex;
+  overflow: hidden;
+}
+.ms-prog-fill-proj {
+  height: 100%;
+  background: #f59e0b;
+  transition: width 0.25s ease;
+}
+.ms-perf-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+.ms-perf-legend-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  margin-right: 3px;
+  vertical-align: -0.5px;
+}

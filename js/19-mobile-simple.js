@@ -178,6 +178,24 @@ function collectSimpleCardPerfData() {
   let nextTotalUse = 0;
   const cardRows = [];
 
+  // v38.20.2: 월말 기준 예상 실적(기준일 이후 예정 거래 포함) 사전 집계
+  const maxDayOfMo = typeof daysInMonth === 'function' ? daysInMonth(y, m) : new Date(y, m, 0).getDate();
+  const monthEndIso = `${y}-${pad2(m)}-${pad2(maxDayOfMo)}`;
+  const projPerfMap = new Map();
+  const projBillPerfMap = new Map();
+  (state.expenseTransactions || []).forEach(tx => {
+    if (!tx || !tx.date || !tx.payInst || !tx.payType || !tx.payProd) return;
+    if (tx.date > monthEndIso) return;
+    const pKey = `${tx.payInst}|${tx.payType}|${tx.payProd}`;
+    const eff = typeof getExpenseMonthlyEffects === 'function'
+      ? getExpenseMonthlyEffects(tx, monthEndIso)
+      : { perfByYM: {}, billPerfByYM: {} };
+    const pf = Number((eff.perfByYM || {})[curYM]) || 0;
+    const bpf = Number((eff.billPerfByYM || {})[curYM]) || 0;
+    if (pf) projPerfMap.set(pKey, (projPerfMap.get(pKey) || 0) + pf);
+    if (bpf) projBillPerfMap.set(pKey, (projBillPerfMap.get(pKey) || 0) + bpf);
+  });
+
   (state.paymentHierarchy || []).forEach(inst => {
     if (!inst) return;
     (inst.methods || []).forEach(meth => {
@@ -192,6 +210,11 @@ function collectSimpleCardPerfData() {
         const nextUse = typeof getHistoryValue === 'function' ? Math.round(Number(getHistoryValue(prod, nextYMObj.y, nextYMObj.m)) || 0) : 0;
         const curPerf = typeof getPerfValue === 'function' ? Math.round(Number(getPerfValue(prod, y, m)) || 0) : curUse;
         const prevPerf = typeof getPerfValue === 'function' ? Math.round(Number(getPerfValue(prod, prevYMObj.y, prevYMObj.m)) || 0) : prevUse;
+        const pKey = `${inst.name}|${mName}|${prod.name}`;
+        const isBillBasis = typeof isPrevBillPerfBasis === 'function' ? isPrevBillPerfBasis(prod) : (prod.perfBasis === 'cur_bill' || prod.perfBasis === 'prev_bill');
+        const rawProjPerf = Math.round(isBillBasis ? (projBillPerfMap.get(pKey) || 0) : (projPerfMap.get(pKey) || 0));
+        const projPerf = Math.max(curPerf, rawProjPerf);
+        const projExtraPerf = Math.max(0, projPerf - curPerf);
         prevTotalUse += prevUse;
         curTotalUse += curUse;
         nextTotalUse += nextUse;
@@ -224,6 +247,8 @@ function collectSimpleCardPerfData() {
             curUse,
             nextUse,
             curPerf,
+            projPerf,
+            projExtraPerf,
             prevPerf,
             targetAmt,
             curEv,
@@ -396,10 +421,17 @@ function renderSimpleHomeView() {
     ? cardInstGroups.map(g => {
         const prodsHtml = g.items.map(c => {
           const pct = Math.min(100, Math.max(0, Number(c.curEv.pct) || 0));
+          const projTotalPct = c.targetAmt > 0
+            ? Math.min(100, Math.max(pct, (c.projPerf / c.targetAmt) * 100))
+            : (c.projPerf > 0 ? 100 : pct);
+          const extraPct = Math.max(0, projTotalPct - pct);
           const fillCol = c.curEv.tagCls === 'warn' ? 'var(--col-expense)' : (c.curEv.tagCls === 'ok' ? 'var(--col-income)' : 'var(--col-teal)');
           const remainTxt = c.curEv.hasTiers && c.targetAmt > c.curPerf
             ? `${fmtCompact(c.targetAmt - c.curPerf)} 남음`
             : c.curEv.shortTag;
+          const projHint = c.projExtraPerf > 0
+            ? ` <span style="color:#d97706; font-weight:700;">(+예상 ${fmtCompact(c.projExtraPerf)})</span>`
+            : '';
           return `
             <div style="margin-bottom:7px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:11.5px; margin-bottom:2px;">
@@ -407,10 +439,10 @@ function renderSimpleHomeView() {
                 <span style="font-size:10.5px; font-weight:800; color:${fillCol}; white-space:nowrap;">${msEsc(remainTxt)}</span>
               </div>
               <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; color:var(--text-muted); font-variant-numeric:tabular-nums; margin-bottom:3px;">
-                <span>실적 <strong style="color:var(--text-sub);">${fmtCompact(c.curPerf)}</strong> / 사용 <strong style="color:var(--text-sub);">${fmtCompact(c.curUse)}</strong></span>
+                <span>실적 <strong style="color:var(--text-sub);">${fmtCompact(c.curPerf)}</strong>${projHint} / 사용 <strong style="color:var(--text-sub);">${fmtCompact(c.curUse)}</strong></span>
                 ${c.totalBenefit > 0 ? `<span style="color:var(--col-income); font-weight:700;">혜택 +${fmtCompact(c.totalBenefit)}</span>` : ''}
               </div>
-              <div class="ms-prog-track"><div class="ms-prog-fill" style="width:${pct.toFixed(1)}%; background:${fillCol};"></div></div>
+              <div class="ms-prog-track"><div class="ms-prog-fill" style="width:${pct.toFixed(1)}%; background:${fillCol};"></div>${extraPct > 0.1 ? `<div class="ms-prog-fill-proj" style="width:${extraPct.toFixed(1)}%;" title="월말 예상 추가 실적 +${fmtNum(c.projExtraPerf)}원"></div>` : ''}</div>
             </div>
           `;
         }).join('');
@@ -467,7 +499,10 @@ function renderSimpleHomeView() {
 
     <div class="ms-card">
       <div class="ms-card-head">
-        <span class="ms-card-title">💳 이번 달 카드 실적 요약</span>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span class="ms-card-title">💳 이번 달 카드 실적 요약</span>
+          <span class="ms-perf-legend"><span><i class="ms-perf-legend-dot" style="background:var(--col-income);"></i>실적</span><span><i class="ms-perf-legend-dot" style="background:#f59e0b;"></i>월말예상</span></span>
+        </div>
         <button type="button" class="btn-mini" id="msGoCardBtn">전체·혜택 ▸</button>
       </div>
       ${cardBarsHtml}
@@ -502,6 +537,10 @@ function renderSimpleAcctCardView() {
     ? cardData.cardRows.map(c => {
         const isOpen = _msExpandedCardKeys.has(c.key);
         const pct = Math.min(100, Math.max(0, Number(c.curEv.pct) || 0));
+        const projTotalPct = c.targetAmt > 0
+          ? Math.min(100, Math.max(pct, (c.projPerf / c.targetAmt) * 100))
+          : (c.projPerf > 0 ? 100 : pct);
+        const extraPct = Math.max(0, projTotalPct - pct);
         const fillCol = c.curEv.tagCls === 'warn' ? 'var(--col-expense)' : (c.curEv.tagCls === 'ok' ? 'var(--col-income)' : 'var(--col-teal)');
         const limitTxt = c.tierStatus.cardTotalLimit > 0
           ? `월 통합한도 ${fmtCompact(c.tierStatus.cardTotalLimit)} (잔여 ${fmtCompact(Math.max(0, c.tierStatus.cardTotalLimit - c.totalBenefit))})`
@@ -534,10 +573,10 @@ function renderSimpleAcctCardView() {
                 <span style="font-size:11px; font-weight:800; color:${fillCol};">${msEsc(c.curEv.shortTag)}</span>
               </div>
               <div style="display:flex; justify-content:space-between; align-items:center; width:100%; font-size:11.5px; font-variant-numeric:tabular-nums;">
-                <span>실적 <strong>${fmtNum(c.curPerf)}원</strong> / 사용 <strong>${fmtNum(c.curUse)}원</strong></span>
+                <span>실적 <strong>${fmtNum(c.curPerf)}원</strong>${c.projExtraPerf > 0 ? ` <span style="color:#d97706; font-weight:700;">(+예상 ${fmtCompact(c.projExtraPerf)})</span>` : ''} / 사용 <strong>${fmtNum(c.curUse)}원</strong></span>
                 <span style="color:var(--col-income); font-weight:800;">혜택 +${fmtCompact(c.totalBenefit)}</span>
               </div>
-              <div class="ms-prog-track" style="width:100%;"><div class="ms-prog-fill" style="width:${pct.toFixed(1)}%; background:${fillCol};"></div></div>
+              <div class="ms-prog-track" style="width:100%;"><div class="ms-prog-fill" style="width:${pct.toFixed(1)}%; background:${fillCol};"></div>${extraPct > 0.1 ? `<div class="ms-prog-fill-proj" style="width:${extraPct.toFixed(1)}%;" title="월말 예상 추가 실적 +${fmtNum(c.projExtraPerf)}원"></div>` : ''}</div>
             </button>
             ${isOpen ? `
               <div class="ms-drill-body">

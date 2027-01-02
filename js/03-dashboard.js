@@ -283,7 +283,10 @@ function renderDashboard() {
   const prev = getPrevYM(y, m, 1);
   const hdrIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : `${y}-${pad2(m)}-01`;
   const hdrDot = hdrIso.replace(/-/g, '.');
-  document.getElementById('headerDateLabel').textContent = hdrDot;
+  const isCompactHdr = typeof window !== 'undefined' && window.innerWidth <= 640;
+  document.getElementById('headerDateLabel').textContent = isCompactHdr ? hdrDot.slice(2) : hdrDot;
+  const _hdrTitleEl = document.querySelector('.header-title');
+  if (_hdrTitleEl) _hdrTitleEl.textContent = isCompactHdr ? '관리앱' : '가계자산관리앱';
   const ml = document.getElementById('inputMonthLabel');
   if (ml) ml.textContent = hdrDot;
   const _tBtn = document.getElementById('todayMonthBtn');
