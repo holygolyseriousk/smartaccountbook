@@ -506,15 +506,23 @@ function renderSimpleAcctCardView() {
           ? `월 통합한도 ${fmtCompact(c.tierStatus.cardTotalLimit)} (잔여 ${fmtCompact(Math.max(0, c.tierStatus.cardTotalLimit - c.totalBenefit))})`
           : '통합한도 제한 없음 / 개별규칙';
         const benListHtml = c.benTxs.length
-          ? c.benTxs.slice(0, 12).map(tx => `
+          ? c.benTxs.slice(0, 12).map(tx => {
+              const subCat = tx.cat3 || tx.cat2 || tx.cat1 || '';
+              const badgeBg = typeof getExpenseCatBadgeColor === 'function' ? getExpenseCatBadgeColor(tx.cat1) : 'var(--col-teal)';
+              const subBadgeHtml = subCat
+                ? `<span style="display:inline-block; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:800; color:#fff; background:${badgeBg}; margin-right:5px; vertical-align:1px;">${msEsc(subCat)}</span>`
+                : '';
+              const memoTxt = tx.memo || tx.cat3 || tx.cat2 || tx.cat1 || '';
+              return `
               <div class="ms-stock-row">
-                <div style="min-width:0;">
-                  <div style="font-weight:700; color:var(--text);">${msEsc(tx.memo || tx.cat3 || tx.cat1)}</div>
+                <div style="min-width:0; flex:1;">
+                  <div style="font-weight:700; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${subBadgeHtml}${msEsc(memoTxt)}</div>
                   <div style="font-size:10px; color:var(--text-muted);">${msEsc(tx.date)} · 결제 ${fmtNum(tx.netAmount)}원</div>
                 </div>
                 <strong style="color:var(--col-income); white-space:nowrap;">+${fmtNum(tx.benefit)}원</strong>
               </div>
-            `).join('')
+            `;
+            }).join('')
           : `<div style="color:var(--text-muted); font-size:11px; padding:4px 0;">이번 달 적용된 카드 혜택 내역이 없습니다.</div>`;
 
         return `
