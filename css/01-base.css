@@ -616,7 +616,7 @@ body.mobile-simple-mode #tab-expense .cf-toolbar-right {
 body.mobile-simple-mode #tab-invest > *:not(#simpleAcctCardView) { display: none !important; }
 body:not(.mobile-simple-mode) #simpleAcctCardView { display: none !important; }
 
-/* 심플 모드: 지출 입력(#tab-input) → 카드추천·AI 분석 숨김 & 필터 3개(카테고리·상품·날짜)만 유지 */
+/* 심플 모드: 지출 입력(#tab-input) → 카드추천·AI 분석 숨김 & 필터 4개(카테고리·상품·날짜·키워드검색) 유지 */
 body.mobile-simple-mode #tab-input #expCardRecBox,
 body.mobile-simple-mode #tab-input .exp-card-rec-box,
 body.mobile-simple-mode #tab-input .exp-ai-panel,
@@ -624,8 +624,11 @@ body.mobile-simple-mode #tab-input .exp-ai-trigger-btn,
 body.mobile-simple-mode #tab-input [id*="expAi"],
 body.mobile-simple-mode #tab-input #expFilterUser,
 body.mobile-simple-mode #tab-input #expFilterPayType,
-body.mobile-simple-mode #tab-input #expFilterPayInst,
-body.mobile-simple-mode #tab-input .filter-search-wrap { display: none !important; }
+body.mobile-simple-mode #tab-input #expFilterPayInst { display: none !important; }
+body.mobile-simple-mode #tab-input .filter-search-wrap {
+  flex: 1 1 100%;
+  min-width: 100%;
+}
 
 /* 심플 모드: 지출내역 카드 상/하 2단 레이아웃 (위: 내용 전체폭 / 아래: 금액 + 복사·삭제 버튼) */
 body.mobile-simple-mode #expRecentLogs .log-row-item {
