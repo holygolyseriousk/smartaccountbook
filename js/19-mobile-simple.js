@@ -326,9 +326,7 @@ function collectSimpleVoucherBalancesData() {
   if (typeof computePrepaidAssetAccountsAsOf !== 'function') {
     return { groups: [], totalBalance: 0, totalItems: 0 };
   }
-  const y = Number(state.currentYear) || new Date().getFullYear();
-  const m = Number(state.currentMonth) || (new Date().getMonth() + 1);
-  const cutoffIso = `${y}-${pad2(m)}-31`;
+  const cutoffIso = typeof getActiveCutoffDateISO === 'function' ? getActiveCutoffDateISO() : getTodayISO();
   const res = computePrepaidAssetAccountsAsOf(cutoffIso, null);
   if (!res || !res.rowsMap) return { groups: [], totalBalance: 0, totalItems: 0 };
 

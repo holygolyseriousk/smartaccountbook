@@ -679,6 +679,21 @@ body.mobile-simple-mode #expRecentLogs .log-row-item .log-right .log-amount {
   font-size: 14px;
   font-weight: 900;
 }
+body.mobile-simple-mode #expRecentLogs .log-row-item .ms-inline-amt {
+  color: var(--col-expense);
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+body.mobile-simple-mode #expRecentLogs .log-row-item .ms-log-memo {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ms-acct-link-btn {
   width: 100%;
   border: 1px solid var(--border);

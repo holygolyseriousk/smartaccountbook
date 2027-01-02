@@ -2270,10 +2270,14 @@ function renderExpRecentLogs() {
             <strong>${escE(tx.cat2)} › ${escE(tx.cat3)}</strong>
             <span style="font-size:11px; color:var(--text-muted);">(${escE(tx.user)})</span>${overseasBadge}${vChargeBadge}${proxyBadge}${cashbackBadge}${cancelBadge}
           </div>
-          <div class="log-sub-line">${isSimpleMob ? escE(tx.payProd || tx.payInst) : `${escE(tx.payInst)} · ${escE(tx.payProd)}`}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}${tx.memo ? ` | ${escE(tx.memo)}` : ''}</div>
+          <div class="log-sub-line">${isSimpleMob
+            ? `${escE(tx.payProd || tx.payInst)} · <strong class="ms-inline-amt ${cInfo.isFullCancel ? 'cancelled-amt' : ''}">-${fmtNum(cInfo.isFullCancel ? tx.netAmount : effNetAmt)}원</strong>${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}`
+            : `${escE(tx.payInst)} · ${escE(tx.payProd)}${instTag}${fxLogTag}${discTag}${benTag}${marketTag}${vChargeSub}${tx.memo ? ` | ${escE(tx.memo)}` : ''}`}</div>
         </div>
         <div class="log-right">
-          ${amtHtml}
+          ${isSimpleMob
+            ? `<div class="ms-log-memo">${tx.memo ? escE(tx.memo) : '<span style="color:var(--text-muted); font-weight:500;">적요 없음</span>'}</div>`
+            : amtHtml}
           <button type="button" class="btn-copy" data-copy-exptx="${tx.id}">복사</button>
           <button type="button" class="btn-danger" data-del-exptx="${tx.id}">삭제</button>
         </div>
