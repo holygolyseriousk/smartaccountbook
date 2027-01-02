@@ -2610,6 +2610,17 @@ function recomputePaymentCardHistoryFromLedger() {
       }
     });
 
+    // v38.20.1: 온누리상품권 차감 결제 시 연결된 상품권(제로페이 › 온누리 등) 사용 이력에도 반영
+    if (tx.isOnnuriPay && !tx.isVoucherCharge && tx.onnuriVoucherGroup && tx.onnuriVoucherItem) {
+      const vKey = `${tx.onnuriVoucherGroup}|상품권/선불|${tx.onnuriVoucherItem}`;
+      if (!billByProd.has(vKey)) billByProd.set(vKey, {});
+      const vbMap = billByProd.get(vKey);
+      Object.entries(eff.catByYM || {}).forEach(([mk, amt]) => {
+        if (!amt) return;
+        vbMap[mk] = (vbMap[mk] || 0) + amt;
+      });
+    }
+
     if (!perfByProd.has(pKey)) perfByProd.set(pKey, {});
     const pfMap = perfByProd.get(pKey);
     Object.entries(eff.perfByYM).forEach(([mk, amt]) => {

@@ -40,6 +40,22 @@ function computeFilteredPaymentStats(y, m, prev, next) {
       if (mk > curKey) entry.unpaidFuture += amt;
     });
 
+    // v38.20.1: 온누리상품권 차감 결제 시 해당 상품권(예: 제로페이 › 온누리) 사용액 현황에 반영
+    if (tx.isOnnuriPay && !tx.isVoucherCharge && tx.onnuriVoucherGroup && tx.onnuriVoucherItem) {
+      const vEntry = getEntry(tx.onnuriVoucherGroup, '상품권/선불', tx.onnuriVoucherItem);
+      const cMap = eff.catByYM || {};
+      if (cMap[prevKey]) vEntry.prev += cMap[prevKey];
+      if (cMap[curKey]) {
+        vEntry.cur += cMap[curKey];
+        vEntry.curUsage += cMap[curKey];
+      }
+      if (cMap[nextKey]) vEntry.next += cMap[nextKey];
+      Object.entries(cMap).forEach(([mk, amt]) => {
+        if (!amt) return;
+        if (mk.startsWith(yearPrefix) && mk <= curKey) vEntry.ytd += amt;
+      });
+    }
+
     if (eff.catByYM && eff.catByYM[curKey]) {
       entry.curUsage += eff.catByYM[curKey];
     } else if (tx.isVoucherCharge) {
