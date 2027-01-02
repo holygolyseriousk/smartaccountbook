@@ -952,3 +952,120 @@ body.mobile-simple-mode #expRecentLogs .log-row-item .ms-log-memo {
 body.mobile-simple-mode #monthEndBtn {
   display: none !important;
 }
+
+
+/* ================= v38.19: 사용자별 월 정산 패널 ================= */
+.user-settle-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--col-income);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+.user-settle-panel.collapsed .user-settle-body {
+  display: none;
+}
+.user-settle-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.user-settle-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--text);
+}
+.user-settle-month-tabs {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.settle-mo-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+.settle-mo-btn.active {
+  background: var(--col-asset);
+  color: #fff;
+}
+.user-settle-body {
+  margin-top: 10px;
+}
+.user-settle-table-wrap {
+  overflow-x: auto;
+}
+.user-settle-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.user-settle-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-muted);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.user-settle-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.settle-ratio-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.settle-ratio-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.settle-ratio-pill.active {
+  background: var(--col-teal);
+  border-color: var(--col-teal);
+  color: #fff;
+}
+.settle-ratio-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.settle-ratio-input {
+  width: 48px;
+  padding: 2px 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 800;
+  text-align: right;
+}
