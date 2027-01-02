@@ -558,12 +558,59 @@ body.mobile-simple-mode #globalReorderBtn { display: none !important; }
 body.mobile-simple-mode #tab-dashboard > *:not(#simpleHomeView) { display: none !important; }
 body:not(.mobile-simple-mode) #simpleHomeView { display: none !important; }
 
-/* 심플 모드: 현금흐름(#tab-expense) → 캘린더만 단독 표시 */
+/* 심플 모드: 현금흐름(#tab-expense) → 범례 + 캘린더만 단독 표시 (토글·월이동·규칙 숨김) */
 body.mobile-simple-mode #tab-expense #expUserFilterBar,
 body.mobile-simple-mode #tab-expense #analysisSubTabs { display: none !important; }
 body.mobile-simple-mode #tab-expense .cf-kpi-grid,
+body.mobile-simple-mode #tab-expense .cf-layer-pills,
+body.mobile-simple-mode #tab-expense .cf-month-nav,
+body.mobile-simple-mode #tab-expense #cfToggleRulesBtn,
+body.mobile-simple-mode #tab-expense .cf-rules-drawer,
 body.mobile-simple-mode #tab-expense .cf-rules-card,
 body.mobile-simple-mode #tab-expense .cf-toolbar-extra { display: none !important; }
+body.mobile-simple-mode #tab-expense .cf-toolbar {
+  padding: 6px 10px !important;
+  margin-bottom: 6px !important;
+  justify-content: center !important;
+}
+body.mobile-simple-mode #tab-expense .cf-toolbar-right {
+  width: 100%;
+  justify-content: center !important;
+}
+
+/* 현금흐름 상세 모달 카테고리별 접기/펼치기 (기본 접힘 v38.09) */
+.cf-modal-sec-head.is-collapsible {
+  cursor: pointer;
+  user-select: none;
+}
+.cf-modal-sec-chevron {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+.cf-modal-sec.is-collapsed .cf-modal-sec-body {
+  display: none !important;
+}
+.ms-issuer-group {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.ms-issuer-group:last-child { margin-bottom: 0; }
+.ms-issuer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 900;
+  color: var(--text);
+  padding-bottom: 5px;
+  margin-bottom: 6px;
+  border-bottom: 1px dashed var(--border);
+}
 
 /* 심플 모드: 계좌·카드(#tab-invest) → #simpleAcctCardView만 표시 */
 body.mobile-simple-mode #tab-invest > *:not(#simpleAcctCardView) { display: none !important; }
