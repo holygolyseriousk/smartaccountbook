@@ -1215,7 +1215,7 @@ function idbWriteRawSyncStart(db, rawStr) {
       const record = {
         payload: rawStr,
         updatedAt: Date.now(),
-        appVersion: 'v38.15'
+        appVersion: 'v38.16'
       };
       store.put(record, IDB_STATE_KEY);
       tx.oncomplete = () => resolve(true);
@@ -1444,6 +1444,9 @@ function flushSaveState(opts = {}) {
 
 function saveState() {
   storageRuntime.dirty = true;
+  if (typeof notifyCloudSyncLocalChange === 'function') {
+    try { notifyCloudSyncLocalChange(); } catch (e) {}
+  }
   if (storageRuntime.engine === 'localstorage') {
     const rawStr = serializeStateForStorage(state);
     saveToLocalStorageFallback(rawStr, false);

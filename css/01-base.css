@@ -852,3 +852,87 @@ body.mobile-simple-mode #expRecentLogs .log-row-item .ms-log-memo {
     gap: 6px;
   }
 }
+
+
+/* ================= v38.16: Firebase 실시간 클라우드 동기화 UI ================= */
+.cloud-sync-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--col-asset);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.cloud-sync-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.cloud-sync-google-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--col-asset);
+  background: var(--col-asset);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.cloud-sync-google-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.cloud-sync-header-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cloud-sync-header-dot .cs-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  display: inline-block;
+}
+.cloud-sync-header-dot.is-connected {
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--col-income);
+}
+.cloud-sync-header-dot.is-connected .cs-dot {
+  background: var(--col-income);
+}
+.cloud-sync-header-dot.is-syncing {
+  border-color: rgba(13, 148, 136, 0.55);
+  color: var(--col-teal);
+}
+.cloud-sync-header-dot.is-syncing .cs-dot {
+  background: var(--col-teal);
+  animation: csPulse 1s infinite ease-in-out;
+}
+.cloud-sync-header-dot.is-error {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: var(--col-expense);
+}
+.cloud-sync-header-dot.is-error .cs-dot {
+  background: var(--col-expense);
+}
+@keyframes csPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.78); }
+}

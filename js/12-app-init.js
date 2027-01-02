@@ -73,6 +73,7 @@ function renderAll() {
   renderLogs();
   renderSettings();
   if (typeof renderMobileSimpleViews === 'function') renderMobileSimpleViews();
+  if (typeof renderCloudSyncSettingsCard === 'function') renderCloudSyncSettingsCard();
 }
 
 function bindStorageManagementButtons() {
@@ -204,6 +205,7 @@ async function bootApp() {
   if (dateSyncedOnBoot && typeof saveState === 'function') saveState();
   renderAll();
   if (typeof initMobileSimpleModeOnBoot === 'function') initMobileSimpleModeOnBoot();
+  if (typeof initFirebaseCloudSyncOnBoot === 'function') initFirebaseCloudSyncOnBoot();
   updateExpInstallmentLock();
   updateExpBenefitAndPreview();
   updateIncPreview();
