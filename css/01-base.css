@@ -1069,3 +1069,77 @@ body.mobile-simple-mode #monthEndBtn {
   font-weight: 800;
   text-align: right;
 }
+
+
+/* ================= v38.20: 사용자별 소비분석 통합 정산 뱃지 & 모달 ================= */
+.user-settle-clickable-row {
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.user-settle-clickable-row:hover {
+  background: var(--surface-2);
+}
+.user-settle-badge {
+  display: inline-block;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  margin-left: 5px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.user-settle-badge.is-done {
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--col-income);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}
+.user-settle-badge.is-pending {
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--col-debt);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.user-settle-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.user-settle-modal {
+  width: 100%;
+  max-width: 460px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+.user-settle-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.user-settle-modal-body {
+  padding: 14px 15px;
+}
+.user-settle-ratio-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.user-settle-modal-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 11px 15px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
